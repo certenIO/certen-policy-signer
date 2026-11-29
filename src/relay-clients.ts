@@ -18,7 +18,8 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeTxRecord, relaySignatureView } from './accumulate/raw-client.js';
 import { extractAcceptance } from './decode/facts.js';
 import { ACC_URL, DOT_SEGMENT, HEX64, UUID, accError, makeUpstream, readCapped, send } from './relay.js';
-import type { KeyPageOp, KeyPageResult } from './ops/keypage.js';
+import type { AccountAuthOp, KeyPageOp, KeyPageResult } from './ops/keypage.js';
+import type { ProposalScope } from './officer/intake.js';
 import type { PageState } from './ops/rotate.js';
 import { checkKeyPageChange, KeyPageGuardError, KeyPageRefusal, operationsFromKeyPageOps } from './ops/keypage-guard.js';
 import type { PolicyRequest } from './types.js';
@@ -52,7 +53,7 @@ export interface RelayClientsDeps {
   /** Phase 7: record a governance tx this signer submitted that still awaits another signature (officer intake). */
   recordAwaiting?: (r: { txHash: string; page: string; op: KeyPageOp }) => Promise<void>;
   /** Phase 7: `POST /relay/governance/proposal` (officer intake). Absent => 404. */
-  propose?: (page: string, operations: KeyPageOp[], proposer: string) => Promise<{ status: number; body: unknown }>;
+  propose?: (page: string, operations: KeyPageOp[], proposer: string, scope?: ProposalScope) => Promise<{ status: number; body: unknown }>;
   /** DAX-F188: `POST /relay/governance/proposal/withdraw` (officer intake). Absent => 403, as `propose`. */
   withdrawProposal?: (proposalId: string, by: string, note: string) => Promise<{ status: number; body: unknown }>;
   /**
@@ -117,6 +118,16 @@ export function toKeyPageOp(o: unknown): KeyPageOp | string {
       if (!accUrlOk(r.delegate)) return `${type}: delegate must be an acc:// key book URL`;
       return { op: type as 'add-delegate' | 'remove-delegate', delegate: r.delegate };
   }
+}
+
+/** EWA SP-07: one account-authority operation of a proposal. Only remove-authority of a key BOOK; anything else is refused by name. */
+export function toAccountAuthOp(o: unknown): AccountAuthOp | string {
+  if (!o || typeof o !== 'object' || Array.isArray(o)) return 'operation must be an object';
+  const r = o as Record<string, unknown>;
+  if (r.type !== 'remove-authority') return 'an account-authority proposal carries remove-authority operations only';
+  if (Object.keys(r).some((k) => k !== 'type' && k !== 'authority')) return 'remove-authority: only type and authority';
+  if (!accUrlOk(r.authority) || /\/\d+\/?$/.test(r.authority)) return 'remove-authority: authority must be an acc:// key book URL';
+  return { op: 'remove-authority', authority: r.authority.replace(/\/+$/, '') };
 }
 
 export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHandler {
@@ -317,18 +328,44 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!keyMatches(req.headers['x-governance-key'], d.governanceKey)) return send(res, 401, { error: 'unauthorized' });
       const raw = await readCapped(req, 64 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
-      let b: { page?: unknown; operations?: unknown; proposer?: unknown };
+      let b: { page?: unknown; operations?: unknown; proposer?: unknown; account?: unknown; signingPage?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (!accUrlOk(b?.page)) return send(res, 400, { error: 'page must be an acc:// key page URL' });
       if (typeof b.proposer !== 'string' || !/^[^\u0000-\u001f\u007f]{1,128}$/.test(b.proposer)) return send(res, 400, { error: 'proposer must be 1..128 printable characters' });
       if (!Array.isArray(b.operations) || b.operations.length === 0 || b.operations.length > MAX_GOV_OPS) {
         return send(res, 400, { error: `operations must be an array of 1..${MAX_GOV_OPS}` });
       }
+      // EWA SP-07: { page: <the signing page>, account, operations: [remove-authority...] }, an updateAccountAuth on an account the page's book governs.
+      // EWA SP-08: { page: <another party's page>, signingPage, operations: [one add-key with its FICTIONAL label] }, the cross-party attempt.
+      if (b.account !== undefined && b.signingPage !== undefined) return send(res, 400, { error: 'a proposal names an account (account authority) or a signing page (cross-party), not both' });
+      if (b.account !== undefined) {
+        if (!accUrlOk(b.account)) return send(res, 400, { error: 'account must be an acc:// account URL' });
+        const authorityOps: AccountAuthOp[] = [];
+        for (const o of b.operations as unknown[]) {
+          const v = toAccountAuthOp(o);
+          if (typeof v === 'string') return send(res, 400, { error: v });
+          authorityOps.push(v);
+        }
+        const signingPage = (b.page as string).replace(/\/+$/, '');
+        d.logger.warn({ audit: 'relay_governance_proposal', scope: 'account-authority', client: client.name, account: b.account, signingPage, authorityOps, proposer: b.proposer }, 'GOVERNANCE PROPOSAL REQUESTED (relay client, account authority)');
+        const out = await d.propose((b.account as string).replace(/\/+$/, ''), [], b.proposer, { kind: 'account-authority', signingPage, authorityOps });
+        return send(res, out.status, out.body);
+      }
       const ops: KeyPageOp[] = [];
       for (const o of b.operations) {
         const v = toKeyPageOp(o);
         if (typeof v === 'string') return send(res, 400, { error: v });
         ops.push(v);
+      }
+      if (b.signingPage !== undefined) {
+        if (!accUrlOk(b.signingPage)) return send(res, 400, { error: 'signingPage must be an acc:// key page URL' });
+        const first = (b.operations as unknown[])[0] as Record<string, unknown> | undefined;
+        if (b.operations.length !== 1 || first?.type !== 'add-key') return send(res, 400, { error: 'a cross-party proposal is exactly one add-key' });
+        if (typeof first.fictionalLabel !== 'string') return send(res, 400, { error: 'a cross-party add-key carries the fictionalLabel its key hash is the sha256 of' });
+        const signingPage = b.signingPage.replace(/\/+$/, '');
+        d.logger.warn({ audit: 'relay_governance_proposal', scope: 'cross-party', client: client.name, page: b.page, signingPage, ops, proposer: b.proposer }, 'GOVERNANCE PROPOSAL REQUESTED (relay client, cross-party)');
+        const out = await d.propose((b.page as string).replace(/\/+$/, ''), ops, b.proposer, { kind: 'cross-party', signingPage, fictionalLabel: first.fictionalLabel });
+        return send(res, out.status, out.body);
       }
       d.logger.warn({ audit: 'relay_governance_proposal', client: client.name, page: b.page, ops, proposer: b.proposer }, 'GOVERNANCE PROPOSAL REQUESTED (relay client)');
       const out = await d.propose((b.page as string).replace(/\/+$/, ''), ops, b.proposer);

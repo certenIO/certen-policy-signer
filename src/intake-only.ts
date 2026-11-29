@@ -11,6 +11,7 @@ import { Config, parseBind } from './config.js';
 import { Logger } from './logger.js';
 import { RawAccumulateClient } from './accumulate/raw-client.js';
 import { readPage } from './ops/rotate.js';
+import { readAuthorities } from './ops/keypage.js';
 import { createOfficerIntake, OfficerIntake } from './officer/intake.js';
 import { officerLandedHandler } from './officer/landed.js';
 import { createRelayClientsHandler, RelayClientsHandler } from './relay-clients.js';
@@ -39,6 +40,8 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     humanPages: cfg.officer_intake.human_pages,
     chain: accumulate,
     readPage: (page) => readPage(accumulate, page),
+    // EWA SP-07 / SP-08: account-authority and cross-party proposals are judged against authority sets read now
+    readAuthorities: (url) => readAuthorities(accumulate, url),
     getPolicyRequest: (h) => store.getPolicyRequest(h),
     saveAwaiting: (pr) => store.savePolicyRequest(pr),
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
@@ -91,7 +94,7 @@ export async function startIntakeOnly(cfg: Config, logger: Logger, opts: { accum
       governanceKey: cfg.admin.governance_admin_key,
       pages: () => [],                 // no page is held: POST /relay/governance refuses every page
       readPage: (page) => readPage(accumulate, page),
-      propose: (page, ops, proposer) => intake.propose(page, ops, proposer),
+      propose: (page, ops, proposer, scope) => intake.propose(page, ops, proposer, scope),
       withdrawProposal: (id, by, note) => intake.withdraw(id, by, note),
       timeoutMs: cfg.relay.timeout_ms,
       logger,

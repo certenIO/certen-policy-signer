@@ -262,3 +262,88 @@ export async function applyKeyPageOp(d: KeyPageDeps, req: KeyPageOp, timeoutMs =
     };
   }
 }
+
+/* ------------------------------------------------------------------------------------------------------------------------------- */
+/* EWA SP-07 (P1): the ACCOUNT-authority change a party's own people sign through its governance (officer intake, never a key here) */
+/* ------------------------------------------------------------------------------------------------------------------------------- */
+
+/**
+ * An `updateAccountAuth` operation on an account the signing book governs. Only removeAuthority is proposable: it is the change SP-07 exercises (a
+ * customer removing the bank's mandatory authority from its own payment account, which Accumulate leaves pending until the removed authority itself
+ * signs). Typed and never blind, as every operation here: the signer builds the body from this intent and nothing else.
+ */
+export type AccountAuthOp = { op: 'remove-authority'; authority: string };
+
+/** One entry of an account's authority set as the chain records it (`account.authorities[]`). */
+export interface AccountAuthority { url: string; disabled: boolean }
+
+export type AccountAuthRefusalReason =
+  | 'account_unreadable'
+  | 'account_not_governed_by_signing_book'
+  | 'authority_not_on_account'
+  | 'removes_signing_authority'
+  | 'removes_last_authority'
+  | 'authority_not_a_book'
+  | 'duplicate_authority';
+
+export interface AccountAuthRefusal { reason: AccountAuthRefusalReason; message: string; account: string; authority?: string }
+
+/** The authority set of any account (a data account, a token account, a key book), read now. Throws when it cannot be read. */
+export async function readAuthorities(acc: Pick<RawAccumulateClient, 'query'>, url: string): Promise<AccountAuthority[]> {
+  const rec: any = await acc.query(url);
+  const a = rec?.account ?? rec?.data ?? rec;
+  if (!a || typeof a !== 'object' || !Array.isArray(a.authorities)) throw new Error(`${url} records no authority set`);
+  return (a.authorities as any[]).map((x) => ({ url: String(x?.url ?? ''), disabled: x?.disabled === true })).filter((x) => x.url !== '');
+}
+
+/** The `updateAccountAuth` body these operations build into: exactly the operations, in order (the same wire shape decode/facts.ts reads back). */
+export function accountAuthBody(ops: readonly AccountAuthOp[]): { type: 'updateAccountAuth'; operations: Array<{ type: 'removeAuthority'; authority: string }> } {
+  return { type: 'updateAccountAuth', operations: ops.map((o) => ({ type: 'removeAuthority' as const, authority: o.authority })) };
+}
+
+/**
+ * Would the signing book's people be making a change the account admits, and one that keeps the account governable?
+ *   - the signing book is an authority of the account (it is that party's OWN account: never another party's);
+ *   - every removed authority is a key BOOK on the account now, named once;
+ *   - the signing book never removes itself (the party would lose its own account), and the account keeps at least one authority.
+ * It does NOT refuse removing another party's mandatory authority: that is exactly what SP-07 attempts, and the chain, not this signer, is what refuses it.
+ */
+export function checkAccountAuthChange(account: string, authorities: readonly AccountAuthority[], signingBook: string, ops: readonly AccountAuthOp[]):
+  { ok: true } | { ok: false; refusal: AccountAuthRefusal } {
+  const has = (u: string) => authorities.some((a) => sameUrl(a.url, u));
+  const no = (reason: AccountAuthRefusalReason, message: string, authority?: string) => ({ ok: false as const, refusal: { reason, message, account, ...(authority ? { authority } : {}) } });
+  if (!has(signingBook)) return no('account_not_governed_by_signing_book', `${signingBook} is not an authority of ${account}: a party changes the authority set of its own account only`);
+  const seen: string[] = [];
+  for (const o of ops) {
+    if (!/^acc:\/\/[^/]+\/.+/i.test(o.authority) || /\/\d+\/?$/.test(o.authority)) return no('authority_not_a_book', `${o.authority} is not a key book URL`, o.authority);
+    if (seen.some((s) => sameUrl(s, o.authority))) return no('duplicate_authority', `${o.authority} is named twice`, o.authority);
+    seen.push(o.authority);
+    if (!has(o.authority)) return no('authority_not_on_account', `${o.authority} is not an authority of ${account}`, o.authority);
+    if (sameUrl(o.authority, signingBook)) return no('removes_signing_authority', `${signingBook} would remove itself from ${account}`, o.authority);
+  }
+  if (authorities.filter((a) => !seen.some((s) => sameUrl(s, a.url))).length < 1) return no('removes_last_authority', `${account} would be left with no authority`);
+  return { ok: true };
+}
+
+/* ------------------------------------------------------------------------------------------------------------------------------- */
+/* EWA SP-08 (O1): a CROSS-PARTY attempt, an addKey on another party's page signed by this party's officer                        */
+/* ------------------------------------------------------------------------------------------------------------------------------- */
+
+/** The prefix every FICTIONAL key label carries (a printable text, never a key encoding: no DER SEQUENCE byte, no point prefix 02/03/04). */
+export const FICTIONAL_KEY_PREFIX = 'FICTIONAL ';
+/** Byte lengths of every raw public key encoding a key page entry could hash (ed25519, secp256k1 / P-256 compressed and uncompressed and raw, BLS, ed448). */
+const KEY_ENCODING_LENGTHS = new Set([32, 33, 48, 57, 64, 65, 96, 97]);
+
+/**
+ * Is `keyHash` the hash of a FICTIONAL label, so that NO key can ever sign with it? A key page entry is sha256(public key). The label is printable
+ * text that starts with `FICTIONAL ` and has no public-key length, so it is no key encoding; the entry is its sha256, so a key that hashed to it would be a
+ * sha256 collision. A cross-party addKey therefore installs nothing anybody holds even if a chain ever accepted it. Returns the reason, or undefined.
+ */
+export function fictionalKeyRefusal(keyHash: string, label: unknown): string | undefined {
+  if (typeof label !== 'string' || !label.startsWith(FICTIONAL_KEY_PREFIX)) return `the key label must be a text starting "${FICTIONAL_KEY_PREFIX}"`;
+  if (!/^[\x20-\x7e]{12,200}$/.test(label)) return 'the key label must be 12..200 printable ASCII characters';
+  const bytes = Buffer.from(label, 'utf8');
+  if (KEY_ENCODING_LENGTHS.has(bytes.length)) return `the key label is ${bytes.length} bytes, the length of a public key encoding`;
+  if (createHash('sha256').update(bytes).digest('hex') !== String(keyHash).toLowerCase()) return 'the key hash is not the sha256 of the FICTIONAL label';
+  return undefined;
+}
