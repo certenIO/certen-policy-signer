@@ -914,6 +914,9 @@ export class Orchestrator {
       await this.saveReceipt({
         ...this.receiptKey(tx), operationId: tx.operationId, decision: 'deny',
         vote: rules.submitRejectVote ? 'reject' : undefined,
+        // EWA-F179: a submitted reject names the exact signature it cast, as an approve receipt does; without it an auditor cannot tell this seat's
+        // reject from another reject made with the same key
+        ...(rejectVote ? { signatureHash: rejectVote.signatureHash, submittedAt: this.now(), accumulateResult: 'ok' as const } : {}),
         reason: decision.reason,
         // Whose re-authentication this was about. The receipts are the audit trail, and a year later
         // that is the question being asked of them.
