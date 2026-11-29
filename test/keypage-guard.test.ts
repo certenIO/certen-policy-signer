@@ -404,3 +404,69 @@ describe('a stale reject/response threshold (review #5)', () => {
     expect(validateKeyPageChange(page([A, B], 3), [{ type: 'update', oldKeyHash: A, newKeyHash: C }])).toMatchObject({ ok: false, refusal: { reason: 'threshold_exceeds_entries' } });
   });
 });
+
+/*
+ * EWA-F110 (EWA-3 implementer X): a page PAST THE FIRST may be emptied. Accumulate refuses to remove the last key of page 1 only
+ * (internal/core/execute/v2/chain/update_key_page.go 244-250, v1 update_key_page.go 186), clamps every threshold of the emptied page to its 0 entries (254-262),
+ * and an emptied page never votes (block/transaction.go SignerWillVote 308-384: no signature, no delegation path, no vote; a key that is not on the page cannot
+ * sign as it). The book keeps deciding through its page 1, which governs the lower pages (chain/update_key_page.go SignerCanSign 41-44). So retiring the only
+ * key of a lower page (the FICTIONAL First Demo Bank treasury machine key on fdb-treasury book/2) is a change that removes authority, never one that bricks
+ * the book; the guard follows the chain and still refuses to empty page 1, or a page whose index it cannot read.
+ */
+describe('an emptied page past the first (EWA-F110)', () => {
+  const p = (index: number | undefined, entries: Array<string | { delegate: string }>, accept = 1, reject = 0, response = 0): SimPage =>
+    ({ ...page(entries, accept, reject, response), ...(index === undefined ? {} : { index }) });
+
+  it('page 2: removing its only key leaves the emptied page (no entries, every threshold 0), as the chain does', () => {
+    expect(validateKeyPageChange(p(2, [A], 1, 1), [{ type: 'remove', keyHash: A }]))
+      .toMatchObject({ ok: true, after: { entryCount: 0, entries: [], acceptThreshold: 0, rejectThreshold: 0, responseThreshold: 0, emptied: true } });
+    expect(validateKeyPageChange(p(3, [{ delegate: BOOK_X }]), [{ type: 'remove', delegate: BOOK_X }])).toMatchObject({ ok: true, after: { entryCount: 0, emptied: true } });
+  });
+
+  it('page 1 can never be emptied, and a page whose index is unknown is refused as before (fail closed)', () => {
+    expect(validateKeyPageChange(p(1, [A]), [{ type: 'remove', keyHash: A }])).toMatchObject({ ok: false, refusal: { reason: 'no_entries', entries: 0 } });
+    expect(validateKeyPageChange(p(undefined, [A]), [{ type: 'remove', keyHash: A }])).toMatchObject({ ok: false, refusal: { reason: 'no_entries' } });
+  });
+
+  it('an emptied page is still refused an operation that names a missing entry or a threshold it cannot meet', () => {
+    expect(validateKeyPageChange(p(2, [A]), [{ type: 'remove', keyHash: B }])).toMatchObject({ ok: false, refusal: { reason: 'entry_not_on_page' } });
+    expect(validateKeyPageChange(p(2, [A]), [{ type: 'remove', keyHash: A }, { type: 'setThreshold', threshold: 1 }])).toMatchObject({ ok: false, refusal: { reason: 'threshold_exceeds_entries', opIndex: 1 } });
+  });
+
+  it('a page that keeps an entry is judged exactly as before', () => {
+    expect(validateKeyPageChange(p(2, [A, B], 1, 2), [{ type: 'remove', keyHash: B }])).toMatchObject({ ok: false, refusal: { reason: 'reject_threshold_exceeds_entries' } });
+    expect(validateKeyPageChange(p(2, [A, B]), [{ type: 'remove', keyHash: B }])).toMatchObject({ ok: true, after: { entryCount: 1, emptied: false } });
+  });
+
+  const G = { emptiedLowerPage: 'governed' } as const;
+  it('checkKeyPageChange on the GOVERNED path reads the index from the page URL: book/2 may be emptied, book/1 and an unreadable index may not', async () => {
+    const one: PageState = { version: 1, threshold: 1, rejectThreshold: 1, keyHashes: [A], entries: [{ keyHash: A, delegate: null }] };
+    const read = async () => one;
+    expect(await checkKeyPageChange(read, 'acc://fictional-treasury-tcl1.acme/book/2', [{ type: 'remove', keyHash: A }], G)).toMatchObject({ ok: true, after: { entryCount: 0, emptied: true } });
+    expect(await checkKeyPageChange(read, 'acc://fictional-treasury-tcl1.acme/book/1', [{ type: 'remove', keyHash: A }], G)).toMatchObject({ ok: false, refusal: { reason: 'no_entries', page: 'acc://fictional-treasury-tcl1.acme/book/1' } });
+    expect(await checkKeyPageChange(read, 'acc://fictional-treasury-tcl1.acme/book/02x', [{ type: 'remove', keyHash: A }], G)).toMatchObject({ ok: false, refusal: { reason: 'no_entries' } });
+    expect(await checkKeyPageChange(read, 'acc://fictional-treasury-tcl1.acme/book', [{ type: 'remove', keyHash: A }], G)).toMatchObject({ ok: false, refusal: { reason: 'no_entries' } });
+  });
+
+  it('every other caller (relay governance, machine vote, admin route: no opts) still refuses emptying ANY page with no_entries, exactly as before', async () => {
+    const one: PageState = { version: 1, threshold: 1, rejectThreshold: 1, keyHashes: [A], entries: [{ keyHash: A, delegate: null }] };
+    for (const url of ['acc://fictional-treasury-tcl1.acme/book/2', 'acc://fictional-treasury-tcl1.acme/book/1', 'acc://fictional-treasury-tcl1.acme/book/7']) {
+      expect(await checkKeyPageChange(async () => one, url, [{ type: 'remove', keyHash: A }])).toMatchObject({ ok: false, refusal: { reason: 'no_entries', entries: 0, page: url } });
+    }
+  });
+
+  it('the governed path refuses every other brick case as before (threshold above entries, missing entry, unreadable page)', async () => {
+    const two: PageState = { version: 1, threshold: 1, keyHashes: [A, B], entries: [{ keyHash: A, delegate: null }, { keyHash: B, delegate: null }] };
+    const P2 = 'acc://fictional-treasury-tcl1.acme/book/2';
+    expect(await checkKeyPageChange(async () => two, P2, [{ type: 'setThreshold', threshold: 3 }], G)).toMatchObject({ ok: false, refusal: { reason: 'threshold_exceeds_entries' } });
+    expect(await checkKeyPageChange(async () => two, P2, [{ type: 'remove', keyHash: C }], G)).toMatchObject({ ok: false, refusal: { reason: 'entry_not_on_page' } });
+    expect(await checkKeyPageChange(async () => two, P2, [{ type: 'remove', keyHash: A }, { type: 'setThreshold', threshold: 2 }], G)).toMatchObject({ ok: false, refusal: { reason: 'threshold_exceeds_entries' } });
+    expect(await checkKeyPageChange(async () => { throw new Error('FICTIONAL 502'); }, P2, [{ type: 'remove', keyHash: A }], G)).toMatchObject({ ok: false, refusal: { reason: 'page_unreadable' } });
+  });
+
+  it('a governance proposal (typed ops) that empties book/2 passes the governed check its approve runs', async () => {
+    const ops = operationsFromKeyPageOps([{ op: 'remove-key', keyHash: A }]);
+    const one: PageState = { version: 1, threshold: 1, keyHashes: [A], entries: [{ keyHash: A, delegate: null }] };
+    expect((await checkKeyPageChange(async () => one, 'acc://fictional-treasury-tcl1.acme/book/2', ops, G)).ok).toBe(true);
+  });
+});
