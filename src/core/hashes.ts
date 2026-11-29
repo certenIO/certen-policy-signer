@@ -101,7 +101,7 @@ export function requestPreimage(request: unknown): Uint8Array {
   const chainId = request['chainId'];
   if (typeof chainId !== 'number' || !Number.isSafeInteger(chainId) || chainId < 1) throw new CoreError('request_field_invalid', 'chainId');
   const kind = request['kind'];
-  // the REQUEST kinds (DE-114: holder.status is a request kind, never a Grant action)
+  // the REQUEST kinds (DE-114, DE-117: holder.status and token.mint are request kinds, never Grant actions)
   if (typeof kind !== 'string' || !(REQUEST_KINDS as readonly string[]).includes(kind)) throw new CoreError('request_field_invalid', 'kind');
   const asset = request['asset'];
   if (asset !== 'native') address20(asset, 'asset');

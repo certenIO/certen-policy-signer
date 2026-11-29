@@ -20,7 +20,7 @@ import { keccak256Hex } from './calldata-keccak.js';
 import { authenticateExecution, parseWireBinding } from './decision-wire.js';
 import { REQUEST_KINDS } from './grant-profile.js';
 
-// the typed REQUEST kinds a decoder may answer: the three of the Grant and holder.status (DE-114)
+// the typed REQUEST kinds a decoder may answer: the three of the Grant, holder.status (DE-114) and token.mint (DE-117)
 const TYPED_KINDS = REQUEST_KINDS.filter((k) => k !== 'raw');
 
 export type MapOutcomeResult =

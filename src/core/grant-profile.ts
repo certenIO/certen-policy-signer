@@ -31,9 +31,10 @@ export function isServiceAsset(token: unknown): boolean {
 /**
  * The kinds a bound REQUEST may carry (DECISION.md section 2): the Grant's action kinds and `holder.status`, a declared holder registration of a token the
  * policy flags as a holder registry (finding DAX-F176, DE-114). It is never a Grant action: the Grant action set stays closed (DE-107), so a Grant can
- * never name it and a Grant-bound request of that kind is never within a Grant's scope.
+ * never name it and a Grant-bound request of that kind is never within a Grant's scope. `token.mint` is the same kind of member: a declared issuance,
+ * mint(address,uint256,bytes32) of a token the policy flags as an issuance token (finding EWA-F132, DE-117), a request kind and never a Grant action.
  */
-export const REQUEST_KINDS = [...ACTION_KINDS, 'holder.status'] as const;
+export const REQUEST_KINDS = [...ACTION_KINDS, 'holder.status', 'token.mint'] as const;
 export type RequestKind = (typeof REQUEST_KINDS)[number];
 export const SUBJECT_TYPES = ['agent', 'merchant', 'client'] as const;
 export type SubjectType = (typeof SUBJECT_TYPES)[number];

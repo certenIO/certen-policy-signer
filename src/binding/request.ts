@@ -9,7 +9,7 @@
  * What a request can be, and what it cannot (a refusal is a named `presented_malformed` detail, never a guess):
  *   - ONE leg. A multi-leg intent is several executions under one operation and cannot be bound by a one-leg request hash: the
  *     presented legCount is derived from the legs and the core refuses a legCount other than 1 as `multi_leg_unsupported` (DE-76).
- *   - kind `native.transfer` (empty calldata), `erc20.transfer`, `erc20.approve` or `holder.status` (a token's setHolderStatus, DAX-F176, DE-114) (the calldata decoded EXACTLY by the core decoder, DE-91:
+ *   - kind `native.transfer` (empty calldata), `erc20.transfer`, `erc20.approve`, `holder.status` (a token's setHolderStatus, DAX-F176, DE-114) or `token.mint` (a token's mint(address,uint256,bytes32), EWA-F132, DE-117) (the calldata decoded EXACTLY by the core decoder, DE-91:
  *     the selector, whole-word arguments, an address padded with twelve zero bytes, nothing after the arguments, no native value on a token
  *     call), or `raw` (below). The calldata TEXT is read as the core reads it: `0x` and LOWER-case hex of whole bytes. Upper-case digits, a
  *     missing prefix, an odd number of digits and a size above the limit are refused (`presented_malformed`, the decoder reason as the detail):
@@ -259,7 +259,10 @@ function mapLeg(leg: unknown, txHash: string, operationId: string, allowRaw: boo
   // ... and flagged as a holder registry (DAX-F176, DE-114): the signer binds the STRUCTURE of a setHolderStatus as the request kind holder.status (the holder, the
   // token, the status code), so a declared registration is bound as a declared payment is; the Console's own registry flag decides whether it is understood and
   // may be approved, and its policy decides it against the seat's declaration (registrationDeclared)
-  const registry = { schema: 'certen.tokenreg/v1', tokens: [{ chainId, address: 'native', symbol: 'NATIVE', decimals: 0 }, { chainId, address: target, symbol: 'TOKEN', decimals: 0, paymentReference: true, holderRegistry: true }] };
+  // ... and flagged as an issuance token (EWA-F132, DE-117): the signer binds the STRUCTURE of a mint(address,uint256,bytes32) as the request kind token.mint (the
+  // holder, the token, the minted base units; the ledger reference is bound by the execution commitment and recomputed from the execution the Console receives),
+  // so a declared issuance is bound as a declared payment is; the Console's policy decides it against the seat's declaration (issuanceDeclared)
+  const registry = { schema: 'certen.tokenreg/v1', tokens: [{ chainId, address: 'native', symbol: 'NATIVE', decimals: 0 }, { chainId, address: target, symbol: 'TOKEN', decimals: 0, paymentReference: true, holderRegistry: true, issuance: true }] };
   const decoded = decode({ chainId, source, target, value: value ?? '0', calldata }, registry, { allowRaw });
   if (decoded.status === 'undecoded') {
     if (TEXT_REASONS.has(decoded.reason)) return fail(decoded.reason);
