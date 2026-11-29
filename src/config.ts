@@ -633,7 +633,15 @@ export function validateBindings(cfg: Pick<ParsedConfig, 'wallet' | 'binding' | 
     // still read through the core lineage reader from <payer>/certen-grants and refused unless that account's sole authority is one book of the payer
     // DE-93: the pin is REQUIRED. The seat loads this hash and the pin step pins it; a seat with nothing to pin could never decide, and a seat that
     // records the hash without comparing it (the earlier behaviour) is the weaker answer the pin replaces.
-    if (b.policy_hash === undefined) throw new Error(`config: ${s.page}: binding.policy_hash is required (DE-93): the seat loads it and the pin step (POST /v1/admin/pin) pins it; without it the seat can never decide`);
+  }
+  // DE-93 with EWA-F172: a seat that loads no policy hash can never decide. A signer whose bound seats ALL lack it starts UNPINNED READ-ONLY
+  // (src/unpinned.ts: no keyring, no orchestrator, no intake; only /healthz and the consent watcher's keybook read), so the roster can observe the
+  // seat's approvers before the pin step. A signer whose bound seats are PARTLY pinned is refused: one process signs under a loaded hash for every
+  // one of its seats, or for none.
+  const bound = seats.filter((s) => s.binding);
+  const missing = bound.filter((s) => s.binding!.policy_hash === undefined);
+  if (missing.length > 0 && missing.length < bound.length) {
+    throw new Error(`config: ${missing[0]!.page}: binding.policy_hash is required (DE-93): the seat loads it and the pin step (POST /v1/admin/pin) pins it; without it the seat can never decide. Another bound seat of this signer loads its hash, so the unpinned read-only start does not apply: give every bound seat its hash, or none`);
   }
 }
 

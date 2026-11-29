@@ -18,6 +18,7 @@ import { NonceStore } from '../src/binding/nonces.js';
 import { PinStore } from '../src/binding/pin-store.js';
 import { PauseStore } from '../src/binding/pause-store.js';
 import { effectiveSeats, loadConfig } from '../src/config.js';
+import { isUnpinnedReadOnly } from '../src/unpinned.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { MockPolicyClient } from '../src/policy/policy.js';
 import { Resolver } from '../src/resolver.js';
@@ -44,8 +45,11 @@ describe('config: policy_hash, allow_raw, settlement_horizon_seconds', () => {
   const B = (more: string) => `binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, policy_hash: "${H('policy-v1')}"${more} }`;
 
   it('REQUIRES policy_hash on a bound seat: the seat loads it and the pin step pins it; a seat with nothing to pin could never decide (DE-93)', () => {
-    expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400 }`))).toThrow(/policy_hash/);
+    // EWA-F172: without it the signer never starts as a signing signer; it starts UNPINNED READ-ONLY (src/unpinned.ts: no keyring, no orchestrator, no intake)
+    const unpinned = loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400 }`));
+    expect(isUnpinnedReadOnly(unpinned)).toBe(true);
     expect(() => loadConfig(base(B('')))).not.toThrow();
+    expect(isUnpinnedReadOnly(loadConfig(base(B(''))))).toBe(false);
   });
 
   it('allow_raw defaults to false and is a boolean (DE-91)', () => {

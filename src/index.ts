@@ -35,6 +35,7 @@ import { createRelayClientsHandler, RelayClientsHandler } from './relay-clients.
 import { createCertenIntentDecoder } from './decode/decoders/certen-intent.js';
 import { buildSelectorTable } from './decode/abi.js';
 import { buildOfficerIntake, startIntakeOnly } from './intake-only.js';
+import { buildUnpinnedReadOnly, isUnpinnedReadOnly } from './unpinned.js';
 import { awaitingGovernanceRequest } from './display.js';
 
 /** Host of an endpoint URL, for the startup log when `wallet.network` carries no label. */
@@ -71,6 +72,18 @@ async function main() {
     const rb = parseBind(cfg.relay.bind!);
     createRelayServer(handler, logger).listen(rb.port, rb.host);
     logger.info({ bind: cfg.relay.bind, gateway: Boolean(cfg.relay.gateway), evm_chains: cfg.relay.evm.map((c) => c.chain_id) }, 'RELAY-ONLY mode: read-only relay listening; no signing scopes, keyring or poller');
+    return;
+  }
+
+  // --- unpinned read-only process (EWA-F172, DE-93): every bound seat lacks binding.policy_hash. No keyring, no signer, no poller, no orchestrator,
+  // no policy client, no officer intake, no webhook: only /healthz (status unpinned) and the consent watcher's GET /relay/keybook/:book. Every other
+  // request is refused by name (signer_unpinned). The pin step writes the hash and restarts the signer into the normal start below.
+  if (isUnpinnedReadOnly(cfg)) {
+    const reader = new RawAccumulateClient(cfg.wallet.accumulate_endpoints[0], logger);
+    const ro = buildUnpinnedReadOnly(cfg, (scope, q) => reader.query(scope, q), logger);
+    const { host, port } = parseBind(cfg.health.bind);
+    ro.server.listen(port, host, () => logger.info({ host, port }, 'http server listening (unpinned read-only: /healthz and GET /relay/keybook/:book only)'));
+    logger.warn({ seats: ro.seats, readOnlyRelay: ro.relayClients !== undefined }, 'UNPINNED READ-ONLY mode: no bound seat loads binding.policy_hash; this signer signs, votes, prepares and accepts NOTHING (signer_unpinned) until the pin step writes the hash and restarts it');
     return;
   }
 

@@ -15,6 +15,7 @@ import { NonceStore } from '../src/binding/nonces.js';
 import { PauseStore } from '../src/binding/pause-store.js';
 import { derivedSeat } from '../src/binding/seats.js';
 import { effectiveSeats, loadConfig } from '../src/config.js';
+import { isUnpinnedReadOnly } from '../src/unpinned.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { MockPolicyClient } from '../src/policy/policy.js';
 import { Resolver } from '../src/resolver.js';
@@ -145,8 +146,9 @@ describe('config: binding and seats', () => {
     expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, policy_hash: "0xABC" }`))).toThrow();
     expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, polcy_hash: "x" }`))).toThrow(); // a typo stops the boot
     expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}", "${KEY('a')}"], max_window_seconds: 5400 }`))).toThrow(/twice/);
-    // DAX-F126: require_grant without grantor_adi is PAYER mode (the grantor is the payer ADI, as the Console decides), so it loads; it still needs its pin
-    expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, require_grant: true }`))).toThrow(/policy_hash is required/);
+    // DAX-F126: require_grant without grantor_adi is PAYER mode (the grantor is the payer ADI, as the Console decides), so it loads; it still needs its pin.
+    // EWA-F172: without its hash the signer loads UNPINNED READ-ONLY (it signs nothing; test/unpinned-readonly.test.ts), never as a signing signer
+    expect(isUnpinnedReadOnly(loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, require_grant: true }`)))).toBe(true);
     expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, policy_hash: "${H('policy-v1')}", require_grant: true }`))).not.toThrow();
     expect(() => loadConfig(base(`binding: { authorized_approvers: ["${KEY('a')}"], max_window_seconds: 5400, require_grant: true, grantor_adi: "acc://g.acme" }`))).toThrow(/grantor_book/);
     expect(() => loadConfig(base('', ', seat: "Treasury"'))).toThrow(/seat:<name>/);
