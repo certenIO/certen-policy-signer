@@ -33,6 +33,9 @@ import { buildProposalDisplay, proposalOperations, tclSummaryV1, withDisplay, Di
 import { extractAcceptance, extractGovernance } from '../decode/facts.js';
 import type { ActionSummary } from '../types.js';
 import { checkKeyPageChange, KeyPageRefusal, operationsFromKeyPageOps } from '../ops/keypage-guard.js';
+// EWA-F110: the officer intake is the governed path (a two-admin Console ceremony, then the page's people with their own certificates): the one place a page
+// past the first may be emptied, as the chain allows (keypage-guard.ts checkKeyPageChange opts)
+const GOVERNED = { emptiedLowerPage: 'governed' } as const;
 import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outcome.js';
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
@@ -362,7 +365,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
    * protect nothing.
    */
   async function proposalRefusal(p: Proposal): Promise<KeyPageRefusal | undefined> {
-    const v = await checkKeyPageChange(d.readPage, p.page, operationsFromKeyPageOps(p.operations));
+    const v = await checkKeyPageChange(d.readPage, p.page, operationsFromKeyPageOps(p.operations), GOVERNED);
     return v.ok ? undefined : v.refusal;
   }
   async function bodyRefusal(body: { type: string; [k: string]: unknown } | undefined, principal: string): Promise<KeyPageRefusal | undefined> {
@@ -371,7 +374,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     }
     if (body.type !== 'updateKeyPage') return undefined;
     const g = extractGovernance(body, principal);
-    const v = await checkKeyPageChange(d.readPage, principal, g?.operations ?? [{ type: 'unknown', unrecognized: true }]);
+    const v = await checkKeyPageChange(d.readPage, principal, g?.operations ?? [{ type: 'unknown', unrecognized: true }], GOVERNED);
     return v.ok ? undefined : v.refusal;
   }
   const refusalStatus = (r: KeyPageRefusal) => (r.reason === 'page_unreadable' ? 503 : 400);
@@ -798,7 +801,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (o.op === 'add-delegate' && isPageUrl(o.delegate)) return { status: 400, body: { error: 'a delegate must be a key book, not a page' } };
       if (o.op === 'rotate-key') return { status: 400, body: { error: 'operation cannot be proposed' } };
     }
-    const check = await checkKeyPageChange(d.readPage, page, operationsFromKeyPageOps(operations));
+    const check = await checkKeyPageChange(d.readPage, page, operationsFromKeyPageOps(operations), GOVERNED);
     if (!check.ok) {
       d.logger.warn({ audit: 'governance_proposal_refused', page, operations, proposer, refusal: check.refusal }, 'GOVERNANCE PROPOSAL REFUSED: the change would brick the page, or the page is unreadable');
       return { status: refusalStatus(check.refusal), body: { error: check.refusal.message, reason: check.refusal.reason, refusal: check.refusal } };

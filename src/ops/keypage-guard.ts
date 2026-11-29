@@ -105,9 +105,16 @@ export interface SimPage {
   acceptThreshold: number;
   rejectThreshold: number;
   responseThreshold: number;
+  /**
+   * EWA-F110: the page's index in its book (acc://<adi>/book/<index>), when known. Only a page PAST THE FIRST may be emptied, as the chain allows
+   * (update_key_page.go 244-250 refuses the last key of page 1 only); absent, an emptied end state is refused as before (fail closed).
+   */
+  index?: number;
 }
 
 export interface SimResult extends SimPage {
+  /** EWA-F110: the change leaves a page past the first with no entries: it never votes again (every threshold 0) and its book decides through page 1. */
+  emptied: boolean;
   /** The accept threshold the network enforces: a stored 0 means one (GetSignatureThreshold). */
   effectiveAcceptThreshold: number;
   /** Entry count after the change: keys and delegates alike. */
@@ -243,7 +250,7 @@ export function simulateKeyPageOps(page: SimPage, ops: KeyPageOperation[]): SimO
   }
   return {
     ok: true,
-    result: { entries, entryCount: entries.length, acceptThreshold: accept, effectiveAcceptThreshold: accept === 0 ? 1 : accept, rejectThreshold: reject, responseThreshold: response, acceptThresholdLowered: lowered },
+    result: { entries, entryCount: entries.length, acceptThreshold: accept, effectiveAcceptThreshold: accept === 0 ? 1 : accept, rejectThreshold: reject, responseThreshold: response, acceptThresholdLowered: lowered, emptied: false, ...(page.index === undefined ? {} : { index: page.index }) },
   };
 }
 
@@ -255,7 +262,17 @@ export function validateKeyPageChange(page: SimPage, ops: KeyPageOperation[]): K
   if (!sim.ok) return sim;
   const r = sim.result;
   const n = r.entryCount;
-  if (n === 0) return { ok: false, refusal: { reason: 'no_entries', entries: 0, message: 'the change leaves the page with no entries; nothing could ever sign for it again' } };
+  if (n === 0) {
+    // EWA-F110: a page past the first may be emptied, exactly as the chain allows it. RemoveKey clamps every threshold to the 0 entries (update_key_page.go
+    // 254-262) and an emptied page never votes (block/transaction.go SignerWillVote: no signature set, no path, no vote), so its stored thresholds bind
+    // nothing; the book keeps its authority through page 1, which governs the lower pages (SignerCanSign 41-44) and alone can put an entry back.
+    if (Number.isSafeInteger(page.index) && (page.index as number) > 1) {
+      return { ok: true, before: page, after: { ...r, acceptThreshold: 0, effectiveAcceptThreshold: 0, rejectThreshold: 0, responseThreshold: 0, emptied: true } };
+    }
+    return { ok: false, refusal: { reason: 'no_entries', entries: 0, message: page.index === 1
+      ? 'the change leaves page 1 with no entries; Accumulate refuses to delete the last key of the highest priority page of a key book, and nothing could ever sign for the book again'
+      : 'the change leaves the page with no entries; nothing could ever sign for it again (a page past the first may be emptied only when its index in the book is known)' } };
+  }
   const accept = r.effectiveAcceptThreshold;
   if (!Number.isSafeInteger(accept) || accept < 1) return { ok: false, refusal: { reason: 'threshold_below_one', threshold: accept, entries: n, message: `the change leaves an accept threshold of ${accept}` } };
   if (accept > n) {
@@ -312,6 +329,12 @@ export async function checkKeyPageChange(
   readPage: ((page: string) => Promise<PageState>) | undefined,
   page: string,
   ops: KeyPageOperation[],
+  /**
+   * EWA-F110: `governed` only on the officer intake (a Console key ceremony proposal: one admin proposes, a DIFFERENT admin approves, and the page's people sign
+   * with their own certificates). Only there may a page past the first be emptied. Every other caller (the relay governance route, the machine vote, the admin
+   * route) leaves the index unknown, so an emptied end state is refused there exactly as before.
+   */
+  opts: { emptiedLowerPage?: 'governed' } = {},
 ): Promise<KeyPageCheck> {
   if (!readPage) {
     return { ok: false, refusal: { reason: 'page_unreadable', page, message: `no page reader is configured, so ${page} cannot be read; refusing rather than assuming its state` } };
@@ -325,6 +348,9 @@ export async function checkKeyPageChange(
   if (!st || !Array.isArray(st.entries) || !isCount(st.threshold)) {
     return { ok: false, refusal: { reason: 'page_unreadable', page, message: `${page} returned no readable page state; refusing rather than assuming its state` } };
   }
-  const out = validateKeyPageChange(simPageFrom(st), ops);
+  // EWA-F110: on the governed path only, the page's index from its URL (acc://<adi>/<book>/<n>, n a decimal >= 1); anything else leaves it unknown, and an emptied end state is refused
+  const m = opts.emptiedLowerPage === 'governed' ? /^acc:\/\/[^/]+\/[^/]+\/([1-9][0-9]*)$/i.exec(page.trim().replace(/\/+$/, '')) : null;
+  const index = m ? Number(m[1]) : undefined;
+  const out = validateKeyPageChange({ ...simPageFrom(st), ...(index !== undefined && Number.isSafeInteger(index) ? { index } : {}) }, ops);
   return out.ok ? out : { ok: false, refusal: { ...out.refusal, page } };
 }

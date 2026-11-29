@@ -689,11 +689,24 @@ describe('G-65: proposals and officer signatures never carry a change that would
     const r = await propose(HARBOR_P2, [{ type: 'set-threshold', threshold: 2 }]);
     expect(r.status).toBe(400);
     expect(r.json).toMatchObject({ reason: 'threshold_exceeds_entries', refusal: { reason: 'threshold_exceeds_entries', threshold: 2, entries: 1, page: HARBOR_P2 } });
-    expect((await propose(HARBOR_P2, [{ type: 'remove-key', keyHash: 'cc'.repeat(32) }])).json).toMatchObject({ reason: 'no_entries' });
+    // EWA-F110: page 1 can never be emptied (Accumulate update_key_page.go 248-250): its only key is refused with no_entries, as before
+    const p1 = await propose(TREASURY_P1, [{ type: 'remove-key', keyHash: tess.keyHash }]);
+    expect(p1.status).toBe(400);
+    expect(p1.json).toMatchObject({ reason: 'no_entries', refusal: { reason: 'no_entries', entries: 0, page: TREASURY_P1 } });
     const unreadable = await propose('acc://harbor-mfg-tcl1.acme/book/3', [{ type: 'add-key', keyHash: 'ee'.repeat(32) }]);
     expect(unreadable.status).toBe(503);
     expect(unreadable.json).toMatchObject({ reason: 'page_unreadable' });
     expect(intake.proposals()).toHaveLength(0);
+  });
+
+  it('EWA-F110: a governed proposal may empty a page PAST THE FIRST (the chain allows it, and an emptied page never votes); page 1 still may not', async () => {
+    const r = await propose(HARBOR_P2, [{ type: 'remove-key', keyHash: 'cc'.repeat(32) }]);
+    expect(r.status).toBe(200);
+    expect(intake.proposals()).toHaveLength(1);
+    // the same proposal on page 1's only key is refused; a threshold the emptied page could not meet is refused
+    expect((await propose(TREASURY_P1, [{ type: 'remove-key', keyHash: tess.keyHash }])).json).toMatchObject({ reason: 'no_entries' });
+    expect((await propose(HARBOR_P2, [{ type: 'remove-key', keyHash: 'cc'.repeat(32) }, { type: 'set-threshold', threshold: 1 }])).json).toMatchObject({ reason: 'threshold_exceeds_entries' });
+    expect(intake.proposals()).toHaveLength(1);
   });
 
   it('a proposal is measured again at prepare: a page that changed since is refused', async () => {
