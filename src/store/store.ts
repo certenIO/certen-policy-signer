@@ -9,7 +9,8 @@
  * `recordId` (config refuses wrapper mode together with human-only seats); `keyOf` is the one rule.
  */
 import { closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeFileSync, existsSync } from 'node:fs';
-import { dirname } from 'node:path';
+import { dirname, join } from 'node:path';
+import { RECEIPTS_MOVED, STORE_FORMAT, verifyReceiptLog, type ReceiptLogRepair } from './receipt-repair.js';
 import { PolicyRequest, Receipt, RequestStatus, SigningRequest } from '../types.js';
 
 export const TERMINAL: RequestStatus[] = ['signed', 'rejected', 'expired', 'final'];
@@ -133,7 +134,8 @@ export class MemoryStore implements Store {
     return next;
   }
   async saveReceipt(r: Receipt) {
-    const rec: Receipt = { ...r, seq: this.receiptLog.length + 1, recordedAt: Date.now() };
+    // EWA-F175: the next seq follows the LAST one (a repaired log keeps its named lost seqs as gaps, so its length is not its last seq)
+    const rec: Receipt = { ...r, seq: (this.receiptLog[this.receiptLog.length - 1]?.seq ?? 0) + 1, recordedAt: Date.now() };
     this.receiptLog.push(rec);
     this.receipts.set(keyOf(rec), rec);
     try {
@@ -199,6 +201,8 @@ export class MemoryStore implements Store {
  */
 export class FileStore extends MemoryStore {
   private queue: Promise<void> = Promise.resolve();
+  /** EWA-F175: the verified repair record of a log a pre-sequence binary rewrote; carried on every write */
+  private repair: ReceiptLogRepair | undefined;
 
   constructor(private readonly path: string) {
     super();
@@ -219,7 +223,20 @@ export class FileStore extends MemoryStore {
       // A file written before work keys has no `workKey` on any record; `keyOf` files those under their
       // txHash, which is where they always were, so an upgrade neither re-votes nor loses a receipt.
       for (const r of raw.requests ?? []) this.reqs.set(keyOf(r), r);
-      this.loadReceipts(raw.receipts ?? []);
+      // EWA-F175: a v2 file keeps the log in receiptLog (verified, with its repair record when it has one); a file without `format` is the v1 shape
+      const fmt = (raw as { format?: unknown }).format;
+      if (fmt === STORE_FORMAT) {
+        if (Array.isArray(raw.receipts)) throw new Error('format_mixed: a v2 store with a receipts array beside its receiptLog');
+        const v2 = raw as unknown as { receiptLog?: unknown; repair?: unknown };
+        const dir = dirname(this.path);
+        const rows = verifyReceiptLog(v2.receiptLog, v2.repair, (file) => { const at = join(dir, file); return existsSync(at) ? readFileSync(at) : null; });
+        for (const r of rows) { this.receiptLog.push(r); this.receipts.set(keyOf(r), r); }
+        if (v2.repair !== undefined && v2.repair !== null) this.repair = v2.repair as ReceiptLogRepair;
+      } else if (fmt !== undefined) {
+        throw new Error(`format_unknown: ${JSON.stringify(fmt)} is not a store format this binary reads`);
+      } else {
+        this.loadReceipts((raw.receipts ?? []) as Receipt[]);
+      }
       // A file written before per-page keys has no `policyRequestKeys`: every request was keyed by its tx hash.
       (raw.policyRequests ?? []).forEach((r, i) => this.policyRequests.set(raw.policyRequestKeys?.[i] ?? r.txHash, r));
       for (const [k, r] of raw.policyRequestsByKey ?? []) this.policyRequests.set(k, r);
@@ -251,8 +268,13 @@ export class FileStore extends MemoryStore {
 
   protected async persist(): Promise<void> {
     const snapshot = JSON.stringify({
+      // EWA-F175: format v2. The log is in receiptLog and `receipts` is an object, so every pre-v2 binary refuses to start on this file instead of
+      // collapsing the append-only log to one receipt per key and writing that back (what certen-policy-signer@1ea95e9 did to bank-compliance)
+      format: STORE_FORMAT,
       requests: [...this.reqs.values()],
-      receipts: this.receiptLog,
+      receiptLog: this.receiptLog,
+      receipts: RECEIPTS_MOVED,
+      ...(this.repair ? { repair: this.repair } : {}),
       // Hash-keyed requests in the original field, so a file stays readable by the previous release;
       // path-keyed and page-keyed ones beside it, with their key, because the request itself does not carry it.
       policyRequests: [...this.policyRequests.entries()].filter(([k, r]) => k === r.txHash).map(([, r]) => r),

@@ -39,15 +39,16 @@ describe('receipts append', () => {
     expect((await b.getReceipts(B))[0]!.seq).toBe(3);
   });
 
-  it('stays readable by the previous release (one receipt per key, the last wins) and reads a file that predates seq', async () => {
+  it('is REFUSED by the previous release (EWA-F175: its one-receipt-per-key load destroyed the bank-compliance log) and reads a file that predates seq', async () => {
     const f = join(tmp(), 'state.json');
     const a = new FileStore(f);
     await a.saveReceipt({ txHash: A, reason: 'one' });
     await a.saveReceipt({ txHash: A, reason: 'two' });
-    const onDisk = JSON.parse(readFileSync(f, 'utf8')) as { receipts: Receipt[] };
+    const onDisk = JSON.parse(readFileSync(f, 'utf8')) as { receipts: Receipt[]; receiptLog: Receipt[] };
     const previous = new Map<string, Receipt>();
-    for (const r of onDisk.receipts) previous.set(r.workKey ?? r.txHash, r); // what the previous release's load did
-    expect(previous.get(A)?.reason).toBe('two');
+    // what the previous release's load did: it now throws (the log is in receiptLog, `receipts` is an object), so that binary refuses to start
+    expect(() => { for (const r of onDisk.receipts) previous.set(r.workKey ?? r.txHash, r); }).toThrow(/not iterable/);
+    expect(onDisk.receiptLog.map((r) => r.reason)).toEqual(['one', 'two']);
     // a legacy file: no seq anywhere
     const legacy = join(tmp(), 'legacy.json');
     writeFileSync(legacy, JSON.stringify({ requests: [], receipts: [{ txHash: A, reason: 'old-a' }, { txHash: B, reason: 'old-b' }], policyRequests: [] }));

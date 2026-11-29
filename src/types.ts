@@ -627,6 +627,8 @@ export interface Receipt {
   seq?: number;
   /** Stamped by the store on append (ms since the epoch). */
   recordedAt?: number;
+  /** EWA-F175: set only by `store-repair` on a row a pre-sequence binary wrote unsequenced: who wrote it and where it stood in the evidence copy */
+  repairedFrom?: { unsequenced: true; filePosition: number; writer: string };
   txHash: string;
   /** The record key of the request this receipt belongs to, when it is not the tx hash (see SigningRequest). */
   recordId?: string;

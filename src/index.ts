@@ -49,6 +49,18 @@ async function main() {
   const inv = parseArgs(process.argv.slice(2));
   if (inv.mode === 'help') { process.stdout.write(helpText()); return; }
   if (inv.mode === 'version') { process.stdout.write(`${BIN} ${VERSION}\n`); return; }
+  if (inv.mode === 'store-repair') {
+    // EWA-F175: offline, explicit, verifiable; prints counts, lost seqs and the evidence path, never a receipt's content
+    const { repairStoreFile } = await import('./store/receipt-repair.js');
+    try {
+      const { evidence, repair } = repairStoreFile(inv.store, inv.foreignWriter);
+      process.stdout.write(`${JSON.stringify({ repaired: inv.store, evidence, sha256: repair.evidence.sha256, counts: repair.counts, lostSeqs: repair.lostSeqs, foreignSeqs: repair.foreignSeqs, foreignWriter: repair.foreignWriter })}\n`);
+      return;
+    } catch (e) {
+      process.stderr.write(`${BIN} store-repair REFUSED ${(e as Error).message}\n`);
+      process.exit(3);
+    }
+  }
   if (inv.mode === 'error') {
     process.stderr.write(`${BIN}: ${inv.message}\nTry '${BIN} --help'.\n`);
     process.exit(2);
