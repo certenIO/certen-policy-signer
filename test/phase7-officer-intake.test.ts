@@ -1399,3 +1399,50 @@ describe('DAX-F188: withdrawing a governance proposal that no signature has land
     expect(it2.proposals()[0]!.status).toBe('submitting');
   });
 });
+
+/* ------------------------------------------------------------------ */
+/* EWA-F168: an officer approve after the intent's leg deadline        */
+/* ------------------------------------------------------------------ */
+
+describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent whose declared leg deadline has passed (a person\'s vote is a vote)', () => {
+  // the REAL body of 80e3bb92 (intent e2f5eb52, leg deadline 2026-11-29T02:37:40Z), executed live on a late accept; FICTIONAL lab parties
+  const REAL = JSON.parse(readFileSync(join(import.meta.dirname, 'fixtures', 'ewa-f168-80e3bb92.tx.json'), 'utf8')) as { transaction: { body: any } };
+  const withDeadline = (d: number) => {
+    const body = JSON.parse(JSON.stringify(REAL.transaction.body));
+    const legs = JSON.parse(Buffer.from(body.entry.data[1], 'hex').toString('utf8'));
+    legs.legs[0].deadline_timestamp = d;
+    body.entry.data[1] = Buffer.from(JSON.stringify(legs), 'utf8').toString('hex');
+    return body;
+  };
+  it('prepare of an approve on the real expired intent is refused by name; a reject is still prepared and submitted (it can only end the transaction)', async () => {
+    chain.pending.set(TX, { principal: PRINCIPAL, body: REAL.transaction.body });
+    const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(a.status).toBe(409);
+    expect(a.json).toMatchObject({ error: 'leaf_expiry_passed' });
+    const r = await prepare(bob, { ref: TX, page: HARBOR_P1, vote: 'reject' });
+    expect(r.status).toBe(200);
+    const s = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: r.json.prepareId, signature: await signPrepared(bob, r.json) });
+    expect(s.status).toBe(200);
+    expect(chain.submitted).toHaveLength(1);
+    expect(chain.submitted[0].signatures[0].vote).toBe('reject');
+  });
+  it('an approve prepared before the deadline is refused at intake once the deadline has passed: nothing submitted', async () => {
+    const soon = Math.floor(Date.now() / 1000) + 2;
+    chain.pending.set(TX, { principal: PRINCIPAL, body: withDeadline(soon) });
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(prep.status).toBe(200);
+    await new Promise((res) => setTimeout(res, 2600));
+    const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+    expect(r.status).toBe(409);
+    expect(r.json).toMatchObject({ error: 'leaf_expiry_passed' });
+    expect(chain.submitted).toHaveLength(0);
+  }, 15_000);
+  it('an approve on an intent whose leg deadline is still ahead goes through as before', async () => {
+    chain.pending.set(TX, { principal: PRINCIPAL, body: withDeadline(Math.floor(Date.now() / 1000) + 3600) });
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(prep.status).toBe(200);
+    const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+    expect(r.json).toMatchObject({ status: 'landed' });
+    expect(chain.submitted).toHaveLength(1);
+  });
+});

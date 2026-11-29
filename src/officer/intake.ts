@@ -40,6 +40,7 @@ const GOVERNED = { emptiedLowerPage: 'governed' } as const;
 import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outcome.js';
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
+import { legDeadlineRefusal } from '../binding/leg-deadline.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -566,6 +567,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       const st = statusOf(live);
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
       if (vote === 'approve') {
+        // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
+        const late = legDeadlineRefusal(live.rawTransaction ?? { body: live.body }, now());
+        if (late) {
+          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, 'officer prepare refused: the intent leg deadline has passed');
+          return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
+        }
         // G-65: decode the body the chain holds (not a stored summary) and refuse an approve that would brick the page.
         const brick = await bodyRefusal(live.body, live.principal || pr.account);
         if (brick) {
@@ -728,6 +735,14 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
 
     // 5b. G-65, at the last moment and against a fresh read: an approve must not carry a change that would
     // brick the key page it changes. Nothing is submitted on a refusal.
+    if (rec.vote === 'approve' && rec.kind === 'transaction') {
+      // EWA-F168, at the last moment and against the fresh read: the leg deadline may have passed since the prepare. Nothing is submitted on a refusal.
+      const late = legDeadlineRefusal(rawTransaction, now());
+      if (late) {
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: late }, 'officer signature REFUSED: the intent leg deadline has passed; nothing submitted');
+        return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
+      }
+    }
     if (rec.vote === 'approve') {
       const brick = proposal
         ? await proposalRefusal(proposal)

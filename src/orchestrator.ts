@@ -25,6 +25,7 @@ import { BindingOutcome, BindingRules, BindingRuntime, BoundDecision, verifyBind
 import { PauseGate } from './binding/pause-store.js';
 import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
+import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
@@ -972,7 +973,7 @@ export class Orchestrator {
 
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
-    const lateApprove = this.deadlineRefusal(tx);
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
@@ -1012,6 +1013,16 @@ export class Orchestrator {
    * Why this transaction must not be signed on account of its header deadline, or undefined if it may.
    * Decision 0031, fail closed: a passed deadline and an unreadable one are both refusals.
    */
+  /**
+   * EWA-F168: no APPROVE vote at or after the earliest declared leg deadline of a CERTEN intent. The validator executes a leg only before its deadline, so a later
+   * approve can only make Accumulate execute an intent whose leg is refused (live 2026-11-29: 80e3bb92, accepted 13.6 h after its leg deadline, executed, validator_refused).
+   * Checked right before the approve is cast (with the header deadline of 0031), never before the engine is asked: a deny still becomes its reject vote, which can only
+   * end the transaction (the governed clearing of a stale intent, EWA-F165). An unreadable leg deadline refuses the approve by name.
+   */
+  private legDeadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
+    return legDeadlineRefusal(tx.rawTransaction, this.now());
+  }
+
   private deadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string } | undefined {
     if (tx.headerExpiryUnreadable) {
       return {
@@ -1035,7 +1046,7 @@ export class Orchestrator {
    */
   private async refuseDeadline(
     tx: ResolvedTx,
-    refusal: { lastError: string; reason: string },
+    refusal: { lastError: string; reason: string; evidence?: Record<string, unknown> },
     decision?: { decision: string; reason?: string; evidence?: Record<string, unknown> },
     bindingInfo: Pick<Receipt, 'binding'> = {},
   ): Promise<SigningRequest> {
@@ -1053,10 +1064,12 @@ export class Orchestrator {
         ...(decision?.reason ? { engineReason: decision.reason } : {}),
         blockedBy: refusal.lastError,
         ...(tx.header.expiresAt ? { headerExpiresAt: tx.header.expiresAt } : {}),
+        ...(refusal.evidence ?? {}),
       },
       ...bindingInfo,
     });
-    const status = refusal.lastError === 'header_deadline_passed' ? 'expired' : 'rejected';
+    // A passed deadline (the header's, or since EWA-F168 the earliest leg deadline's) is terminal: nothing approved later can execute.
+    const status = refusal.lastError === 'header_deadline_passed' || refusal.lastError === 'leaf_expiry_passed' ? 'expired' : 'rejected';
     return this.d.store.update(this.rid(tx), {
       status, lastError: refusal.lastError,
       // G-64: a refusal before any decision ends the hold too (after a decision it has already ended).
