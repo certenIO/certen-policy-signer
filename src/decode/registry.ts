@@ -10,12 +10,14 @@ import { DecodeContext, DecodedAction, SummaryDecoder, TxBody } from './types.js
 import { sendTokensDecoder } from './decoders/send-tokens.js';
 import { writeDataDecoder, fallbackDecoder } from './decoders/write-data.js';
 import { certenIntentDecoder } from './decoders/certen-intent.js';
+import { certenGrantDecoder } from './decoders/certen-grant.js';
 import { governanceDecoder } from './facts.js';
 
 /** Decoders shipped in the box, by name. */
 export const BUILTIN_DECODERS: Record<string, SummaryDecoder> = {
   [sendTokensDecoder.name]: sendTokensDecoder,
   [certenIntentDecoder.name]: certenIntentDecoder,
+  [certenGrantDecoder.name]: certenGrantDecoder,
   [writeDataDecoder.name]: writeDataDecoder,
   [governanceDecoder.name]: governanceDecoder,
 };
@@ -26,7 +28,8 @@ export const BUILTIN_DECODERS: Record<string, SummaryDecoder> = {
  * `certen-intent` sits ahead of `write-data` because it is the specific case; it declines anything that
  * is not genuinely an intent payload, so its presence costs nothing if you use a different format.
  */
-export const DEFAULT_DECODER_ORDER = [sendTokensDecoder.name, certenIntentDecoder.name, writeDataDecoder.name, governanceDecoder.name];
+// EWA-F198: certen-grant (a canonical Grant entry on <adi>/certen-grants) is a specific data write, so it precedes write-data too
+export const DEFAULT_DECODER_ORDER = [sendTokensDecoder.name, certenIntentDecoder.name, certenGrantDecoder.name, writeDataDecoder.name, governanceDecoder.name];
 
 /** Minimal logging surface, so the registry does not depend on the concrete logger. */
 export interface DecoderLog {

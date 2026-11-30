@@ -22,14 +22,15 @@ import {
   bytesToHex, computeTimestamp, concatBytes, hexToBytes, PreimageParams,
 } from '../accumulate/signing.js';
 import type { PendingTxResult, SignerInfo, SubmitResult, TxSignatures } from '../accumulate/client.js';
-import type { KeyPageOp } from '../ops/keypage.js';
+import type { AccountAuthOp, AccountAuthority, AccountAuthRefusal, KeyPageOp } from '../ops/keypage.js';
+import { accountAuthBody, checkAccountAuthChange, fictionalKeyRefusal } from '../ops/keypage.js';
 import type { PageState } from '../ops/rotate.js';
 import type { PolicyRequest, ProposalWithdrawal } from '../types.js';
 import type { Logger } from '../logger.js';
 import type { Store } from '../store/store.js';
 import type { IntakeSubmission, LandedOfficerSignature } from './landed.js';
 import { ACC_URL, DOT_SEGMENT, readCapped, send } from '../relay.js';
-import { buildProposalDisplay, proposalOperations, tclSummaryV1, withDisplay, DisplayPair } from '../display.js';
+import { buildDisplay, buildProposalDisplay, proposalOperations, tclSummaryV1, withDisplay, DisplayPair } from '../display.js';
 import { extractAcceptance, extractGovernance } from '../decode/facts.js';
 import type { ActionSummary } from '../types.js';
 import { checkKeyPageChange, KeyPageRefusal, operationsFromKeyPageOps } from '../ops/keypage-guard.js';
@@ -39,6 +40,7 @@ const GOVERNED = { emptiedLowerPage: 'governed' } as const;
 import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outcome.js';
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
+import { legDeadlineRefusal } from '../binding/leg-deadline.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -85,6 +87,11 @@ export interface OfficerIntakeDeps {
    * that states the time the threshold-completing signature was relayed.
    */
   onLanded?: (r: LandedOfficerSignature) => Promise<void>;
+  /**
+   * EWA SP-07 / SP-08: the authority set of an account or a key book, read now (ops/keypage.ts readAuthorities). An account-authority proposal and a
+   * cross-party proposal are judged against it at propose, at prepare and at intake. Absent => both kinds are refused (fail closed).
+   */
+  readAuthorities?: (url: string) => Promise<AccountAuthority[]>;
   pollIntervalMs?: number;
   /** G-39: persistence for open prepares and proposals. Absent => in memory only (a restart drops them). */
   state?: IntakeState;
@@ -92,9 +99,29 @@ export interface OfficerIntakeDeps {
   logger: Logger;
 }
 
+/**
+ * EWA: what a proposal changes, beyond a page of the book whose people sign it (absent = that, the Phase 7 ceremony).
+ *   account-authority (SP-07 P1): an updateAccountAuth on an ACCOUNT the signing book governs; the party's own people sign it on `signingPage`.
+ *   cross-party (SP-08 O1): an updateKeyPage addKey of a FICTIONAL key on ANOTHER party's page, signed by this party's officer on `signingPage`. An
+ *     explicitly adversarial kind: it exists to exercise the chain's refusal, so it refuses anything but one addKey of a key nobody can sign with, on a
+ *     page whose book neither contains the signing page, nor is served by this signer, nor counts the signing book among its authorities.
+ */
+export type ProposalScope =
+  | { kind: 'account-authority'; signingPage: string; authorityOps: AccountAuthOp[] }
+  | { kind: 'cross-party'; signingPage: string; fictionalLabel: string };
+
 export interface Proposal {
   id: string;
+  /** The transaction's PRINCIPAL: the key page changed, or (account-authority) the account. */
   page: string;
+  /** EWA: absent for a change to a page of the signing book (Phase 7). */
+  scope?: 'account-authority' | 'cross-party';
+  /** EWA: the page whose people sign an account-authority or cross-party proposal (a human page this signer serves). */
+  signingPage?: string;
+  /** EWA SP-07: the account-authority operations (`operations` is then empty). */
+  authorityOps?: AccountAuthOp[];
+  /** EWA SP-08: the FICTIONAL label whose sha256 is the one key the cross-party addKey offers. */
+  fictionalLabel?: string;
   operations: KeyPageOp[];
   proposer: string;
   display: DisplayPair[];
@@ -155,7 +182,7 @@ export type OfficerIntakeHandler = (req: http.IncomingMessage, res: http.ServerR
 export interface OfficerIntake {
   handle: OfficerIntakeHandler;
   /** POST /relay/governance/proposal (authenticated by relay-clients.ts). */
-  propose(page: string, operations: KeyPageOp[], proposer: string): Promise<{ status: number; body: unknown }>;
+  propose(page: string, operations: KeyPageOp[], proposer: string, scope?: ProposalScope): Promise<{ status: number; body: unknown }>;
   /**
    * DAX-F188: POST /relay/governance/proposal/withdraw (authenticated by relay-clients.ts). A `proposed` proposal becomes
    * `withdrawn` and its open prepares are dropped; one a signature was sent for is refused by name (409).
@@ -179,6 +206,10 @@ const sameUrl = (a: string, b: string) => a.toLowerCase().replace(/\/+$/, '') ==
 const accUrlOk = (u: unknown): u is string => typeof u === 'string' && u.length <= 256 && ACC_URL.test(u) && !DOT_SEGMENT.test(u.slice(6));
 const isPageUrl = (u: string) => /\/\d+\/?$/.test(u);
 const bookOf = (page: string) => page.replace(/\/+$/, '').replace(/\/\d+$/, '');
+/** EWA-F129: the body type a proposal builds (never assumed): an account-authority proposal is an updateAccountAuth, every other an updateKeyPage. */
+const bodyTypeOf = (p: Pick<Proposal, 'scope'>): 'updateKeyPage' | 'updateAccountAuth' => (p.scope === 'account-authority' ? 'updateAccountAuth' : 'updateKeyPage');
+/** A refusal of any proposal kind: the key-page guard's, the account-authority guard's, or the cross-party kind's own. */
+export type ProposalRefusal = KeyPageRefusal | AccountAuthRefusal | { reason: string; message: string; page?: string; account?: string };
 
 export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   const now = d.now ?? Date.now;
@@ -364,9 +395,45 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
    * change that would brick the page is exactly what a human should be able to cast, and refusing it would
    * protect nothing.
    */
-  async function proposalRefusal(p: Proposal): Promise<KeyPageRefusal | undefined> {
+  async function proposalRefusal(p: Proposal): Promise<ProposalRefusal | undefined> {
+    if (p.scope === 'account-authority') return accountAuthRefusal(p.page, p.signingPage!, p.authorityOps ?? []);
+    if (p.scope === 'cross-party') {
+      const cross = await crossPartyRefusal(p.page, p.signingPage!, p.operations, p.fictionalLabel);
+      if (cross) return cross;
+    }
     const v = await checkKeyPageChange(d.readPage, p.page, operationsFromKeyPageOps(p.operations), GOVERNED);
     return v.ok ? undefined : v.refusal;
+  }
+
+  /** EWA SP-07: the account-authority change measured against the account's authority set as it reads NOW (fail closed on an unreadable account). */
+  async function accountAuthRefusal(account: string, signingPage: string, ops: AccountAuthOp[]): Promise<ProposalRefusal | undefined> {
+    if (!d.readAuthorities) return { reason: 'authorities_unreadable', message: 'this signer reads no authority sets; an account-authority proposal is refused', account };
+    let auths: AccountAuthority[];
+    try { auths = await d.readAuthorities(account); }
+    catch (e) { return { reason: 'account_unreadable', message: `${account} could not be read (${(e as Error).message}); refusing rather than assuming its authority set`, account }; }
+    const v = checkAccountAuthChange(account, auths, bookOf(signingPage), ops);
+    return v.ok ? undefined : v.refusal;
+  }
+
+  /**
+   * EWA SP-08: the cross-party kind's own refusals, every one before the chain is ever asked: exactly one addKey; its key the sha256 of a FICTIONAL label
+   * (nobody can sign with it); the target page in ANOTHER book than the signing page, a book this signer serves no human page of, and one whose authority
+   * set (read now) does not hold the signing book. So the only thing this kind can produce is an attempt the chain must refuse.
+   */
+  async function crossPartyRefusal(target: string, signingPage: string, ops: KeyPageOp[], label: string | undefined): Promise<ProposalRefusal | undefined> {
+    const no = (reason: string, message: string): ProposalRefusal => ({ reason, message, page: target });
+    if (ops.length !== 1 || ops[0]!.op !== 'add-key') return no('cross_party_add_key_only', 'a cross-party proposal is exactly one add-key');
+    const fictional = fictionalKeyRefusal((ops[0] as { keyHash: string }).keyHash, label);
+    if (fictional) return no('cross_party_key_not_fictional', fictional);
+    if (!isPageUrl(target)) return no('cross_party_target_not_a_page', `${target} is not a key page`);
+    if (sameUrl(bookOf(target), bookOf(signingPage))) return no('cross_party_same_book', `${target} is in the book of the signing page ${signingPage}: that is a change to its own book, not a cross-party attempt`);
+    if (d.humanPages.some((h) => sameUrl(bookOf(h), bookOf(target)))) return no('cross_party_target_served', `${target} is in a book whose human page this signer serves`);
+    if (!d.readAuthorities) return no('authorities_unreadable', 'this signer reads no authority sets; a cross-party proposal is refused');
+    let auths: AccountAuthority[];
+    try { auths = await d.readAuthorities(bookOf(target)); }
+    catch (e) { return no('authorities_unreadable', `${bookOf(target)} could not be read (${(e as Error).message}); refusing rather than assuming its authority set`); }
+    if (auths.some((a) => sameUrl(a.url, bookOf(signingPage)))) return no('cross_party_signer_has_authority', `${bookOf(signingPage)} is an authority of ${bookOf(target)}: this would be a real change, not an attempt`);
+    return undefined;
   }
   async function bodyRefusal(body: { type: string; [k: string]: unknown } | undefined, principal: string): Promise<KeyPageRefusal | undefined> {
     if (!body) {
@@ -377,7 +444,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     const v = await checkKeyPageChange(d.readPage, principal, g?.operations ?? [{ type: 'unknown', unrecognized: true }], GOVERNED);
     return v.ok ? undefined : v.refusal;
   }
-  const refusalStatus = (r: KeyPageRefusal) => (r.reason === 'page_unreadable' ? 503 : 400);
+  const refusalStatus = (r: { reason: string }) => (['page_unreadable', 'account_unreadable', 'authorities_unreadable'].includes(r.reason) ? 503 : 400);
 
   function sigParams(r: Pick<PrepareRecord, 'keyType' | 'spki' | 'page' | 'signerVersion' | 'timestamp' | 'vote' | 'delegators'>): PreimageParams {
     return {
@@ -387,6 +454,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   }
 
   function proposalTx(p: Proposal, initiator: Uint8Array) {
+    if (p.scope === 'account-authority') return new core.Transaction({ header: { principal: p.page, initiator }, body: accountAuthBody(p.authorityOps ?? []) });
     const operation = proposalOperations(p.operations).map((o) => {
       const entry = o.entry as Record<string, string> | undefined;
       if (entry?.keyHash) return { ...o, entry: { keyHash: hexToBytes(entry.keyHash) } };
@@ -415,7 +483,8 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       const p = ref.proposal;
       if (!p) return send(res, 404, { error: 'not found' });
       return send(res, 200, {
-        ref: `proposal:${p.id}`, kind: 'proposal', principal: p.page, page: p.page, bodyType: 'updateKeyPage',
+        // EWA-F129 / SP-07: the body type the proposal BUILDS (an account-authority proposal is an updateAccountAuth), and the page whose people sign it
+        ref: `proposal:${p.id}`, kind: 'proposal', principal: p.page, page: p.signingPage ?? p.page, bodyType: bodyTypeOf(p),
         display: p.display, summaryHash: p.summaryHash, expiresAt: new Date(p.expiresAt).toISOString(), status: p.status,
         ...(p.txHash ? { txHash: p.txHash } : {}),
       });
@@ -476,7 +545,10 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (vote !== 'approve') return send(res, 400, { error: 'a proposal is initiated by an approve signature; to reject it, do not sign' });
       // The initiator signs through a page of the book that governs the proposal's page.
       const outermost = delegators.length ? delegators[delegators.length - 1] : page;
-      if (!sameUrl(bookOf(outermost), bookOf(p.page))) return send(res, 403, { error: 'signing page is not in the book that governs the proposal page' });
+      if (p.scope === 'cross-party') {
+        // SP-08: the officer named by the proposal signs on its own page, directly: no delegation, no other page of its book
+        if (delegators.length || !sameUrl(page, p.signingPage!)) return send(res, 403, { error: 'a cross-party proposal is signed on its signing page only, without delegators' });
+      } else if (!sameUrl(bookOf(outermost), bookOf(p.signingPage ?? p.page))) return send(res, 403, { error: 'signing page is not in the book that governs the proposal page' });
       // G-65: the page may have changed since the proposal was made; measure it again now.
       const brick = await proposalRefusal(p);
       if (brick) {
@@ -495,6 +567,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       const st = statusOf(live);
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
       if (vote === 'approve') {
+        // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
+        const late = legDeadlineRefusal(live.rawTransaction ?? { body: live.body }, now());
+        if (late) {
+          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, 'officer prepare refused: the intent leg deadline has passed');
+          return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
+        }
         // G-65: decode the body the chain holds (not a stored summary) and refuse an approve that would brick the page.
         const brick = await bodyRefusal(live.body, live.principal || pr.account);
         if (brick) {
@@ -657,6 +735,14 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
 
     // 5b. G-65, at the last moment and against a fresh read: an approve must not carry a change that would
     // brick the key page it changes. Nothing is submitted on a refusal.
+    if (rec.vote === 'approve' && rec.kind === 'transaction') {
+      // EWA-F168, at the last moment and against the fresh read: the leg deadline may have passed since the prepare. Nothing is submitted on a refusal.
+      const late = legDeadlineRefusal(rawTransaction, now());
+      if (late) {
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: late }, 'officer signature REFUSED: the intent leg deadline has passed; nothing submitted');
+        return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
+      }
+    }
     if (rec.vote === 'approve') {
       const brick = proposal
         ? await proposalRefusal(proposal)
@@ -744,13 +830,16 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       const signingPage = rec.delegators.length ? rec.delegators[rec.delegators.length - 1] : rec.page;
       const st = await d.readPage(signingPage);
       if (st.threshold <= 1) return;
-      const operations = proposalOperations(p.operations).map((o) => ({
-        type: String(o.type), ...((o.entry ?? {}) as Record<string, string>), ...(o.threshold !== undefined ? { threshold: o.threshold } : {}),
-      }));
+      const operations = p.scope === 'account-authority'
+        ? accountAuthBody(p.authorityOps ?? []).operations.map((o) => ({ ...o }))
+        : proposalOperations(p.operations).map((o) => ({
+          type: String(o.type), ...((o.entry ?? {}) as Record<string, string>), ...(o.threshold !== undefined ? { threshold: o.threshold } : {}),
+        }));
+      const bodyType = bodyTypeOf(p);
       await d.saveAwaiting({
-        requestId: `proposal:${p.id}`, txHash, signerUrl: p.page, account: p.page,
-        actionSummary: `updateKeyPage on ${p.page} (proposal ${p.id}, awaiting further signatures)`,
-        bodyType: 'updateKeyPage', governance: { kind: 'updateKeyPage', principal: p.page, operations },
+        requestId: `proposal:${p.id}`, txHash, signerUrl: p.signingPage ?? p.page, account: p.page,
+        actionSummary: `${bodyType} on ${p.page} (proposal ${p.id}, awaiting further signatures)`,
+        bodyType, governance: { kind: bodyType, principal: p.page, operations },
         header: { principal: p.page }, display: p.display, summaryHash: p.summaryHash,
         expiresAt: new Date(p.expiresAt).toISOString(),
       });
@@ -787,8 +876,9 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     return (await ownSignature(rec)) === 'landed' ? 'landed' : 'submitted';
   }
 
-  async function propose(page: string, operations: KeyPageOp[], proposer: string): Promise<{ status: number; body: unknown }> {
+  async function propose(page: string, operations: KeyPageOp[], proposer: string, scope?: ProposalScope): Promise<{ status: number; body: unknown }> {
     sweep();
+    if (scope) return proposeScoped(page, operations, proposer, scope);
     if (!isPageUrl(page)) return { status: 400, body: { error: 'page must be an acc:// key page URL' } };
     if (!d.humanPages.some((h) => sameUrl(bookOf(h), bookOf(page)))) {
       return { status: 403, body: { error: 'forbidden: page is not in a book whose human page this signer serves' } };
@@ -821,6 +911,57 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     }
     d.logger.warn({ audit: 'governance_proposal', proposalId: p.id, page, operations, proposer }, 'GOVERNANCE PROPOSAL CREATED (nothing signed or submitted)');
     return { status: 200, body: { proposalId: `proposal:${p.id}`, display, summaryHash: p.summaryHash } };
+  }
+
+  /**
+   * EWA SP-07 / SP-08: an account-authority or a cross-party proposal. `page` is the PRINCIPAL (the account; the other party's page); the signing page
+   * is a human page this signer serves. Judged by the same refusals the prepare and the intake apply again, against fresh reads. Nothing is signed.
+   */
+  async function proposeScoped(page: string, operations: KeyPageOp[], proposer: string, scope: ProposalScope): Promise<{ status: number; body: unknown }> {
+    if (!accUrlOk(scope.signingPage) || !isPageUrl(scope.signingPage)) return { status: 400, body: { error: 'signingPage must be an acc:// key page URL' } };
+    if (!isHumanPage(scope.signingPage)) return { status: 403, body: { error: 'forbidden: the signing page is not a human page this signer serves' } };
+    if (proposals.size >= MAX_OPEN_PROPOSALS) return { status: 429, body: { error: 'too many open proposals' } };
+    let refusal: ProposalRefusal | undefined;
+    let display: DisplayPair[];
+    if (scope.kind === 'account-authority') {
+      if (operations.length) return { status: 400, body: { error: 'an account-authority proposal carries account-authority operations only' } };
+      if (isPageUrl(page)) return { status: 400, body: { error: 'account must be an account URL, not a key page' } };
+      if (!scope.authorityOps.length || scope.authorityOps.length > 10) return { status: 400, body: { error: 'an account-authority proposal carries 1..10 operations' } };
+      refusal = await accountAuthRefusal(page, scope.signingPage, scope.authorityOps);
+      display = accountAuthDisplay(page, scope.authorityOps);
+    } else {
+      refusal = await crossPartyRefusal(page, scope.signingPage, operations, scope.fictionalLabel);
+      if (!refusal) {
+        const v = await checkKeyPageChange(d.readPage, page, operationsFromKeyPageOps(operations), GOVERNED);
+        if (!v.ok) refusal = v.refusal;
+      }
+      display = buildProposalDisplay(page, operations, { labels: d.labels });
+    }
+    if (refusal) {
+      d.logger.warn({ audit: 'governance_proposal_refused', scope: scope.kind, page, signingPage: scope.signingPage, proposer, refusal }, `GOVERNANCE PROPOSAL REFUSED (${scope.kind})`);
+      return { status: refusalStatus(refusal), body: { error: refusal.message, reason: refusal.reason, refusal } };
+    }
+    const p: Proposal = {
+      id: randomUUID(), page, scope: scope.kind, signingPage: scope.signingPage.replace(/\/+$/, ''),
+      operations: scope.kind === 'cross-party' ? operations : [],
+      ...(scope.kind === 'account-authority' ? { authorityOps: scope.authorityOps } : { fictionalLabel: scope.fictionalLabel }),
+      proposer, display, summaryHash: tclSummaryV1(display), createdAt: now(), expiresAt: now() + PROPOSAL_TTL_MS, status: 'proposed',
+    };
+    proposals.set(p.id, p);
+    try { await saveProposal(p); }
+    catch (e) {
+      proposals.delete(p.id);
+      d.logger.error({ proposalId: p.id, err: (e as Error).message }, 'officer intake: proposal could not be recorded');
+      return { status: 503, body: { error: 'proposal could not be recorded; try again' } };
+    }
+    d.logger.warn({ audit: 'governance_proposal', scope: scope.kind, proposalId: p.id, page, signingPage: p.signingPage, operations, authorityOps: p.authorityOps, proposer }, `GOVERNANCE PROPOSAL CREATED (${scope.kind}; nothing signed or submitted)`);
+    return { status: 200, body: { proposalId: `proposal:${p.id}`, display, summaryHash: p.summaryHash } };
+  }
+
+  /** SP-07: the display of an account-authority proposal, identical to what the chain record decodes to (decode/facts.ts + display.ts buildDisplay). */
+  function accountAuthDisplay(account: string, ops: AccountAuthOp[]): DisplayPair[] {
+    const body = accountAuthBody(ops);
+    return buildDisplay({ requestId: '', txHash: '', account, actionSummary: '', expiresAt: '', bodyType: body.type, governance: extractGovernance(body, account)! }, { labels: d.labels });
   }
 
   /**

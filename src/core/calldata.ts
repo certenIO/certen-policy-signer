@@ -13,7 +13,8 @@
  * the result: input_malformed, registry_invalid, policy_invalid, then the calldata text (calldata_prefix_invalid,
  * calldata_too_large, calldata_hex_invalid, calldata_odd_length), the byte reading (calldata_selector_missing, selector_unknown,
  * proxy_not_named, calldata_too_short, calldata_trailing_bytes, address_pad_dirty, offset_noncanonical, padding_dirty,
- * proxy_nested, proxy_inner_unsupported), token_call_carries_value, token_unknown.
+ * proxy_nested, proxy_inner_unsupported; holder_status_invalid of a holder registration, DE-114; mint_amount_zero and mint_reference_zero of a mint,
+ * DE-117), token_call_carries_value, token_unknown.
  */
 import { ADDRESS_RE, isAmount, toHex } from './bytes.js';
 import { closedObject, dataObject } from './decision-identity.js';
@@ -39,6 +40,15 @@ export const SELECTOR_SET_HOLDER_STATUS = '72370319';
 const HOLDER_STATUS_LENGTH = 68;
 /** the status codes of the HolderStatus enum, by code: an enum argument outside them is refused by the contract's ABI decoding, and by this decoder */
 export const HOLDER_STATUS_NAMES = ['None', 'Active', 'Suspended', 'Closed'] as const;
+/**
+ * mint(address to, uint256 amount, bytes32 ledgerRef): the issuance of a token the registry flags `issuance` (FDBUSD's ISSUER call: new supply to an
+ * Active holder under a single-use ledger reference). Understood ONLY at such a token, as the request kind token.mint (beneficiary the holder `to`, asset the
+ * token, amount the minted base units, and the decoded view carries the ledger reference as `reference`), read as strictly as transfer and refusing what
+ * the token itself refuses before anything moves: a zero amount (ZeroAmount: mint_amount_zero) and a zero reference (ZeroReference: mint_reference_zero)
+ * (finding EWA-F132, DECISION.md DE-117); at any other contract the selector stays unknown.
+ */
+export const SELECTOR_MINT = '1e458bee';
+const MINT_LENGTH = 100;
 /** execute(address,uint256,bytes): the one wrapper form understood, and only for a wrapper the registry names */
 export const SELECTOR_EXECUTE = 'b61d27f6';
 /** transfer and approve calldata is exactly 4 + 64 bytes; a wrapper's head is 4 + 4 words */
@@ -46,7 +56,7 @@ export const MAX_CALLDATA_BYTES = 65536;
 const ERC20_LENGTH = 68;
 const EXECUTE_MIN_LENGTH = 132;
 
-type Kind = 'erc20.transfer' | 'erc20.approve' | 'native.transfer' | 'holder.status';
+type Kind = 'erc20.transfer' | 'erc20.approve' | 'native.transfer' | 'holder.status' | 'token.mint';
 type Refusal = { ok: false; reason: string; detail?: string };
 const refuse = (reason: string, detail?: string): Refusal => (detail === undefined ? { ok: false, reason } : { ok: false, reason, detail });
 
@@ -174,7 +184,7 @@ export interface DecodedCall {
   source: string;
   /** the contract that is called: the token, the named wrapper, or the recipient of a native send */
   target: string;
-  /** the recipient of a transfer or a native send, the SPENDER of an approve, the HOLDER of a holder registration (DE-114) */
+  /** the recipient of a transfer, a native send or a mint (DE-117), the SPENDER of an approve, the HOLDER of a holder registration (DE-114) */
   beneficiary: string;
   beneficiaryRole: 'recipient' | 'spender' | 'holder';
   /** the token address, or `native` */
@@ -189,7 +199,10 @@ export interface DecodedCall {
   viaProxy: string | null;
   /** native value of the outer call (0 for a token call) */
   value: string;
-  /** a payment reference (0x + 64 lower-case hex) of a transferWithReference to a reference-capable token: the last word of the calldata; absent otherwise */
+  /**
+   * a payment reference (0x + 64 lower-case hex) of a transferWithReference to a reference-capable token, or the ledger reference of a mint at an issuance
+   * token (DE-117): the last word of the calldata; absent otherwise
+   */
   reference?: string;
   /** keccak256 of the calldata bytes */
   calldataHash: string;
@@ -278,9 +291,10 @@ function decodedCall(ex: DecodeExecution, hash: string, entry: TokenEntry, kind:
   if (kind === 'erc20.transfer') text = `TRANSFER ${amountText} ${entry.symbol} from ${ex.source} to ${beneficiary} on chain ${ex.chainId} (token ${asset})`;
   else if (kind === 'erc20.approve') text = `APPROVE ${unlimited ? 'UNLIMITED ' : ''}ALLOWANCE (not a transfer): spender ${beneficiary} may spend up to ${amountText} ${entry.symbol} of ${ex.source} on chain ${ex.chainId} (token ${asset})`;
   else if (kind === 'holder.status') text = `SET HOLDER STATUS of ${beneficiary} to ${amount} (${HOLDER_STATUS_NAMES[Number(amount)]}) on ${entry.symbol} (token ${asset}) on chain ${ex.chainId}, from ${ex.source}: a registration, no value moves`;
+  else if (kind === 'token.mint') text = `MINT ${amountText} ${entry.symbol} to ${beneficiary} on chain ${ex.chainId} (token ${asset}), issued by ${ex.source}, with issuance reference ${reference}: new supply, nothing is debited`;
   else text = `SEND ${amountText} ${entry.symbol} (native) from ${ex.source} to ${beneficiary} on chain ${ex.chainId}`;
   if (via !== null) text += ` via proxy ${via}`;
-  if (reference !== null) text += ` with payment reference ${reference}`;
+  if (reference !== null && kind !== 'token.mint') text += ` with payment reference ${reference}`;
   return {
     status: 'decoded',
     approval: 'decoded',
@@ -357,6 +371,26 @@ function decodeInner(input: unknown, registryInput: unknown, policyInput: unknow
     const reading = { kind: 'holder.status' as const, beneficiary: holder, amount: status.toString() };
     if (ex.value !== '0') return undecoded(ctx, 'token_call_carries_value', undefined, { reading });
     return decodedCall(ex, ctx.hash, token, 'holder.status', holder, ex.target, status.toString(), null);
+  }
+
+  // the issuance (EWA-F132, DE-117): understood only for a token the registry flags, and then read as strictly as transfer: exactly 4 + 96 bytes, the
+  // address word padded with twelve zero bytes, nothing after the reference, no native value; an amount or a reference the token refuses (ZeroAmount,
+  // ZeroReference) is refused here by name, never shown as a mint; at any other contract the selector is as unknown as it ever was, so the call stays not
+  // bound at a seat without allowRaw (DE-91)
+  if (bytes.length >= 4 && hexOf(bytes, 0, 4) === SELECTOR_MINT) {
+    const token = findToken(registry, ex.chainId, ex.target);
+    if (token === null || token.issuance !== true) return undecoded(ctx, 'selector_unknown', SELECTOR_MINT);
+    if (bytes.length < MINT_LENGTH) return undecoded(ctx, 'calldata_too_short', 'expected ' + MINT_LENGTH + ' got ' + bytes.length);
+    if (bytes.length > MINT_LENGTH) return undecoded(ctx, 'calldata_trailing_bytes', 'expected ' + MINT_LENGTH + ' got ' + bytes.length);
+    if (!zeroPad(bytes, 4, 16)) return undecoded(ctx, 'address_pad_dirty');
+    const to = '0x' + hexOf(bytes, 16, 36);
+    const amount = wordValue(bytes, 36);
+    const reference = '0x' + hexOf(bytes, 68, 100);
+    const reading = { kind: 'token.mint' as const, beneficiary: to, amount: amount.toString() };
+    if (amount === 0n) return undecoded(ctx, 'mint_amount_zero', undefined, { reading });
+    if (wordValue(bytes, 68) === 0n) return undecoded(ctx, 'mint_reference_zero', undefined, { reading });
+    if (ex.value !== '0') return undecoded(ctx, 'token_call_carries_value', undefined, { reading });
+    return decodedCall(ex, ctx.hash, token, 'token.mint', to, ex.target, amount.toString(), null, reference);
   }
 
   const r = readBytes(bytes);

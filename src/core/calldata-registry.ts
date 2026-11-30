@@ -14,9 +14,12 @@
  *             (it is dropped from the canonical form, so it does not move the hash); never on a native entry
  *   holderRegistry  true when the policy names the token as a HOLDER REGISTRY: its setHolderStatus(address,uint8) is understood as the request kind
  *             holder.status (finding DAX-F176, DECISION.md DE-114). Boolean; false is the absence of the flag; never on a native entry
+ *   issuance  true when the policy names the token as an ISSUANCE token: its mint(address,uint256,bytes32) (the token's ISSUER call) is understood as
+ *             the request kind token.mint (finding EWA-F132, DECISION.md DE-117). Boolean; false is the absence of the flag (dropped from the canonical
+ *             form, so a registry without it keeps its hash); never on a native entry
  * Refusals (reason, detail is a path such as tokens[2].symbol): registry_malformed, registry_schema_invalid,
  * registry_too_large, token_malformed, token_chain_invalid, token_address_invalid, token_symbol_invalid,
- * token_decimals_invalid, token_proxies_invalid, token_reference_invalid, token_holder_registry_invalid, token_duplicate, proxy_duplicate, symbol_collision, symbol_confusable.
+ * token_decimals_invalid, token_proxies_invalid, token_reference_invalid, token_holder_registry_invalid, token_issuance_invalid, token_duplicate, proxy_duplicate, symbol_collision, symbol_confusable.
  *
  * Hash: SHA-256( lp("certen:tokenreg:v1") || lp(canonical registry) ), the canonical form being the RFC 8785 text of the
  * validated registry with tokens sorted by chain then address and proxies sorted, an absent or empty `proxies` omitted. The
@@ -41,6 +44,8 @@ export interface TokenEntry {
   paymentReference?: true;
   /** a holder registry (true), or absent (DE-114) */
   holderRegistry?: true;
+  /** an issuance token (true), or absent (DE-117) */
+  issuance?: true;
 }
 export interface TokenRegistry {
   schema: 'certen.tokenreg/v1';
@@ -79,7 +84,7 @@ function validateInner(v: unknown): RegistryValidation {
   const entries: TokenEntry[] = [];
   for (let i = 0; i < list.length; i++) {
     const at = 'tokens[' + i + ']';
-    const e = closedObject(list[i], ['chainId', 'address', 'symbol', 'decimals'], ['proxies', 'paymentReference', 'holderRegistry']);
+    const e = closedObject(list[i], ['chainId', 'address', 'symbol', 'decimals'], ['proxies', 'paymentReference', 'holderRegistry', 'issuance']);
     if (e === null) return refuse('token_malformed', at);
     const chainId = e['chainId'];
     if (typeof chainId !== 'number' || !Number.isSafeInteger(chainId) || chainId < 1 || Object.is(chainId, -0)) return refuse('token_chain_invalid', at + '.chainId');
@@ -111,6 +116,11 @@ function validateInner(v: unknown): RegistryValidation {
       const flag = e['holderRegistry'];
       if (typeof flag !== 'boolean' || (flag && address === 'native')) return refuse('token_holder_registry_invalid', at + '.holderRegistry');
       if (flag) entry.holderRegistry = true;
+    }
+    if ('issuance' in e) {
+      const flag = e['issuance'];
+      if (typeof flag !== 'boolean' || (flag && address === 'native')) return refuse('token_issuance_invalid', at + '.issuance');
+      if (flag) entry.issuance = true;
     }
     entries.push(entry);
   }

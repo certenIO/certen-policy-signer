@@ -602,6 +602,7 @@ queue. Prefer returning `undefined` explicitly.
 |---|---|
 | `send-tokens` | Native Accumulate token transfers. Reports every output amount. |
 | `certen-intent` | A four-blob cross-chain intent format. Self-validating — it never matches a payload that is not genuinely one. Kept as a **worked reference**: [`src/decode/decoders/certen-intent.ts`](../src/decode/decoders/certen-intent.ts) is real production code and a good model to copy. |
+| `certen-grant` | A CERTEN Grant entry on a grantor's `certen-grants` data account (EWA-F198): claimed only when the whole entry is a canonical Grant entry (core `decodeEntry`) whose grantor is that account's ADI. States the provable facts — no contract call (`selfCall: false`, `targetKnown: true`) — and names the Grant by id, version and hash, so a seat's rules decide it instead of staying indeterminate. Anything else declines to `write-data`. |
 | `write-data` | Any data write. Reads only plain self-describing fields; never guesses at an encoded payload. |
 | `fallback` | Always appended, always claims. Guarantees a transaction is never undescribed. |
 

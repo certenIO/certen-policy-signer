@@ -14,6 +14,8 @@ export type Invocation =
   | { mode: 'run'; configPath: string }
   | { mode: 'help' }
   | { mode: 'version' }
+  /** EWA-F175: the explicit offline repair of a receipt log a pre-sequence binary rewrote (never run at boot) */
+  | { mode: 'store-repair'; store: string; foreignWriter: string }
   | { mode: 'error'; message: string };
 
 export function helpText(): string {
@@ -25,6 +27,10 @@ export function helpText(): string {
 USAGE
   ${BIN} [config-path]
   ${BIN} --help | --version
+  ${BIN} store-repair --store <state.json> --foreign-writer <writer>
+      Offline, with the signer stopped: repair a receipt log that a pre-sequence binary rewrote (receipts with and without a seq).
+      Keeps the original as <state.json>.evidence-<sha256[:16]> beside it, keeps every surviving receipt unchanged, marks every
+      unsequenced row with the writer you name, names every lost seq, and writes a repair record the loader verifies (EWA-F175).
 
   The config path is resolved in this order — first one set wins:
     1. the positional argument
@@ -77,6 +83,15 @@ GETTING STARTED
 
 /** Parse `process.argv.slice(2)`. */
 export function parseArgs(argv: string[]): Invocation {
+  if (argv[0] === 'store-repair') {
+    const rest = argv.slice(1);
+    const val = (flag: string): string | undefined => { const i = rest.indexOf(flag); return i >= 0 ? rest[i + 1] : undefined; };
+    const known = new Set(['--store', '--foreign-writer']);
+    for (let i = 0; i < rest.length; i += 2) if (!known.has(rest[i]!) || rest[i + 1] === undefined) return { mode: 'error', message: `store-repair takes exactly --store <path> --foreign-writer <writer> (got ${JSON.stringify(rest[i])})` };
+    const store = val('--store'), foreignWriter = val('--foreign-writer');
+    if (!store || !foreignWriter) return { mode: 'error', message: 'store-repair needs --store <path> and --foreign-writer <writer>' };
+    return { mode: 'store-repair', store, foreignWriter };
+  }
   if (argv.includes('-h') || argv.includes('--help')) return { mode: 'help' };
   if (argv.includes('-v') || argv.includes('--version')) return { mode: 'version' };
 

@@ -429,8 +429,12 @@ export interface PolicyExecution {
 /** The request of DECISION.md section 2, as the signer binds it (see `PolicyRequest.binding`). */
 export interface PolicyBinding {
   chainId: number;
-  /** holder.status: a token's setHolderStatus at a holder-registry token (beneficiary the holder, amount the status code; DAX-F176, DE-114) */
-  kind: 'erc20.transfer' | 'erc20.approve' | 'native.transfer' | 'raw' | 'holder.status';
+  /**
+   * holder.status: a token's setHolderStatus at a holder-registry token (beneficiary the holder, amount the status code; DAX-F176, DE-114).
+   * token.mint: a token's mint(address,uint256,bytes32) at an issuance token (beneficiary the holder, amount the minted base units; the ledger reference is in
+   * the execution's calldata, bound by the commitment; EWA-F132, DE-117).
+   */
+  kind: 'erc20.transfer' | 'erc20.approve' | 'native.transfer' | 'raw' | 'holder.status' | 'token.mint';
   source: string;
   target: string;
   beneficiary: string;
@@ -623,6 +627,8 @@ export interface Receipt {
   seq?: number;
   /** Stamped by the store on append (ms since the epoch). */
   recordedAt?: number;
+  /** EWA-F175: set only by `store-repair` on a row a pre-sequence binary wrote unsequenced: who wrote it and where it stood in the evidence copy */
+  repairedFrom?: { unsequenced: true; filePosition: number; writer: string };
   txHash: string;
   /** The record key of the request this receipt belongs to, when it is not the tx hash (see SigningRequest). */
   recordId?: string;
