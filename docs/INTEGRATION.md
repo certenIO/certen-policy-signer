@@ -665,12 +665,17 @@ Three rules follow, and [`examples/enrollment.mjs`](../examples/enrollment.mjs) 
 
 ## Key custody
 
-Two postures, set by `signer.provider`:
+The key source is set by `signer.provider`. The two basic postures:
 
 - **`vault-transit` (production).** The key is generated inside HashiCorp Vault and never leaves it;
   Vault performs the Ed25519 signature. This process never holds private key material.
 - **`local` (pilot).** The key is held in this process's memory, injected via an `env:` ref or a mounted
   secret file. Simpler, and a deliberate documented tradeoff.
+
+The other providers keep the key in hardware or a managed service the party controls: `local-ecdsa-p256`
+(an ECDSA P-256 key), `windows-cert-store` (a certificate in the Windows store, including a PIV/CAC card
+through its minidriver), `pkcs11` (an HSM token) and `cloud-kms` (AWS, Azure or GCP KMS). See
+[KEY-SOURCES.md](KEY-SOURCES.md).
 
 Either way **the key is yours.** This software is not custodial and cannot sign without an `approve` from
 your engine. Details and the threat model: [DEPLOY.md](DEPLOY.md).
@@ -712,8 +717,9 @@ Once the seams are wired, these hold without further configuration:
   too — a reject is still a signature.
 - **A local value ceiling** (`behavior.value_ceiling`), gating every amount as a big integer, as
   defense-in-depth behind your engine. A backstop for an engine bug, not a policy.
-- **Health and metrics.** `/healthz` reports poller liveness; `/metrics` exposes decision and signing
-  counts. Both are admin-authenticated by default.
+- **Health and metrics.** `/healthz` reports key-provider reachability and poller liveness, without
+  authentication; `/metrics` exposes decision and signing counts and is admin-authenticated unless
+  `observability.metrics_public` is set.
 
 ---
 

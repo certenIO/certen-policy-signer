@@ -7,7 +7,7 @@
 | 1 | [PRIMER.md](PRIMER.md) | What Accumulate and Certen are, in a page. Skip if you know. |
 | 2 | [QUICKSTART.md](QUICKSTART.md) | A running signer against a test network — all four outcomes, end to end. |
 | 3 | [INTEGRATION.md](INTEGRATION.md) | **The contract.** One HTTP POST, one field in the reply. This is the integration. |
-| 4 | [PATTERNS.md](PATTERNS.md) | Four deployment shapes. Read the one that is yours before you design around the docs above. |
+| 4 | [PATTERNS.md](PATTERNS.md) | Five deployment shapes (A to E). Read the one that is yours before you design around the docs above. |
 | 5 | [DEPLOY.md](DEPLOY.md) | Key custody, the threat model, Docker and Helm. |
 | 6 | [OPERATIONS.md](OPERATIONS.md) | Key rotation, cutover, backup, upgrades, the signing gap. |
 | 7 | [KEY-SOURCES.md](KEY-SOURCES.md) | PKCS#11 tokens (HSM, SoftHSM, a per-signature PIN custodian) and cloud KMS (AWS, Azure, GCP). |
