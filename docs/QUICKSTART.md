@@ -3,7 +3,8 @@
 See the whole thing work, live, in about eight minutes.
 
 ```bash
-npm install
+npm ci --ignore-scripts
+node scripts/fix-accumulate-encoding.mjs
 npx tsx scripts/quickstart.ts
 ```
 

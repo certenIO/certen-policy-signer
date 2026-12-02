@@ -1,7 +1,7 @@
 # Deployment patterns
 
 Four shapes this signer is deployed in. Find yours, copy the config, then read
-[INTEGRATION.md](INTEGRATION.md) for the decision contract — that part is identical in all four.
+[INTEGRATION.md](INTEGRATION.md) for the decision contract — that part is identical in all five.
 
 Everything else in this repo describes pattern A, because it is the common one. If you are building
 something that looks like B or C, the rest of the docs will read as though they are assuming things about
@@ -219,7 +219,7 @@ an account you already agreed to trust.
 
 ---
 
-## Applies to all four
+## Applies to all five
 
 - **Set `store.path`.** Without it, signing history and receipts die with the process, and a restart can
   double-vote.
