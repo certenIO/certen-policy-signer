@@ -59,11 +59,12 @@ describe('kernelPayloadProblem: exactly the canonical abi.encode', () => {
   for (const c of ABI) {
     const kind = c.name.startsWith('control') ? 'control' : 'execute';
     const hex = c.encoded.slice(2);
-    it(`${c.name}: accepted as ${kind}, refused as the other kind, one word longer and one word shorter`, () => {
+    it(`${c.name}: accepted as ${kind}, refused as the other kind, one word longer or shorter, and with a stray byte`, () => {
       expect(kernelPayloadProblem(kind, hex)).toBeUndefined();
       expect(kernelPayloadProblem(kind === 'control' ? 'execute' : 'control', hex)).toBeDefined();
       expect(kernelPayloadProblem(kind, hex + word(0))).toBeDefined();
       expect(kernelPayloadProblem(kind, hex.slice(0, -64))).toBeDefined();
+      expect(kernelPayloadProblem(kind, hex + '00')).toBe('not whole 32-byte words');
     });
   }
   it('refuses a moved call, dirty padding, a huge count or length, an op kind above a byte, an op address with high bits', () => {

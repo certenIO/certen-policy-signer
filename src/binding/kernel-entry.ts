@@ -109,14 +109,12 @@ export function kernelPayloadProblem(kind: KernelLeg['kind'], hex: string): stri
     if (num(wordAt(hex, at + 2)) !== 0xa0n) return `call ${i}: data is not at its canonical place`;
     if (num(wordAt(hex, at + 4)) > 1n) return `call ${i}: checkReturn is not a boolean`;
     const size = num(wordAt(hex, at + 5));
-    if (size > BigInt(hex.length / 2)) return `call ${i}: data is cut short`;
     const dataWords = Math.ceil(Number(size) / 32);
     const start = (at + 6) * 64;
     at += 6 + dataWords;
-    if (at > words) return `call ${i}: data is cut short`;
     if (/[^0]/.test(hex.slice(start + Number(size) * 2, at * 64))) return `call ${i}: data padding is not zero`;
   }
-  return at === words ? undefined : 'bytes follow the last call';
+  return at === words ? undefined : 'the last call does not end where the payload ends';
 }
 
 /** The kernel's URL grammar (K-1.1, CertenKernel._checkUrl): acc:// host with non-empty labels, then one or more segments that are not only dots. */
