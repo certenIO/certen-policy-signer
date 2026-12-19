@@ -5,8 +5,14 @@
  * `{ ok: true, deadlines: [] }`. A CERTEN intent whose cross-chain blob cannot be read, or one of whose legs carries a `deadline_timestamp` that is present
  * but not a non-negative safe integer (Unix seconds), is refused BY NAME (`leg_deadline_unreadable`), never read as "no deadline". A deadline of 0 (or an
  * absent one) is "not declared", exactly as the leaf expiry bound reads it (DE-87, src/core/leaf-expiry.ts). Pure.
+ *
+ * VC-081: a transaction that carries the kernel index magic is a KERNEL intent (kernel-entry.ts): its deadlines are the `notAfter` of every leg, payments and
+ * CONTROL alike, and 0 is a deadline there. One that cannot be decoded completely is refused by name (`kernel_intent_undecodable`). A `remote` body names a
+ * transaction by hash and shows nothing of it, so whether it is an intent cannot be known: `transaction_body_not_shown`.
  */
-export type LegDeadlines = { ok: true; deadlines: number[] } | { ok: false; reason: 'leg_deadline_unreadable'; detail: string };
+import { readKernelIntent } from './kernel-entry.js';
+
+export type LegDeadlines = { ok: true; deadlines: number[] } | { ok: false; reason: 'leg_deadline_unreadable' | 'kernel_intent_undecodable' | 'transaction_body_not_shown'; detail: string };
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
@@ -16,7 +22,14 @@ function blobJson(el: unknown): unknown {
 }
 
 export function intentLegDeadlines(rawTransaction: unknown): LegDeadlines {
+  const kernel = readKernelIntent(rawTransaction);
+  if (kernel !== undefined) {
+    if (!kernel.ok) return { ok: false, reason: 'kernel_intent_undecodable', detail: `${kernel.rule}: ${kernel.detail}` };
+    // Number() rounds only above 2^53 seconds, hundreds of millions of years ahead of any clock it is compared with
+    return { ok: true, deadlines: kernel.legs.map((g) => Number(g.notAfter)) };
+  }
   const body = isObj(rawTransaction) && isObj(rawTransaction['body']) ? rawTransaction['body'] : undefined;
+  if (body?.['type'] === 'remote') return { ok: false, reason: 'transaction_body_not_shown', detail: 'the node returned a remote body, a hash without its contents' };
   if (body === undefined || body['type'] !== 'writeData') return { ok: true, deadlines: [] };
   const entry = body['entry'];
   const data = isObj(entry) ? entry['data'] : undefined;
@@ -36,14 +49,21 @@ export function intentLegDeadlines(rawTransaction: unknown): LegDeadlines {
   return { ok: true, deadlines };
 }
 
+const UNREADABLE = {
+  leg_deadline_unreadable: "the intent's leg deadline cannot be read",
+  kernel_intent_undecodable: 'the kernel intent cannot be decoded',
+  transaction_body_not_shown: 'what the transaction does cannot be read',
+} as const;
+
 /**
  * EWA-F168: the refusal of an APPROVE at time `nowMs` (the orchestrator's machine vote and officer intake's person vote judge it the same way): `leaf_expiry_passed`
- * at or after the earliest declared leg deadline (the validator executes a leg only before it), `leg_deadline_unreadable` for an intent whose deadline cannot be
- * read, undefined otherwise (no declared deadline, or all ahead). A reject is never refused here: it can only end the transaction.
+ * at or after the earliest declared leg deadline (the validator executes a leg only before it; a kernel accepts a leg up to and including its notAfter, so this
+ * is one second stricter), the named reason for an intent that cannot be read, undefined otherwise (no declared deadline, or all ahead). A reject is never refused here: it can only end the transaction.
+ * `nowMs` is this signer's own clock (the orchestrator's and officer intake's `now`, Date.now in production), not a block time.
  */
 export function legDeadlineRefusal(rawTransaction: unknown, nowMs: number): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
   const legs = intentLegDeadlines(rawTransaction);
-  if (!legs.ok) return { lastError: legs.reason, reason: `refusing to approve: the intent's leg deadline cannot be read (${legs.detail})` };
+  if (!legs.ok) return { lastError: legs.reason, reason: `refusing to approve: ${UNREADABLE[legs.reason]} (${legs.detail})` };
   if (legs.deadlines.length === 0) return undefined;
   const earliest = Math.min(...legs.deadlines);
   if (nowMs < earliest * 1000) return undefined;

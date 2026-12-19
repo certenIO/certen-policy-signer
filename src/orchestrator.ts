@@ -1406,6 +1406,13 @@ export class Orchestrator {
         firstError ??= PAUSED_AT_CAST;
         break;
       }
+      // ... and so is the leg deadline: each cast can wait on a key and on the chain, and the window may close between two of them.
+      const late = vote === 'approve' ? this.legDeadlineRefusal(tx) : undefined;
+      if (late) {
+        this.d.logger.warn({ tx: tx.txHash, keyRef: ref, err: late.lastError }, late.reason);
+        firstError ??= late.lastError;
+        break;
+      }
       let res: VoteResult;
       // A ref this wallet holds no key for is refused here, before anything is built or signed, rather than substituting the
       // organisation's key. That is the T29 refusal working; it is not a reason to abandon the approvers it CAN sign for. Resolved

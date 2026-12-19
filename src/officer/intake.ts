@@ -568,7 +568,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
       if (vote === 'approve') {
         // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
-        const late = legDeadlineRefusal(live.rawTransaction ?? { body: live.body }, now());
+        const late = legDeadlineRefusal(live.rawTransaction ?? { header: { principal: live.principal || pr.account }, body: live.body }, now());
         if (late) {
           d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, 'officer prepare refused: the intent leg deadline has passed');
           return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });

@@ -11,6 +11,13 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Changed (VC-081)
+
+- An approve vote is withheld for a CERTEN kernel intent (a data entry that starts with the `CERTEN-KERNEL-INDEX` magic) at or after the earliest `notAfter` of its legs (`leaf_expiry_passed`, status `expired`), and for one that cannot be decoded completely (`kernel_intent_undecodable`, status `rejected`). This holds for machine votes and for officer intake. The time is the signer host's clock. A reject vote is still cast.
+- An approve vote is withheld when the node returns only a `remote` body, which shows a hash and not the transaction (`transaction_body_not_shown`).
+- When a decision names several approver keys, the leg deadline is read again before each key signs.
+- Migration: none for other transactions. A kernel intent was approved before whatever its window or contents; a policy that relied on that must send the intent again with an open window.
+
 ### Changed (DAX-F213)
 
 - Every seat now judges EVERY transaction its book was asked to sign, including one another authority made final before this seat could vote. Discovery reads the book's `signature` chain FORWARD from a durable cursor (`cursors` in the state file): Accumulate appends every signature request to the authority's signature chain whatever the transaction's state (accumulate v1.4.x `internal/core/execute/v2/block/msg_signature_request.go:136-142`, `internal/database/signatures.go:87-99`), so no request is missed whatever the poll timing. A book read for the first time starts at its head (its history is not judged). Open requests of the page are driven again every cycle until they are judged.

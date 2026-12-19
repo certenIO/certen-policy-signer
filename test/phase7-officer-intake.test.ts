@@ -5,6 +5,7 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
+import { MAGIC, kernelTx, writeOf } from './support/kernel-entry.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { createHash, verify as nodeVerify, createPublicKey, webcrypto } from 'node:crypto';
@@ -1443,6 +1444,46 @@ describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent w
     expect(prep.status).toBe(200);
     const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
     expect(r.json).toMatchObject({ status: 'landed' });
+    expect(chain.submitted).toHaveLength(1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* VR C01-A9: an officer approve on a late or undecodable kernel intent */
+/* ------------------------------------------------------------------ */
+
+describe('C01-A9: officer intake never submits an APPROVE on a late or undecodable kernel intent', () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const put = (tx: { body: any }) => chain.pending.set(TX, { principal: PRINCIPAL, body: tx.body });
+  const intake = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+
+  for (const [name, error, tx] of [
+    ['late payment', 'leaf_expiry_passed', () => kernelTx([{ notAfter: nowS() - 1 }])],
+    ['late CONTROL', 'leaf_expiry_passed', () => kernelTx([{ kind: 2, notAfter: nowS() - 1 }])],
+    ['undecodable', 'kernel_intent_undecodable', () => writeOf([MAGIC])],
+  ] as const) {
+    it(`${name}: the approve is not prepared; a reject is prepared and submitted`, async () => {
+      put(tx());
+      const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect({ status: a.status, error: a.json.error }).toEqual({ status: 409, error });
+      const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'reject' });
+      expect((await intake(r)).status).toBe(200);
+      expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
+    });
+    it(`${name} by the time the signature comes back: nothing is submitted`, async () => {
+      put(kernelTx([{ notAfter: nowS() + 3600 }]));
+      const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect(prep.status).toBe(200);
+      put(tx());
+      const r = await intake(prep);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error });
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+  it('near miss: a kernel intent in its window goes through', async () => {
+    put(kernelTx([{ notAfter: nowS() + 3600 }]));
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect((await intake(prep)).json).toMatchObject({ status: 'landed' });
     expect(chain.submitted).toHaveLength(1);
   });
 });
