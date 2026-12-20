@@ -11,6 +11,12 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Changed (VR C06-A8, the order of the legs)
+
+- The request header carries `metadata` (the header's metadata, lowercase hex, when set) and `order` (`onFailure`, `text`, `guarantee: "serviced"`, `words`) when the metadata is exactly `certen-order/1;on-failure=stop` or `certen-order/1;on-failure=continue`. The display gains an `Order` pair with the words. The relay's transaction view carries the same two members. New optional request fields: not breaking.
+- An approve vote is withheld (status `rejected`, machine votes and officer intake) when the metadata begins with `certen-order` in any case and is neither text, or when an order is given to kernel legs that cannot keep it (two legs on one chain, or a leg that does not end after the one before it): `kernel_order_not_understood`. It is also withheld when the metadata is not hex of whole bytes: `header_metadata_unreadable`. A reject vote is still cast.
+- Migration: none. A transaction without metadata is signed, shown and hashed for the display exactly as before (test/fixtures/kernel/order-none-approved.json, written at d948e1d). Other metadata is shown and changes nothing else.
+
 ### Changed (VC-081)
 
 - An approve vote is withheld for a CERTEN kernel intent (a data entry that starts with the `CERTEN-KERNEL-INDEX` magic) at or after the earliest `notAfter` of its legs (`leaf_expiry_passed`, status `expired`), and for one that cannot be decoded completely (`kernel_intent_undecodable`, status `rejected`). This holds for machine votes and for officer intake. The time is the signer host's clock. A reject vote is still cast.

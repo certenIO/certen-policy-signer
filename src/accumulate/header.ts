@@ -7,10 +7,11 @@
  * which a payload decoder should be trusted to report.
  *
  * v3 JSON shape (Go `protocol.TransactionHeader`):
- *   { principal, initiator, memo, metadata, expire: { atTime: RFC3339 }, holdUntil: { minorBlock },
+ *   { principal, initiator, memo, metadata (hex), expire: { atTime: RFC3339 }, holdUntil: { minorBlock },
  *     authorities: ["acc://…/book", …] }
  */
 import { TransactionHeaderInfo } from '../types.js';
+import { headerOrderOf, readHeaderMetadata } from '../binding/leg-order.js';
 
 export interface ExtractedHeader {
   header: TransactionHeaderInfo;
@@ -60,6 +61,13 @@ export function extractTxHeader(rawTransaction: unknown, fallbackPrincipal = '')
 
   const memo = h['memo'];
   if (typeof memo === 'string' && memo !== '') header.memo = memo;
+
+  // VR C06-A8: the metadata as recorded and the order it declares, in words. Metadata that cannot be read, or an order that is not understood, is
+  // shown by the approve refusal (binding/leg-order.ts), never here as "no order".
+  const read = readHeaderMetadata(rawTransaction);
+  if (read.ok && read.metadata) header.metadata = read.metadata;
+  const order = headerOrderOf(rawTransaction);
+  if (order) header.order = order;
 
   return { header, ...(expiryUnreadable ? { expiryUnreadable } : {}) };
 }

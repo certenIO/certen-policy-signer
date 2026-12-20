@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { AccumulateClient, AuthorityVote, AuthorityVotes, ChainSignature, PendingTxResult, SignatureRequestEntry, SignerInfo, SubmitResult, TxSignatures } from './client.js';
 import { Logger } from '../logger.js';
 import { extractTxHeader } from './header.js';
+import type { HeaderOrder } from '../binding/leg-order.js';
 import { toHopOrder } from './signing.js';
 import { core as sdkCore, encode as sdkEncode, sha256 as sdkSha256 } from './sdk.js';
 
@@ -464,7 +465,10 @@ export interface RelayTxRecord {
   status: string;
   statusNo: number | null;
   principal: string;
-  header: { principal: string; authorities: string[]; expireAtTime?: string | number; memo?: string; /** DAX-F177 (b): the initiating signature's metadata hash, hex */ initiator?: string };
+  header: {
+    principal: string; authorities: string[]; expireAtTime?: string | number; memo?: string; /** DAX-F177 (b): the initiating signature's metadata hash, hex */ initiator?: string;
+    /** VR C06-A8: the header metadata as recorded (lowercase hex) and the order it declares, in words */ metadata?: string; order?: HeaderOrder;
+  };
   body: unknown;
   signatures: RelaySignature[];
 }
@@ -512,6 +516,10 @@ export function normalizeTxRecord(rec: any): RelayTxRecord {
   if (typeof atTime === 'string' || typeof atTime === 'number') header.expireAtTime = atTime;
   if (typeof h.memo === 'string' && h.memo !== '') header.memo = h.memo;
   if (typeof h.initiator === 'string' && /^[0-9a-fA-F]{64}$/.test(h.initiator)) header.initiator = h.initiator.toLowerCase();
+  // VR C06-A8: read exactly as extractTxHeader reads them, so the relay and the signer show one order
+  const shown = extractTxHeader(tx, principal).header;
+  if (shown.metadata) header.metadata = shown.metadata;
+  if (shown.order) header.order = shown.order;
 
   const messages: Record<string, unknown>[] = [];
   collectSignatureMessages(rec?.signatures ?? [], messages);

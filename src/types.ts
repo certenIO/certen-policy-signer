@@ -1,4 +1,5 @@
 /** Shared domain types for the signing wallet. */
+import type { HeaderOrder } from './binding/leg-order.js';
 
 export type Vote = 'approve' | 'reject' | 'abstain';
 
@@ -266,6 +267,13 @@ export interface TransactionHeaderInfo {
   expiresAt?: string;
   /** The header memo, when set. Submitter-written free text: display only, never a basis for a decision. */
   memo?: string;
+  /**
+   * The header metadata (`header.metadata`), when set: lowercase hex without 0x, as recorded. Submitter-written bytes; only the order they may
+   * declare is read (VR C06-A8, see `order`). Absent when the header sets none.
+   */
+  metadata?: string;
+  /** The order the metadata declares for the legs of a payment on several chains, in words. Absent when it declares none. */
+  order?: HeaderOrder;
 }
 
 /** Fully resolved pending transaction, ready to sign. */

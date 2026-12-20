@@ -120,7 +120,7 @@ async function authHeader(o: Officer, method: string, path: string, ts = Date.no
 type Entry = { publicKeyHash?: string; delegate?: string };
 class FakeChain implements IntakeChain {
   pages = new Map<string, { version: number; threshold: number; keys: Entry[] }>();
-  pending = new Map<string, { principal: string; body: any; executed?: boolean }>();
+  pending = new Map<string, { principal: string; body: any; executed?: boolean; header?: Record<string, unknown> }>();
   submitted: any[] = [];
   sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain' }>>();
   land = true;
@@ -133,7 +133,7 @@ class FakeChain implements IntakeChain {
   async getPendingTx(hash: string, principal: string) {
     const t = this.pending.get(hash);
     if (!t || t.principal.toLowerCase() !== principal.toLowerCase()) return { found: false };
-    return { found: true, principal: t.principal, body: t.body, rawTransaction: { header: { principal: t.principal }, body: t.body }, executed: t.executed };
+    return { found: true, principal: t.principal, body: t.body, rawTransaction: { header: { principal: t.principal, ...(t.header ?? {}) }, body: t.body }, executed: t.executed };
   }
   async getSignerInfo(page: string) { return { version: this.pages.get(page.toLowerCase())?.version ?? 1, lastUsedOn: 0 }; }
   async getTxSignatures(hash: string) { return { status: 'pending', delivered: false, signatures: this.sigs.get(hash) ?? [] }; }
@@ -1482,6 +1482,39 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
   }
   it('near miss: a kernel intent in its window goes through', async () => {
     put(kernelTx([{ notAfter: nowS() + 3600 }]));
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect((await intake(prep)).json).toMatchObject({ status: 'landed' });
+    expect(chain.submitted).toHaveLength(1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* VR C06-A8: an officer approve on a kernel payment whose order is not understood */
+/* ------------------------------------------------------------------ */
+
+describe('C06-A8: officer intake never submits an APPROVE on an order it does not understand', () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const hex = (s: string) => Buffer.from(s, 'latin1').toString('hex');
+  const legs = () => [{ chainId: 11155111, notAfter: nowS() + 3600 }, { chainId: 84532, notAfter: nowS() + 7200 }];
+  const put = (metadata: unknown, l = legs()) => chain.pending.set(TX, { principal: PRINCIPAL, body: kernelTx(l).body, header: { metadata } });
+  const intake = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+
+  for (const [name, error, metadata, l] of [
+    ['an unknown order text', 'kernel_order_not_understood', hex('certen-order/2;on-failure=stop'), undefined],
+    ['an order with two legs on one chain', 'kernel_order_not_understood', hex('certen-order/1;on-failure=stop'), () => [{ chainId: 84532, notAfter: nowS() + 3600 }, { chainId: 84532, kernel: '0x' + '2b'.repeat(20), notAfter: nowS() + 7200 }]],
+    ['metadata that is not hex', 'header_metadata_unreadable', 'certen-order/1;on-failure=stop', undefined],
+  ] as const) {
+    it(`${name}: the approve is not prepared; a reject is prepared and submitted`, async () => {
+      put(metadata, l ? l() : legs());
+      const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect({ status: a.status, error: a.json.error }).toEqual({ status: 409, error });
+      const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'reject' });
+      expect((await intake(r)).status).toBe(200);
+      expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
+    });
+  }
+  it('an order it understands goes through', async () => {
+    put(hex('certen-order/1;on-failure=continue'));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect((await intake(prep)).json).toMatchObject({ status: 'landed' });
     expect(chain.submitted).toHaveLength(1);

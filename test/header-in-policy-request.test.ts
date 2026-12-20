@@ -62,14 +62,14 @@ function rig(rawTransaction: unknown, decide?: (r: PolicyRequest) => Decision, c
 }
 
 describe('extractTxHeader', () => {
-  it('reads principal, authorities, the on-chain deadline and the memo', () => {
+  it('reads principal, authorities, the on-chain deadline, the memo and the metadata (VR C06-A8)', () => {
     const { header, expiryUnreadable } = extractTxHeader(rawWithHeader({
       authorities: [FIRM_BOOK], expire: { atTime: '2026-09-14T12:10:00Z' }, memo: 'FICTIONAL acceptance',
       metadata: 'deadbeef', holdUntil: { minorBlock: 5 },
     }));
     expect(expiryUnreadable).toBeUndefined();
     expect(header).toEqual({
-      principal: PRINCIPAL, authorities: [FIRM_BOOK], expiresAt: '2026-09-14T12:10:00.000Z', memo: 'FICTIONAL acceptance',
+      principal: PRINCIPAL, authorities: [FIRM_BOOK], expiresAt: '2026-09-14T12:10:00.000Z', memo: 'FICTIONAL acceptance', metadata: 'deadbeef',
     });
   });
 

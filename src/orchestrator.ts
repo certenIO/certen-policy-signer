@@ -26,6 +26,7 @@ import { PauseGate } from './binding/pause-store.js';
 import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
+import { legOrderRefusal } from './binding/leg-order.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
@@ -976,7 +977,8 @@ export class Orchestrator {
 
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx);
+    // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,

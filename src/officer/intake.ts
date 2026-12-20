@@ -41,6 +41,7 @@ import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outc
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
+import { legOrderRefusal } from '../binding/leg-order.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -568,9 +569,11 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
       if (vote === 'approve') {
         // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
-        const late = legDeadlineRefusal(live.rawTransaction ?? { header: { principal: live.principal || pr.account }, body: live.body }, now());
+        // VR C06-A8: and no approve on an order this signer does not understand (read from the same transaction)
+        const held = live.rawTransaction ?? { header: { principal: live.principal || pr.account }, body: live.body };
+        const late = legDeadlineRefusal(held, now()) ?? legOrderRefusal(held);
         if (late) {
-          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, 'officer prepare refused: the intent leg deadline has passed');
+          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, `officer prepare refused: ${late.lastError}`);
           return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
         }
         // G-65: decode the body the chain holds (not a stored summary) and refuse an approve that would brick the page.

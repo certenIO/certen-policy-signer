@@ -124,6 +124,8 @@ export function buildDisplay(pr: PolicyRequest, opts: DisplayOptions = {}): Disp
     if (pr.chain) out.push(['Chain', pr.chain]);
   }
   if (pr.unpricedLegs) out.push(['Unpriced legs', String(pr.unpricedLegs)]);
+  // VR C06-A8: the order of the legs, in words, when the header declares one (decoded from the header's metadata, never submitter prose)
+  if (pr.header?.order) out.push(['Order', pr.header.order.words]);
   return out;
 }
 
