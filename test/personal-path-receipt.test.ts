@@ -28,6 +28,7 @@ import type { ChainSignature, TxSignatures } from '../src/accumulate/client.js';
 import type { Config } from '../src/config.js';
 import type { RawAccumulateClient } from '../src/accumulate/raw-client.js';
 import type { DecoderRegistry } from '../src/decode/registry.js';
+import { hashOf } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 
@@ -39,6 +40,8 @@ const O1 = `${O1_BOOK}/1`;
 const O2 = `${O2_BOOK}/1`;
 const PRINCIPAL = 'acc://fict-agent-f130.acme/data';
 const POLICY_KEY = 'cc'.repeat(32);
+/** The transaction every world puts on the node, under the hash of its body as an honest node holds it (VR C11 T-10). */
+const HONEST_TX = hashOf({ header: { principal: PRINCIPAL }, body: { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } } });
 const sha = (b: Uint8Array) => new Uint8Array(createHash('sha256').update(b).digest());
 
 interface Ed { priv: KeyObject; raw: Uint8Array; keyHash: string }
@@ -152,7 +155,7 @@ async function seatHeld(store: Store, tx: string) {
 
 describe('AGT-F130: the full signer records the people\'s act on a keyed seat held on the personal path', () => {
   it('officer 1 alone: counted, request stays open, no receipt; officer 2 completes the threshold: request signed with a personal-path receipt', async () => {
-    const TX = '4558c004'.repeat(8);
+    const TX = HONEST_TX;
     const acc = world(TX);
     const store = new MemoryStore();
     await seatHeld(store, TX);
@@ -196,7 +199,7 @@ describe('AGT-F130: the full signer records the people\'s act on a keyed seat he
   });
 
   it('a restart between the two officers keeps officer 1\'s submission time; the receipt still names officer 2\'s', async () => {
-    const TX = '5a5a5a5a'.repeat(8);
+    const TX = HONEST_TX;
     const acc = world(TX);
     const path = join(mkdtempSync(join(tmpdir(), 'f130-')), 'state.json');
     const s1 = new FileStore(path);
@@ -219,7 +222,7 @@ describe('AGT-F130: the full signer records the people\'s act on a keyed seat he
   });
 
   it('two rejections meeting the reject threshold end the request rejected, with a personal reject receipt', async () => {
-    const TX = '6b6b6b6b'.repeat(8);
+    const TX = HONEST_TX;
     const acc = world(TX);
     const store = new MemoryStore();
     await seatHeld(store, TX);
@@ -234,7 +237,7 @@ describe('AGT-F130: the full signer records the people\'s act on a keyed seat he
   });
 
   it('a human-only seat on the officers page is still advanced exactly as before (G-69) by the same hook', async () => {
-    const TX = '7c7c7c7c'.repeat(8);
+    const TX = HONEST_TX;
     const acc = world(TX);
     const store = new MemoryStore();
     await store.savePolicyRequest(withDisplay({ requestId: 'h', txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL', expiresAt: '2026-12-01T00:00:00Z', bodyType: 'writeData' }));

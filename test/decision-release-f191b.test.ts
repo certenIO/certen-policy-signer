@@ -101,13 +101,13 @@ describe('DAX-F191b: a persisting cause costs a bounded number of journal entrie
     expect(rel.map((e) => e.payload['attempt'])).toEqual(EXPECTED_ATTEMPTS.map((_, i) => i + 1));
     // the first release waits for nothing (the next poll); then 15 s doubling to 600 s from each attempt
     expect(rel.map((e) => Number(e.payload['retryAfter']) - NOW_S)).toEqual([0, ...EXPECTED_ATTEMPTS.slice(2), 5760]);
-    for (const e of rel) expect(e.payload).toMatchObject({ chain: 'not_signed', reason: 'vote_not_cast', txHash: TX });
+    for (const e of rel) expect(e.payload).toMatchObject({ chain: 'not_signed', reason: 'vote_not_cast', txHash: r.tx });
     // the audit log names every release, every failed cast, and every held poll
     expect(lines.filter((l) => String(l['msg']).startsWith('decision released for a retry'))).toHaveLength(EXPECTED_ATTEMPTS.length);
     expect(lines.filter((l) => l['msg'] === 'vote submission failed')).toHaveLength(EXPECTED_ATTEMPTS.length);
     const held = lines.filter((l) => String(l['msg']).startsWith('decision retry held'));
     expect(held.length).toBe(polls - EXPECTED_ATTEMPTS.length - expiredPolls);
-    for (const l of held) expect(l).toMatchObject({ nonce: NONCE, tx: TX });
+    for (const l of held) expect(l).toMatchObject({ nonce: NONCE, tx: r.tx });
   });
 
   it('a refused submit the chain shows absent, every attempt: the same bound; the chain is read once per attempt, never per poll', async () => {

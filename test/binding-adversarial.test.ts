@@ -167,7 +167,7 @@ describe('adversarial attempts at the signer', () => {
     const withRef = (ref: string) => () => ({ ...approveFor(BASE)(), evidence: { approverKeyRefs: [ref] } });
     const r = rig({ body: BASE, keyring: new MapKeyring([scope]), reply: withRef('officer-b') });
     expect((await r.handle()).status).toBe('signed');
-    const receipt = await r.store.getReceipt(TX);
+    const receipt = await r.store.getReceipt(r.tx);
     expect(receipt?.binding?.approver).toBe(APPROVER);
     expect(receipt?.signedBy?.publicKeyHash).toBe(createHash('sha256').update(await named.publicKey()).digest('hex'));
     expect(APPROVER).not.toBe('key:' + receipt?.signedBy?.publicKeyHash); // the identity that approved is not the key that signed

@@ -28,9 +28,11 @@ import http from 'node:http';
 import { memoryPauseStore } from '../src/binding/pause-store.js';
 import { AddressInfo } from 'node:net';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const T = 'acc://truststamp.acme/book';     // sorts AFTER the subscriber books below; order is not checked
 const TS_PAGE = 'acc://truststamp.acme/book/1';
 const B = 'acc://p.acme/id';
@@ -94,7 +96,7 @@ function setup(opts: { status?: 'enrolling' | 'active'; registered?: boolean; de
 describe('wrapper creation', () => {
   it('resolves to an EMPTY path: we sign directly on our page, as a new owner of B/1', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     const rows = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect(rows.map((r) => [r.status, r.kind])).toEqual([['signed', 'wrapper_create']]);
     const v = submittedVote(d.acc.submissions[0]);
@@ -105,7 +107,7 @@ describe('wrapper creation', () => {
 
   it('is co-signed only if the RESULT passes the invariant: a creation leaving threshold 1 is refused', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: ALICE_BOOK } }, { type: 'add', entry: { delegate: T } }, { type: 'remove', entry: { keyHash: TEMP } }] }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: ALICE_BOOK } }, { type: 'add', entry: { delegate: T } }, { type: 'remove', entry: { keyHash: TEMP } }] }, principal: B1 });
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect(row!.status).toBe('rejected');
     expect(row!.lastError).toMatch(/wrapper_invariant: after this change: .*can be met without/);
@@ -115,21 +117,21 @@ describe('wrapper creation', () => {
 
   it('a creation that keeps the temporary key is refused (it could approve without us)', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS.slice(0, 3) }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS.slice(0, 3) }, principal: B1 });
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect(row!.status).toBe('rejected');
   });
 
   it('a wrapper nobody registered as enrolling is not recognised: no work, no vote', async () => {
     const d = setup({ registered: false });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     expect(await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B })).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
   });
 
   it('a body that does not add our book is not a creation vote', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: ALICE_BOOK } }] }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: ALICE_BOOK } }] }, principal: B1 });
     expect(await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B })).toEqual([]);
   });
 
@@ -143,7 +145,7 @@ describe('seat attach', () => {
   it('resolves to [B/1], classified seat_attach', async () => {
     const d = setup({ status: 'active' });
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }, { type: 'setThreshold', threshold: 2 }] }, principal: ORG });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }, { type: 'setThreshold', threshold: 2 }] }, principal: ORG });
     d.acc.approvesThrough(TX, ALICE, [B1]);
     const rows = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: ORG });
     expect(rows.map((r) => [r.status, r.kind])).toEqual([['signed', 'seat_attach']]);
@@ -155,7 +157,7 @@ describe('seat attach', () => {
 describe('the registry changes only after execution', () => {
   it('wrapper creation: still enrolling after our vote and while pending; active once executed and valid', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect((await d.registry.get(B))?.status).toBe('enrolling');
     await d.o.settleEnrolments();
@@ -170,7 +172,7 @@ describe('the registry changes only after execution', () => {
 
   it('wrapper creation executed but the chain does not show a valid wrapper: NOT activated', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     d.acc.pending.get(TX)!.executed = true;
     d.pages[B1] = page(1, { delegate: T }, { delegate: ALICE_BOOK });       // not what we co-signed
@@ -181,7 +183,7 @@ describe('the registry changes only after execution', () => {
   it('seat attach: recorded only once executed AND the org page really holds → B', async () => {
     const d = setup({ status: 'active' });
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }, { type: 'setThreshold', threshold: 2 }] }, principal: ORG });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }, { type: 'setThreshold', threshold: 2 }] }, principal: ORG });
     d.acc.approvesThrough(TX, ALICE, [B1]);
     await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: ORG });
     await d.o.settleEnrolments();
@@ -197,9 +199,30 @@ describe('the registry changes only after execution', () => {
 
   it('an expired enrolment is settled as failed and records nothing', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     d.acc.pending.get(TX)!.expired = true;
+    await d.o.settleEnrolments();
+    expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBe('failed');
+    expect((await d.registry.get(B))?.status).toBe('enrolling');
+  });
+
+  // VR C11 review 6: settlement reads a status the one way the rest of the signer does (src/accumulate/tx-status.ts).
+  it('a final failure (415) is settled as failed; a status not in the Accumulate list waits, even beside an executed flag', async () => {
+    const d = setup();
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
+    const p = d.acc.pending.get(TX)!;
+    p.executed = true;
+    p.statusUnknown = 'weird (999)';
+    d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
+    await d.o.settleEnrolments();
+    expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBeUndefined();
+    expect((await d.registry.get(B))?.status).toBe('enrolling');
+    p.executed = false;
+    delete p.statusUnknown;
+    p.failed = true;
+    p.status = 'insufficientBalance';
     await d.o.settleEnrolments();
     expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBe('failed');
     expect((await d.registry.get(B))?.status).toBe('enrolling');
@@ -212,21 +235,21 @@ describe('seat reconcile on every vote', () => {
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
     d.pages[ORG] = page(2, ...orgEntries);
     if (recorded) void d.registry.addSeat(B, { orgPage: ORG, attachedTx: 'x', attachedAt: 1 });
-    d.acc.addPending(TX, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
+    TX = addHonest(d.acc, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
     d.acc.approvesThrough(TX, ALICE, [B1, ORG]);
     return d;
   }
-  const REF = { txHash: TX, signerUrl: TS_PAGE, principal: 'acc://o.acme/tokens' };
+  const REF = () => ({ txHash: TX, signerUrl: TS_PAGE, principal: 'acc://o.acme/tokens' });
 
   it('a seat really on chain but not recorded is reconciled, and the vote goes ahead', async () => {
     const d = voteSetup([{ keyHash: ORG_KEY }, { delegate: B }], false);
-    expect((await d.o.handleAll(REF)).map((r) => r.status)).toEqual(['signed']);
+    expect((await d.o.handleAll(REF())).map((r) => r.status)).toEqual(['signed']);
     expect((await d.registry.get(B))?.seats.map((s) => s.orgPage)).toEqual([ORG]);
   });
 
   it('a fake seat (the org page does not hold → B) is refused', async () => {
     const d = voteSetup([{ keyHash: ORG_KEY }], false);
-    const [row] = await d.o.handleAll(REF);
+    const [row] = await d.o.handleAll(REF());
     expect(row!.status).toBe('rejected');
     expect(row!.lastError).toMatch(/does not hold/);
     expect(d.acc.submissions).toHaveLength(0);
@@ -234,7 +257,7 @@ describe('seat reconcile on every vote', () => {
 
   it('a recorded seat the org has since removed is refused, and removed from the registry', async () => {
     const d = voteSetup([{ keyHash: ORG_KEY }], true);
-    const [row] = await d.o.handleAll(REF);
+    const [row] = await d.o.handleAll(REF());
     expect(row!.status).toBe('rejected');
     expect((await d.registry.get(B))?.seats).toEqual([]);
   });
@@ -242,7 +265,7 @@ describe('seat reconcile on every vote', () => {
   it('an unreadable org page: no vote, retryable', async () => {
     const d = voteSetup([{ keyHash: ORG_KEY }, { delegate: B }], true);
     delete d.pages[ORG];
-    const [row] = await d.o.handleAll(REF);
+    const [row] = await d.o.handleAll(REF());
     expect(row!.status).not.toBe('rejected');
     expect(row!.lastError).toMatch(/^wrapper_unreadable/);
     expect(d.acc.submissions).toHaveLength(0);
@@ -334,7 +357,7 @@ describe('review follow-ups', () => {
   it('a creation-shaped tx on an ACTIVE wrapper\'s page is not a creation vote', async () => {
     const d = setup({ status: 'active' });
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     expect(await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B })).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
   });
@@ -342,7 +365,7 @@ describe('review follow-ups', () => {
   it('adding a PAGE of our book is not adding our book (the network would wait for T/book/1 forever)', async () => {
     const d = setup();
     const ops = CREATE_OPS.map((o) => (o.type === 'add' && o.entry?.delegate === T ? { type: 'add', entry: { delegate: TS_PAGE } } : o));
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: ops }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: ops }, principal: B1 });
     expect(await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B })).toEqual([]);
   });
 
@@ -353,14 +376,14 @@ describe('review follow-ups', () => {
       { type: 'update', oldEntry: { keyHash: TEMP }, newEntry: { delegate: T } },
       { type: 'setThreshold', threshold: 2 },
     ];
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: ops }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: ops }, principal: B1 });
     const rows = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect(rows.map((r) => [r.status, r.kind])).toEqual([['signed', 'wrapper_create']]);
   });
 
   it('a creation run directly with a ref whose wrapperBook does not own the principal is refused', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     const row = await d.o.handle({ txHash: TX, signerUrl: TS_PAGE, principal: B1, delegators: [], kind: 'wrapper_create', wrapperBook: 'acc://mallory.acme/id' });
     expect(row.status).toBe('rejected');
     expect(d.acc.submissions).toHaveLength(0);
@@ -368,14 +391,14 @@ describe('review follow-ups', () => {
 
   it('settlement: a transaction that FAILED on chain is settled failed, and one never found is given up on', async () => {
     const d = setup();
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     d.acc.pending.get(TX)!.failed = true;
     await d.o.settleEnrolments();
     expect((await d.store.get(row!.txHash))?.settled).toBe('failed');
 
     const e = setup();
-    e.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(e.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     await e.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     e.acc.pending.delete(TX);
     for (let i = 0; i < 19; i++) await e.o.settleEnrolments();
@@ -388,7 +411,7 @@ describe('review follow-ups', () => {
   it('a one-hop vote that is not a seat attach is refused (a wrapper sits on org pages in this model)', async () => {
     const d = setup({ status: 'active' });
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
-    d.acc.addPending(TX, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
+    TX = addHonest(d.acc, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
     d.acc.approvesThrough(TX, ALICE, [B1]);
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: 'acc://o.acme/tokens' });
     expect(row!.status).toBe('rejected');
@@ -400,7 +423,7 @@ describe('review follow-ups', () => {
     d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
     d.pages[ORG] = page(2, { keyHash: ORG_KEY }, { delegate: B });
     d.pages['acc://o.acme/other/1'] = page(1, { keyHash: ORG_KEY }); // the page the transaction changes (G-65 reads it before approving)
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }] }, principal: 'acc://o.acme/other/1' });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: B } }] }, principal: 'acc://o.acme/other/1' });
     d.acc.approvesThrough(TX, ALICE, [B1, ORG]);
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: 'acc://o.acme/other/1' });
     expect(row!.kind).toBe('vote');
@@ -412,7 +435,7 @@ describe('the subscriber book', () => {
   it('the creation vote requires exactly the subscriber book that was registered', async () => {
     const d = setup();
     await d.registry.upsert({ ...(await d.registry.get(B))!, subscriberBook: 'acc://p2.acme/book' });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });   // seats p.acme/book instead
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });   // seats p.acme/book instead
     const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
     expect(row!.status).toBe('rejected');
     expect(row!.lastError).toMatch(/does not add the registered subscriber book acc:\/\/p2\.acme\/book/);
@@ -422,7 +445,7 @@ describe('the subscriber book', () => {
   it('…and a creation that seats the registered book is co-signed', async () => {
     const d = setup();
     await d.registry.upsert({ ...(await d.registry.get(B))!, subscriberBook: ALICE_BOOK });
-    d.acc.addPending(TX, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
     expect((await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B })).map((r) => r.status)).toEqual(['signed']);
   });
 });

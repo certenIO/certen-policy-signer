@@ -25,6 +25,7 @@ import { LocalSigner, LocalEcdsaP256Signer, KeySigner } from '../src/signer/sign
 import { MapKeyring, bookOf } from '../src/signer/keyring.js';
 import { DirectVoteBackend } from '../src/vote/backend.js';
 import { AccumulateClient, SignerInfo, SubmitResult, PendingTxResult } from '../src/accumulate/client.js';
+import { honest } from './support/honest-tx.js';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const V: any = JSON.parse(readFileSync(new URL('./fixtures/protocol-signature-vectors.json', import.meta.url), 'utf8'));
@@ -150,7 +151,9 @@ class CapturingClient implements AccumulateClient {
 describe('the vote path signs with whatever the key is', () => {
   const ED_PAGE = 'acc://org.acme/book/1';
   const EC_PAGE = 'acc://org.acme/alice/book/2';
-  const tx = (page: string) => ({ txHash: TX_HASH_HEX, signerUrl: page, signerVersion: 3, rawTransaction: { x: 1 }, lastUsedOn: 0, account: 'acc://org.acme/data' });
+  /** An honest node's transaction: the hash the vote signs is the hash of the body (VR C11 T-10). */
+  const HTX = honest({ type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, 'acc://org.acme/data');
+  const tx = (page: string) => ({ txHash: HTX.txHash, signerUrl: page, signerVersion: 3, rawTransaction: HTX.rawTransaction, lastUsedOn: 0, account: 'acc://org.acme/data' });
 
   const keyring = () => new MapKeyring([
     { page: ED_PAGE, book: bookOf(ED_PAGE), signer: new LocalSigner(new Uint8Array(32).fill(7)) },
@@ -179,7 +182,7 @@ describe('the vote path signs with whatever the key is', () => {
     const client = new CapturingClient();
     await new DirectVoteBackend(client, keyring(), silent).cast(tx(EC_PAGE), 'approve');
     const sig = client.envelopes[0].signatures[0];
-    const pre = buildPreimage(txHash, {
+    const pre = buildPreimage(hexToBytes(HTX.txHash), {
       publicKey: spki, signerUrl: EC_PAGE, signerVersion: 3, timestamp: sig.timestamp,
       vote: 'approve', signatureType: 'ecdsaSha256',
     });

@@ -10,6 +10,7 @@ import { DecoderRegistry, buildRegistry } from './decode/registry.js';
 import { TxBody } from './decode/types.js';
 import { extractTxHeader } from './accumulate/header.js';
 import { extractAcceptance, extractGovernance } from './decode/facts.js';
+import { bodyHashRefusal, type BodyHashRefusal } from './binding/body-hash.js';
 
 export type ResolveResult =
   | { kind: 'resolved'; tx: ResolvedTx }
@@ -20,7 +21,16 @@ export type ResolveResult =
    * transaction read exactly as a pending one is, and `chainStatus` its final status, so the seat can still JUDGE it and record that judgement
    * (its vote is then recorded as not submitted). `not_found` carries neither: there is nothing to read.
    */
-  | { kind: 'gone'; reason: 'not_found' | 'executed' | 'expired' | 'failed'; tx?: ResolvedTx; chainStatus?: 'executed' | 'rejected' | 'failed' | 'expired' };
+  | {
+    kind: 'gone'; reason: 'not_found' | 'executed' | 'expired' | 'failed'; tx?: ResolvedTx; chainStatus?: 'executed' | 'rejected' | 'failed' | 'expired';
+    /** VR C11 T-10: a final transaction whose body does not hash to it: it ends the request, but it is never decoded or judged (no `tx`). */
+    unproven?: BodyHashRefusal;
+  }
+  /**
+   * VR C11 T-10: the node answered, but the transaction it returned does not hash to the one asked for (or cannot be shown to). Nothing about the
+   * transaction is known from this read: not a verdict and not a final state. Read again later.
+   */
+  | { kind: 'unproven'; refusal: BodyHashRefusal };
 
 export class Resolver {
   private readonly decoders: DecoderRegistry;
@@ -36,22 +46,29 @@ export class Resolver {
     // wrapper model the signer page is Trust Stamp's, which the transaction never touches.
     const pend = await this.acc.getPendingTx(ref.txHash, ref.principal ?? ref.signerUrl);
     if (pend.unavailable) return { kind: 'unavailable', error: 'the node could not be queried' };
+    // VR C11: a status not in Accumulate's status list is not final, and nothing is judged or voted on while it stands: ask again next poll.
+    if (pend.statusUnknown !== undefined) return { kind: 'unavailable', error: `transaction_status_unknown: ${pend.statusUnknown}` };
     if (!pend.found) return { kind: 'gone', reason: 'not_found' };
     // DAX-F100: a transaction whose chain status is final-failed (an authority rejected it, or it ran and failed) will never take another
     // vote. Left "resolved" it was handed to the engine again on every poll for the life of the signer (a held request: one round trip each).
     // DAX-F213: it is still READ, so the seat judges it once (the orchestrator never votes on it).
     const reason = pend.executed ? 'executed' : pend.expired ? 'expired' : pend.failed ? 'failed' : undefined;
+    const chainStatus = reason === 'failed' ? (/reject/i.test(pend.status ?? '') ? 'rejected' : 'failed') : reason;
+    // VR C11 T-10: before any decoder (operator-loaded decoder modules included) or anything else reads the body, the transaction returned must
+    // hash to the one asked for. A pending one that fails is only that: no decode, read again later. A final one still ends the request (like
+    // not_found, on the node's word), but it is not decoded or judged: it carries the refusal and no transaction.
+    const unproven = bodyHashRefusal(ref.txHash, pend.rawTransaction);
+    if (unproven) return reason ? { kind: 'gone', reason, chainStatus: chainStatus!, unproven } : { kind: 'unproven', refusal: unproven };
     const tx = await this.read(ref, pend);
-    if (reason) {
-      const chainStatus = reason === 'failed' ? (/reject/i.test(pend.status ?? '') ? 'rejected' : 'failed') : reason;
-      return { kind: 'gone', reason, tx, chainStatus };
-    }
+    if (reason) return { kind: 'gone', reason, tx, chainStatus: chainStatus! };
     return { kind: 'resolved', tx };
   }
 
   private async read(ref: PendingRef, pend: Awaited<ReturnType<AccumulateClient['getPendingTx']>>): Promise<ResolvedTx> {
     const info = await this.acc.getSignerInfo(ref.signerUrl);
-    const body = (pend.body ?? { type: 'unknown' }) as TxBody;
+    // the body of the transaction whose hash was checked, never a separate member of the answer
+    const raw = pend.rawTransaction as { body?: unknown } | undefined;
+    const body = ((raw && typeof raw === 'object' && raw.body && typeof raw.body === 'object' ? raw.body : undefined) ?? pend.body ?? { type: 'unknown' }) as TxBody;
     const { summary, operationId } = this.decoders.decode(body, { principal: pend.principal ?? '' });
     // The header is read for EVERY transaction, independent of which decoder claimed the body: an
     // acceptance WriteData (decision 0028) needs `authorities` exactly as much as an intent does.

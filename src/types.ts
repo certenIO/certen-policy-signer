@@ -1,4 +1,5 @@
 /** Shared domain types for the signing wallet. */
+import type { HeaderOrder } from './binding/leg-order.js';
 
 export type Vote = 'approve' | 'reject' | 'abstain';
 
@@ -266,6 +267,13 @@ export interface TransactionHeaderInfo {
   expiresAt?: string;
   /** The header memo, when set. Submitter-written free text: display only, never a basis for a decision. */
   memo?: string;
+  /**
+   * The header metadata (`header.metadata`), when set: lowercase hex without 0x, as recorded. Submitter-written bytes; only the order they may
+   * declare is read (VR C06-A8, see `order`). Absent when the header sets none.
+   */
+  metadata?: string;
+  /** The order the metadata declares for the legs of a payment on several chains, in words. Absent when it declares none. */
+  order?: HeaderOrder;
 }
 
 /** Fully resolved pending transaction, ready to sign. */
@@ -565,6 +573,13 @@ export interface SigningRequest {
   humanSignatures?: HumanSignature[];
   /** G-69: the people ended the request with the OPPOSITE of the vote the policy decision owed. */
   humanOverride?: { owed: 'approve' | 'reject'; cast: 'approve' | 'reject' };
+  /**
+   * VR C11 T-10: reads whose transaction did not hash to this one, since the last read that did. Never a final state: the request stays open and
+   * is read again no earlier than `nextReadAt` (ms), with a backoff that grows with `count`. Cleared by a read that hashes.
+   */
+  unprovenReads?: { count: number; rule: string; firstAt: number; lastAt: number; nextReadAt: number };
+  /** VR C11 T-10: the request ended because the transaction is final, but its body did not hash to it, so it was not judged. */
+  finalUnjudged?: { chainStatus: string; bodyHashed: false; rule: string; at: number };
 }
 
 /** One seat's signature on a human-only seat's page, as read from the chain. */

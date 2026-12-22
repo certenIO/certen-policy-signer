@@ -41,6 +41,7 @@ import { Logger } from '../../logger.js';
 import { Vote } from '../../types.js';
 import { buildPreimage, bytesToHex, hexToBytes } from '../../accumulate/signing.js';
 import { CastOptions, VoteBackend, VotableTx, VoteResult } from '../backend.js';
+import { bodyHashRefusal } from '../../binding/body-hash.js';
 
 export interface GatewayOptions {
   url: string;             // https://gateway.internal:8090
@@ -165,6 +166,12 @@ export class GatewayVoteBackend implements VoteBackend {
     // downstream could tell. Refuse instead (wrapper runbook, change 4); config refuses the boot when
     // `require_signature_data` is combined with the gateway.
     // Nor can it sign through a delegation path: its preimage is for a direct signature on its page.
+    // VR C11 T-10: the body must be the transaction this signature names; the gateway is not even asked otherwise.
+    const unproven = bodyHashRefusal(tx.txHash, tx.rawTransaction);
+    if (unproven) {
+      this.logger.error({ tx: tx.txHash, err: unproven.lastError, via: 'gateway' }, unproven.reason);
+      return { ok: false, error: unproven.lastError, cast: 'none' };
+    }
     if (castOpts.delegators?.length) {
       this.logger.error({ tx: tx.txHash, via: 'gateway' }, 'a delegated vote was asked of the gateway, which cannot build one — refusing to sign');
       return { ok: false, error: 'gateway backend cannot sign through a delegation path', cast: 'none' };

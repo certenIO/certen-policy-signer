@@ -21,9 +21,11 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { Decision, PolicyRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'e4'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'e4'.repeat(32);
 const PAGE = 'acc://fictional-firm.acme/book/1';
 const PRINCIPAL = 'acc://fictional-customer.acme/acceptances';
 const FIRM_BOOK = 'acc://fictional-firm.acme/book';
@@ -44,7 +46,7 @@ function engine(decide: (r: PolicyRequest) => Decision = () => ({ decision: 'app
 
 function rig(rawTransaction: unknown, decide?: (r: PolicyRequest) => Decision, clock?: { t: number }) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { rawTransaction, body: acceptanceBody, principal: PRINCIPAL });
+  TX = addHonest(acc, { rawTransaction, body: acceptanceBody, principal: PRINCIPAL });
   const eng = engine(decide);
   const store = new MemoryStore();
   const c = clock ?? { t: NOW };
@@ -62,14 +64,14 @@ function rig(rawTransaction: unknown, decide?: (r: PolicyRequest) => Decision, c
 }
 
 describe('extractTxHeader', () => {
-  it('reads principal, authorities, the on-chain deadline and the memo', () => {
+  it('reads principal, authorities, the on-chain deadline, the memo and the metadata (VR C06-A8)', () => {
     const { header, expiryUnreadable } = extractTxHeader(rawWithHeader({
       authorities: [FIRM_BOOK], expire: { atTime: '2026-09-14T12:10:00Z' }, memo: 'FICTIONAL acceptance',
       metadata: 'deadbeef', holdUntil: { minorBlock: 5 },
     }));
     expect(expiryUnreadable).toBeUndefined();
     expect(header).toEqual({
-      principal: PRINCIPAL, authorities: [FIRM_BOOK], expiresAt: '2026-09-14T12:10:00.000Z', memo: 'FICTIONAL acceptance',
+      principal: PRINCIPAL, authorities: [FIRM_BOOK], expiresAt: '2026-09-14T12:10:00.000Z', memo: 'FICTIONAL acceptance', metadata: 'deadbeef',
     });
   });
 
@@ -174,12 +176,14 @@ describe('decision 0031: the signer refuses to sign after the header deadline', 
   });
 
   it('an unreadable deadline is refused, not read as "no deadline"', async () => {
+    // A deadline no encoder can write has no hash: the body is refused as unverifiable before anything reads its deadline (VR C11 T-10; the
+    // name was header_expiry_unreadable while the deadline was read first).
     const r = rig(rawWithHeader({ expire: { atTime: 'soon' } }));
     const out = await r.run();
     expect(r.eng.seen).toHaveLength(0);
     expect(r.acc.submissions).toHaveLength(0);
-    expect(out.status).toBe('rejected');
-    expect(out.lastError).toBe('header_expiry_unreadable');
+    expect(out.status).toBe('discovered'); // open, not a verdict: read again later
+    expect(out.lastError).toBe('transaction_hash_unverifiable');
   });
 
   it('a deadline still in the future signs normally', async () => {

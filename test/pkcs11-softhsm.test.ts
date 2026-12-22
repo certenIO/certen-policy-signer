@@ -17,6 +17,7 @@ import { buildPreimage } from '../src/accumulate/signing.js';
 import { DirectVoteBackend } from '../src/vote/backend.js';
 import { singleKeyring } from '../src/signer/keyring.js';
 import { startCustodianStub } from './support/pin-custodian-stub.js';
+import { honest } from './support/honest-tx.js';
 
 const MODULE = process.env.PKCS11_MODULE;
 const TOKEN = process.env.PKCS11_TOKEN_LABEL ?? 'orchid-seat-fictional';
@@ -107,13 +108,15 @@ run('Pkcs11Signer (integration, SoftHSM2)', () => {
   it('pin_source: a custodian refusal produces no signature and the vote is withheld', async () => {
     const s = withSource(EC, 'ecdsa-p256');
     await s.publicKey();
-    const tx = randomBytes(32).toString('hex'); // no approve decision
+    // no approve decision: an honest transaction of its own (VR C11 T-10), so the refusal is the custodian's
+    const unapproved = honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee.acme/tokens', amount: String(randomBytes(4).readUInt32BE()) }] }, PRINCIPAL);
+    const tx = unapproved.txHash;
     await expect(keep(s.sign(new Uint8Array(32).fill(3), { txHash: tx, principal: PRINCIPAL, page: PAGE }))).rejects.toThrow(/refused \(HTTP 403\)/);
 
     let submitted = 0;
     const acc = { getSignerInfo: async () => ({ version: 2, lastUsedOn: 0, creditBalance: 1 }), submit: async () => { submitted++; return { ok: true }; } } as never;
     const res = await new DirectVoteBackend(acc, singleKeyring(s, PAGE), logger)
-      .cast({ txHash: tx, signerUrl: PAGE, signerVersion: 2, rawTransaction: {}, lastUsedOn: 0, account: PRINCIPAL }, 'approve');
+      .cast({ ...unapproved, signerUrl: PAGE, signerVersion: 2, lastUsedOn: 0, account: PRINCIPAL }, 'approve');
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/signing failed: .*refused/);
     expect(submitted).toBe(0);

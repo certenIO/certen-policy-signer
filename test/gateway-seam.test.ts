@@ -20,14 +20,17 @@ import { singleKeyring, MapKeyring, bookOf } from '../src/signer/keyring.js';
 import { logger } from '../src/logger.js';
 import { VotableTx } from '../src/vote/backend.js';
 import { buildPreimage, bytesToHex, hexToBytes } from '../src/accumulate/signing.js';
+import { honest } from './support/honest-tx.js';
 
 const silent = logger.child({ level: 'silent' });
 const API_KEY = 'ck_live_test_key';
 const IDENTITY = 'acc://org.acme';
-const TX = 'ab'.repeat(32);
+/** An honest node's transaction: the hash a vote signs is the hash of the body (VR C11 T-10). */
+const HTX = honest({ type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, 'acc://alice.acme/data');
+const TX = HTX.txHash;
 const SIGNER = new LocalSigner(new Uint8Array(32).fill(4));
 
-const tx: VotableTx = { txHash: TX, signerUrl: 'acc://org.acme/book/1', signerVersion: 1, rawTransaction: {}, lastUsedOn: 0, account: 'acc://alice.acme/data' };
+const tx: VotableTx = { txHash: TX, signerUrl: 'acc://org.acme/book/1', signerVersion: 1, rawTransaction: HTX.rawTransaction, lastUsedOn: 0, account: 'acc://alice.acme/data' };
 
 /** Server-side state, so tests can assert what the gateway actually saw. */
 let signCalls: any[] = [];

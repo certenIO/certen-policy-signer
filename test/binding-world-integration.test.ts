@@ -22,7 +22,7 @@ describe('the production world on the decision path', () => {
     const consumed = r.journal.entries().find((e) => e.kind === 'decision.consumed')!;
     expect(consumed.payload['facts']).toMatchObject({ ttlMs: 30_000, maxFactAgeMs: 0 });
     expect((consumed.payload['facts'] as { queries: number }).queries).toBeGreaterThan(4); // the cold evaluation read the facts
-    expect((await r.store.getReceipt(TX))?.binding?.grantHash).toBe(ref.grantHash);
+    expect((await r.store.getReceipt(r.tx))?.binding?.grantHash).toBe(ref.grantHash);
   });
 
   it('DAX4S-F13 is fixed: a refused item polled twenty times costs the probes only after the first poll', async () => {
@@ -54,7 +54,7 @@ describe('the production world on the decision path', () => {
     const seen: unknown[] = [];
     const r = rig({ body, rules: grantRules, world: grantScene().world, reply: (req) => { seen.push(req.binding); return approveFor(body, { grantHash: ref.grantHash })(); } });
     await r.handle();
-    expect(seen[0]).toMatchObject({ chainId: 84532, kind: 'erc20.transfer', amount: '300', txHash: '0x' + TX });
+    expect(seen[0]).toMatchObject({ chainId: 84532, kind: 'erc20.transfer', amount: '300', txHash: '0x' + r.tx });
     expect(Object.keys(seen[0] as object).sort()).toEqual(['amount', 'asset', 'beneficiary', 'chainId', 'executionCommitment', 'grantRef', 'kind', 'legCount', 'source', 'target', 'txHash', 'validatorOperationId']);
     expect(seen[0]).toMatchObject({ legCount: 1, grantRef: ref });
     const legacy: unknown[] = [];
@@ -77,7 +77,7 @@ describe('a denial that nobody rejected names the seat policy identity, which th
     const row = await listed.handle();
     expect(row.status).toBe('rejected');
     expect(listed.acc.submissions).toHaveLength(0);
-    expect((await listed.store.getReceipt(TX))?.binding?.approver).toBe(POLICY_ID);
+    expect((await listed.store.getReceipt(listed.tx))?.binding?.approver).toBe(POLICY_ID);
     const unlisted = rig({ body: plain, reply: approveFor(plain, { approver: POLICY_ID }, 'deny') });
     expect((await unlisted.handle()).lastError).toBe('binding: approver_not_authorized');
     void SEAT; void H; void NOW_S;

@@ -38,9 +38,12 @@ import { checkKeyPageChange, KeyPageRefusal, operationsFromKeyPageOps } from '..
 // past the first may be emptied, as the chain allows (keypage-guard.ts checkKeyPageChange opts)
 const GOVERNED = { emptiedLowerPage: 'governed' } as const;
 import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outcome.js';
+import { txReadState } from '../accumulate/tx-status.js';
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
+import { legOrderRefusal } from '../binding/leg-order.js';
+import { bodyHashRefusal } from '../binding/body-hash.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -325,19 +328,40 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     return undefined;
   }
 
-  /** The view of a tx: the stored PolicyRequest, or (intake-only, principal given) a live decode. */
-  async function txView(hash: string, principal: string | undefined): Promise<PolicyRequest | undefined> {
+  /**
+   * The stored PolicyRequest of a tx, as a view. The orchestrator stores one only after the body it read was checked against the hash
+   * (VR C11 T-10), so it shows the transaction the hash names.
+   */
+  async function storedView(hash: string, principal: string | undefined): Promise<PolicyRequest | undefined | null> {
     const stored = await d.getPolicyRequest(hash);
-    if (stored) {
-      if (principal && !sameUrl(principal, stored.account)) return undefined;
-      return stored.display && stored.summaryHash ? stored : withDisplay(stored, { labels: d.labels });
-    }
+    if (!stored) return null;
+    if (principal && !sameUrl(principal, stored.account)) return undefined;
+    return stored.display && stored.summaryHash ? stored : withDisplay(stored, { labels: d.labels });
+  }
+
+  /** The body of a node's answer, taken from the transaction whose hash is checked (never from a separate member of the answer). */
+  function bodyOf(p: PendingTxResult): { type: string; [k: string]: unknown } | undefined {
+    const raw = p.rawTransaction as { body?: unknown } | undefined;
+    const body = raw && typeof raw === 'object' ? raw.body : undefined;
+    return body && typeof body === 'object' && typeof (body as { type?: unknown }).type === 'string' ? body as { type: string; [k: string]: unknown } : undefined;
+  }
+
+  /**
+   * The view of a tx: the stored PolicyRequest, or (intake-only, principal given) a decode of ONE read of the node, made only when that read's
+   * transaction hashes to `hash` (VR C11 T-10): what a person is shown is the transaction they would sign. `refusal` names a read that does not.
+   */
+  async function txView(hash: string, principal: string | undefined, read?: PendingTxResult): Promise<PolicyRequest | { refusal: NonNullable<ReturnType<typeof bodyHashRefusal>> } | undefined> {
+    const stored = await storedView(hash, principal);
+    if (stored !== null) return stored;
     if (!principal || !d.decode) return undefined;
-    const p = await d.chain.getPendingTx(hash, principal);
-    if (!p.found || !p.body) return undefined;
-    const body = p.body;
+    const p = read ?? await d.chain.getPendingTx(hash, principal);
+    if (!p.found || !p.rawTransaction) return undefined;
     const acct = p.principal || principal;
     if (!sameUrl(acct, principal)) return undefined;
+    const unproven = bodyHashRefusal(hash, p.rawTransaction);
+    if (unproven) return { refusal: unproven };
+    const body = bodyOf(p);
+    if (!body) return undefined;
     const { summary, operationId } = d.decode(body, acct);
     const governance = extractGovernance(body, acct);
     const acceptance = extractAcceptance(body, acct);
@@ -355,12 +379,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   async function txStatus(hash: string, principal: string): Promise<string> {
     return statusOf(await d.chain.getPendingTx(hash, principal).catch(() => ({ found: false, unavailable: true } as PendingTxResult)));
   }
+  // VR C11: one reading of a status (src/accumulate/tx-status.ts). Only `pending` may be prepared or signed; a final status (executed, expired,
+  // failed) ends unsigned; a status not in Accumulate's list is never signed and is alarmed by name.
   function statusOf(p: PendingTxResult): string {
-    if (p.unavailable) return 'unknown';
-    if (!p.found) return 'not_found';
-    if (p.executed) return 'executed';
-    if (p.expired) return 'expired';
-    return 'pending';
+    const st = txReadState(p);
+    if (st === 'status_unknown') d.logger.error({ alarm: 'transaction_status_unknown', status: p.statusUnknown }, 'officer intake: the node reported a status not in the Accumulate status list; not signing');
+    return st === 'unavailable' ? 'unknown' : st;
   }
 
   /**
@@ -493,6 +517,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     if (principal !== undefined && !accUrlOk(principal)) return send(res, 400, { error: 'principal must be an acc:// account URL' });
     const pr = await txView(ref.hash, principal);
     if (!pr) return send(res, 404, { error: 'not found' });
+    if ('refusal' in pr) return send(res, 409, { error: pr.refusal.lastError, reason: pr.refusal.reason, ...pr.refusal.evidence });
     return send(res, 200, {
       ref: ref.hash, kind: 'transaction', principal: pr.account, bodyType: pr.bodyType ?? 'unknown',
       display: pr.display, summaryHash: pr.summaryHash,
@@ -559,27 +584,42 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       kind = 'proposal'; refStr = `proposal:${p.id}`; principal = p.page; proposalId = p.id;
       txHash = bytesToHex(tx.hash()); display = p.display; summaryHash = p.summaryHash;
     } else {
-      const pr = await txView(ref.hash, b.principal as string | undefined);
-      if (!pr || !pr.display || !pr.summaryHash) return send(res, 404, { error: 'not found' });
-      // ONE chain read for both the status and the body (review #9): a second read that failed could turn a
-      // valid approve into a 503, and a body read separately from the status is not the one checked.
-      const live = await d.chain.getPendingTx(ref.hash, pr.account).catch(() => ({ found: false, unavailable: true } as PendingTxResult));
+      const asked = b.principal as string | undefined;
+      const stored = await storedView(ref.hash, asked);
+      if (stored === undefined || (stored === null && (!asked || !d.decode))) return send(res, 404, { error: 'not found' });
+      const account = stored ? stored.account : asked!;
+      // ONE chain read for the status, the body every check judges, the hash check and (with no stored request) what the officer is shown
+      // (review #9; VR C11 T-10): a body read separately from the one checked is not the transaction signed.
+      const live = await d.chain.getPendingTx(ref.hash, account).catch(() => ({ found: false, unavailable: true } as PendingTxResult));
+      if (!stored && !live.found && !live.unavailable) return send(res, 404, { error: 'not found' });
       const st = statusOf(live);
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
       if (vote === 'approve') {
         // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
-        const late = legDeadlineRefusal(live.rawTransaction ?? { body: live.body }, now());
+        // VR C06-A8: and no approve on an order this signer does not understand (read from the same transaction)
+        const held = live.rawTransaction ?? { header: { principal: live.principal || account } };
+        const late = legDeadlineRefusal(held, now()) ?? legOrderRefusal(held);
         if (late) {
-          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, 'officer prepare refused: the intent leg deadline has passed');
+          d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: late }, `officer prepare refused: ${late.lastError}`);
           return send(res, 409, { error: late.lastError, reason: late.reason, ...(late.evidence ?? {}) });
         }
         // G-65: decode the body the chain holds (not a stored summary) and refuse an approve that would brick the page.
-        const brick = await bodyRefusal(live.body, live.principal || pr.account);
+        const brick = await bodyRefusal(bodyOf(live), live.principal || account);
         if (brick) {
           d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: brick }, 'officer prepare refused: the transaction would brick the key page');
           return send(res, refusalStatus(brick), { error: brick.reason, refusal: brick });
         }
       }
+      // VR C11 T-10: the officer is handed this hash to sign only when the body the node holds for it is that transaction, approve or reject.
+      // (Read after the approve checks, so a refusal the body itself earns keeps its own name.)
+      const unproven = bodyHashRefusal(ref.hash, live.rawTransaction);
+      if (unproven) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: unproven.lastError }, `officer prepare refused: ${unproven.lastError}`);
+        return send(res, 409, { error: unproven.lastError, reason: unproven.reason, ...unproven.evidence });
+      }
+      // with no stored request, the officer is shown exactly the read just checked
+      const pr = stored ?? await txView(ref.hash, asked, live);
+      if (!pr || 'refusal' in pr || !pr.display || !pr.summaryHash) return send(res, 404, { error: 'not found' });
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
     }
 
@@ -721,13 +761,18 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     let pendingPrincipal: string | undefined;
     if (rec.kind === 'transaction') {
       const p = await d.chain.getPendingTx(rec.txHash, rec.principal);
-      if (p.unavailable) return send(res, 503, { error: 'transaction state unreadable; nothing submitted' });
-      if (!p.found || p.executed || p.expired || !p.rawTransaction) {
+      const st = txReadState(p);
+      if (st === 'unavailable') return send(res, 503, { error: 'transaction state unreadable; nothing submitted' });
+      if (st === 'status_unknown') {
+        d.logger.error({ audit: 'officer_signature_status_unknown', alarm: 'transaction_status_unknown', status: p.statusUnknown, ref: rec.ref, keyHash: rec.keyHash }, 'officer signature not submitted: the node reported a status not in the Accumulate status list');
+        return send(res, 503, { error: `transaction_status_unknown: ${p.statusUnknown}; nothing submitted` });
+      }
+      if (st !== 'pending' || !p.rawTransaction) {
         d.logger.warn({ audit: 'officer_signature_not_pending', ref: rec.ref, keyHash: rec.keyHash }, 'officer signature not submitted: transaction no longer pending');
         return send(res, 409, { error: 'transaction is no longer pending; nothing submitted' });
       }
       rawTransaction = p.rawTransaction;
-      pendingBody = p.body;
+      pendingBody = bodyOf(p);
       pendingPrincipal = p.principal;
     } else {
       rawTransaction = proposalTransaction.asObject();
@@ -750,6 +795,16 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (brick) {
         d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: brick }, 'officer signature REFUSED: the change would brick the key page; nothing submitted');
         return send(res, refusalStatus(brick), { error: brick.reason, refusal: brick });
+      }
+    }
+
+    // 5c. VR C11 T-10, against the fresh read: the body every check above judged must be the transaction the officer signed. Nothing is submitted
+    // otherwise. (A proposal's transaction is built here from its record, so its hash is its own.)
+    if (rec.kind === 'transaction') {
+      const unproven = bodyHashRefusal(rec.txHash, rawTransaction);
+      if (unproven) {
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: unproven.lastError }, `officer signature REFUSED: ${unproven.lastError}; nothing submitted`);
+        return send(res, 409, { error: unproven.lastError, reason: unproven.reason, ...unproven.evidence });
       }
     }
 

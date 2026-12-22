@@ -26,14 +26,17 @@ import { advanceAwaitingHuman } from '../src/officer/landed.js';
 import type { PageState } from '../src/ops/rotate.js';
 import type { Decision } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const SUMMIT_P1 = 'acc://summit-inspection-tcl1.acme/book/1';
 const SUMMIT_BOOK = 'acc://summit-inspection-tcl1.acme/book';
-const TX = '5a'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = '5a'.repeat(32);
 const KEY_A = 'a1'.repeat(32);
 /** A human-only seat's record key for TX (review #1: its own record, never the keyed seat's). */
-const HID = humanRecordId(TX, SUMMIT_P1);
+/** The human-only record of the transaction the test put on the node. */
+const hid = (): string => humanRecordId(TX, SUMMIT_P1);
 
 /* ------------------------------------------------------------------ */
 /* config                                                              */
@@ -145,7 +148,7 @@ function seat(o: {
   submitRejectVote?: boolean; readPage?: (p: string) => Promise<PageState>; keyring?: 'wildcard' | 'none';
 }) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, {
+  TX = addHonest(acc, {
     body: o.body ?? PAYMENT, principal: o.principal ?? 'acc://fictional-payer-tcl1.acme/tokens',
     rawTransaction: { header: { principal: o.principal ?? 'acc://fictional-payer-tcl1.acme/tokens', authorities: [SUMMIT_BOOK] }, body: o.body ?? PAYMENT },
   });
@@ -170,7 +173,7 @@ describe('orchestrator: a human-only seat never signs', () => {
     expect(pr).toMatchObject({ txHash: TX, signerUrl: SUMMIT_P1, header: { authorities: [SUMMIT_BOOK] } });
     expect(pr?.display?.length).toBeGreaterThan(0);
     expect(pr?.summaryHash).toMatch(/^[0-9a-f]{64}$/);
-    const receipt = await s.store.getReceipt(HID);
+    const receipt = await s.store.getReceipt(hid());
     expect(receipt).toMatchObject({ decision: 'approve', reason: 'FICTIONAL rule: inspection accepted', policyEvidence: { ruleSetVersion: 'summit-rules-1', awaitingHumanSignature: { page: SUMMIT_P1, vote: 'approve' } } });
     expect(receipt?.vote).toBeUndefined();
     expect(receipt?.signedBy).toBeUndefined();
@@ -179,7 +182,7 @@ describe('orchestrator: a human-only seat never signs', () => {
   it('deny with submit_reject_vote -> awaiting_human (a person casts the reject); without it -> rejected; never a signature', async () => {
     const s1 = seat({ policy: new MockPolicyClient({ decision: 'deny', reason: 'FICTIONAL' }), submitRejectVote: true });
     expect(await s1.go()).toMatchObject({ status: 'awaiting_human', decision: 'deny' });
-    expect((await s1.store.getReceipt(HID))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { vote: 'reject' } });
+    expect((await s1.store.getReceipt(hid()))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { vote: 'reject' } });
     expect(s1.acc.submissions).toHaveLength(0);
 
     const s2 = seat({ policy: new MockPolicyClient({ decision: 'deny', reason: 'FICTIONAL' }), submitRejectVote: false });
@@ -210,7 +213,7 @@ describe('orchestrator: a human-only seat never signs', () => {
     (s.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'delivered', delivered: true, signatures: [] });
     // DAX-F213 (lead QA): nobody on the page signed, so it is not `signed`: `final`, the decision kept, the vote not submitted
     expect((await s.go()).status).toBe('final');
-    expect(await s.store.getReceipt(HID)).toMatchObject({ decision: 'approve', voteNotSubmitted: { chainStatus: 'executed' } });
+    expect(await s.store.getReceipt(hid())).toMatchObject({ decision: 'approve', voteNotSubmitted: { chainStatus: 'executed' } });
     expect(decide).toHaveBeenCalledTimes(1);
     expect(s.acc.submissions).toHaveLength(0);
   });
@@ -227,7 +230,7 @@ describe('orchestrator: a human-only seat never signs', () => {
 
   it('a keyed page in the same process still signs (the human-only list is per page)', async () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
+    TX = addHonest(acc, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
     const KEYED = 'acc://summit-inspection-tcl1.acme/book/2';
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: new MapKeyring([{ page: KEYED, book: SUMMIT_BOOK, signer: new LocalSigner(new Uint8Array(32).fill(4)) }]),
@@ -271,7 +274,7 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     expect(r2).toMatchObject({ status: 'signed' });
     expect(r2?.humanSignatures).toHaveLength(2);
     expect(r2?.humanOverride).toBeUndefined();
-    expect(await s.store.getReceipt(HID)).toMatchObject({
+    expect(await s.store.getReceipt(hid())).toMatchObject({
       decision: 'approve', vote: 'approve', signedBy: { page: SUMMIT_P1, publicKeyHash: PEOPLE[0] },
       policyEvidence: { awaitingHumanSignature: { page: SUMMIT_P1, vote: 'approve' } },
     });
@@ -310,7 +313,7 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     expect((await s.tally())?.status).toBe('awaiting_human');
     s.onChain.push(sig(PEOPLE[1]!, 'reject'));
     expect((await s.tally())).toMatchObject({ status: 'rejected' });
-    expect((await s.store.getReceipt(HID))?.humanOverride).toBeUndefined();
+    expect((await s.store.getReceipt(hid()))?.humanOverride).toBeUndefined();
   });
 
   it('a vote that contradicts the one owed is recorded as an override, not as fulfilling the decision (review #6)', async () => {
@@ -319,7 +322,7 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     s.onChain.push(sig(PEOPLE[0]!, 'reject'));
     const r = await s.tally();
     expect(r).toMatchObject({ status: 'rejected', humanOverride: { owed: 'approve', cast: 'reject' }, lastError: 'human_override: owed approve, cast reject' });
-    expect(await s.store.getReceipt(HID)).toMatchObject({ decision: 'approve', vote: 'reject', humanOverride: { owed: 'approve', cast: 'reject' } });
+    expect(await s.store.getReceipt(hid())).toMatchObject({ decision: 'approve', vote: 'reject', humanOverride: { owed: 'approve', cast: 'reject' } });
 
     const d = chainSeat({ decision: 'deny', page: pageOf(1) });
     await d.go();
@@ -335,9 +338,9 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     await first.tally();
 
     const reopened = new FileStore(path);
-    expect(await reopened.get(HID)).toMatchObject({ status: 'awaiting_human', humanSignatures: [{ seat: `key:${PEOPLE[0]}` }] });
+    expect(await reopened.get(hid())).toMatchObject({ status: 'awaiting_human', humanSignatures: [{ seat: `key:${PEOPLE[0]}` }] });
     expect((await reopened.getPolicyRequest(TX))?.summaryHash).toMatch(/^[0-9a-f]{64}$/);
-    expect((await reopened.getReceipt(HID))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { page: SUMMIT_P1 } });
+    expect((await reopened.getReceipt(hid()))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { page: SUMMIT_P1 } });
 
     const policy = new MockPolicyClient({ decision: 'deny' });
     const decide = vi.spyOn(policy, 'decide');
@@ -348,7 +351,7 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     (st2.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'pending', delivered: false, signatures: [...second.onChain] });
     expect((await st2.go()).status).toBe('signed');
     expect(decide).not.toHaveBeenCalled();
-    expect((await new FileStore(path).get(HID))?.status).toBe('signed');
+    expect((await new FileStore(path).get(hid()))?.status).toBe('signed');
     expect(first.acc.submissions).toHaveLength(0);
     expect(st2.acc.submissions).toHaveLength(0);
   });
@@ -363,7 +366,7 @@ describe('one transaction, a keyed page and a human-only page in the same book (
 
   function both(order: 'human-first' | 'keyed-first') {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
+    TX = addHonest(acc, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
     const store = new MemoryStore();
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: new MapKeyring([{ page: KEYED, book: SUMMIT_BOOK, signer: new LocalSigner(new Uint8Array(32).fill(6)) }]),
@@ -379,10 +382,10 @@ describe('one transaction, a keyed page and a human-only page in the same book (
       const s = both(order);
       await s.run();
       expect((await s.store.get(TX))).toMatchObject({ status: 'signed', signerUrl: KEYED });
-      expect((await s.store.get(HID))).toMatchObject({ status: 'awaiting_human', signerUrl: SUMMIT_P1, recordId: HID });
+      expect((await s.store.get(hid()))).toMatchObject({ status: 'awaiting_human', signerUrl: SUMMIT_P1, recordId: hid() });
       expect(s.acc.submissions).toHaveLength(1);   // the keyed seat's vote; nothing for the human-only page
       expect((await s.store.getReceipt(TX))?.vote).toBe('approve');
-      expect((await s.store.getReceipt(HID))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { page: SUMMIT_P1 } });
+      expect((await s.store.getReceipt(hid()))?.policyEvidence).toMatchObject({ awaitingHumanSignature: { page: SUMMIT_P1 } });
       expect((await s.store.listForTx(TX)).map((r) => r.signerUrl).sort()).toEqual([SUMMIT_P1, KEYED].sort());
     });
   }
@@ -390,7 +393,7 @@ describe('one transaction, a keyed page and a human-only page in the same book (
   it('a FileStore keeps both records apart across a restart, including their stored PolicyRequests', async () => {
     const path = join(mkdtempSync(join(tmpdir(), 'g69-two-')), 'state.json');
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
+    TX = addHonest(acc, { body: PAYMENT, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: new MapKeyring([{ page: KEYED, book: SUMMIT_BOOK, signer: new LocalSigner(new Uint8Array(32).fill(6)) }]),
       policy: new MockPolicyClient({ decision: 'approve' }), store: new FileStore(path), resolver: new Resolver(acc), logger: silent, humanOnlyPages: [SUMMIT_P1],
@@ -399,8 +402,8 @@ describe('one transaction, a keyed page and a human-only page in the same book (
     await o.handle({ txHash: TX, signerUrl: KEYED });
     const re = new FileStore(path);
     expect((await re.get(TX))?.status).toBe('signed');
-    expect((await re.get(HID))?.status).toBe('awaiting_human');
-    expect((await re.getPolicyRequest(HID))?.signerUrl).toBe(SUMMIT_P1);
+    expect((await re.get(hid()))?.status).toBe('awaiting_human');
+    expect((await re.getPolicyRequest(hid()))?.signerUrl).toBe(SUMMIT_P1);
     expect((await re.getPolicyRequest(TX))?.signerUrl).toBe(KEYED);
   });
 });

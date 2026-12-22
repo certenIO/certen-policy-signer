@@ -8,7 +8,7 @@ import { mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { DECISION_RECORD_MEMBER } from '../src/binding/verify.js';
 import { ADDR, APPROVER, GRANTOR, GRANTOR_BOOK, GRANT_HASH, H, KEY, POLICY, PRINCIPAL, SEAT, SUBJECT, fakeWorld, intentBody, leg, subjectClaim } from './support/binding-fixtures.js';
-import { NOW_S, RULES, SIGNER, TX, approveFor, rig, silent, tmp, type Body, type RigOpts } from './support/binding-rig.js';
+import { NOW_S, RULES, SIGNER, TX, approveFor, rig, silent, tmp, txOf, type Body, type RigOpts } from './support/binding-rig.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { MemoryStore } from '../src/store/store.js';
 import type { PauseStore } from '../src/binding/pause-store.js';
@@ -27,7 +27,7 @@ describe('a bound decision signs exactly once', () => {
     expect(row.status).toBe('signed');
     expect(r.acc.submissions).toHaveLength(1);
     expect(r.nonces.list()).toEqual([H('nonce-fixed')]);
-    const receipt = await r.store.getReceipt(TX);
+    const receipt = await r.store.getReceipt(r.tx);
     expect(receipt?.binding).toMatchObject({ requestHash: requestHashOf(BASE), nonce: H('nonce-fixed'), seat: SEAT, approver: APPROVER, policyHash: POLICY, policyPinned: true, grantHash: null });
     expect(receipt?.binding?.decisionHash).toMatch(/^0x[0-9a-f]{64}$/);
   });
@@ -45,7 +45,7 @@ describe('a bound decision signs exactly once', () => {
     const r = rig({ body: BASE, rules: null, reply: () => ({ decision: 'approve', reason: 'legacy' }) });
     expect((await r.handle()).status).toBe('signed');
     expect(r.nonces.list()).toEqual([]);
-    expect((await r.store.getReceipt(TX))?.binding).toBeUndefined();
+    expect((await r.store.getReceipt(r.tx))?.binding).toBeUndefined();
   });
 });
 
@@ -88,7 +88,7 @@ describe('replay is refused, inside the old 300-second window and after a restar
       accumulate: b.acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7))), policy: b.policy, store: b.store, resolver: new Resolver(b.acc), logger: silent,
       now: () => NOW_S * 1000, pauses: a.pauses, seats: new Map([[SIGNER.toLowerCase(), { seat: SEAT, binding: RULES }]]), binding: { nonces: a.nonces, pins: a.pins, refusals: a.refusals, nowSeconds: () => NOW_S },
     });
-    const rows = await Promise.all([a.handle(), second.handle({ txHash: TX, signerUrl: SIGNER })]);
+    const rows = await Promise.all([a.handle(), second.handle({ txHash: b.tx, signerUrl: SIGNER })]);
     expect(rows.filter((x) => x.status === 'signed')).toHaveLength(1);
     expect(a.acc.submissions.length + b.acc.submissions.length).toBe(1);
   });
@@ -125,8 +125,9 @@ describe('a decision for a mutated transaction is refused (DAX-4-A1)', () => {
     });
   }
   it('refuses when the Accumulate transaction is another one', async () => {
-    const other = 'cd'.repeat(32);
-    const r = rig({ body: BASE, tx: other, reply: approveFor(BASE) }); // the decision named TX
+    // another transaction with the same body (it carries a deadline), held honestly under its own hash (VR C11 T-10); the decision named TX
+    const r = rig({ body: BASE, header: '2027-02-01T12:00:00Z', reply: approveFor(BASE) });
+    expect(r.tx).not.toBe(txOf(BASE));
     expect((await r.handle()).lastError).toBe('binding: request_mismatch');
     expect(r.acc.submissions).toHaveLength(0);
   });
@@ -154,7 +155,7 @@ describe('a refused decision causes no vote, no cancel and no account change (DA
         expect(row.status).toBe('awaiting_policy'); // retryable: a fresh decision may come
         expect(r.acc.submissions).toHaveLength(0);
         expect(r.nonces.list()).toEqual([]);
-        const receipts = await r.store.getReceipts(TX);
+        const receipts = await r.store.getReceipts(r.tx);
         expect(receipts[0]?.vote).toBeUndefined();
         expect(receipts[0]?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding' });
       });
@@ -168,7 +169,7 @@ describe('a refused decision causes no vote, no cancel and no account change (DA
     const row = await r.handle();
     expect(row.lastError).toBe('binding: decision_malformed');
     expect(r.acc.submissions).toHaveLength(0);
-    const receipts = await r.store.getReceipts(TX);
+    const receipts = await r.store.getReceipts(r.tx);
     expect(receipts[0]?.vote).toBeUndefined();
     expect(receipts[0]?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding', reason: 'decision_malformed', detail: 'record_absent', seatDecision: 'deny', seatReason: 'grant_ended' });
   });
@@ -182,9 +183,9 @@ describe('a refused decision causes no vote, no cancel and no account change (DA
     let n = 0;
     const r = rig({ body: BASE, reply: () => ({ decision: 'deny', reason: answers[Math.min(n++, answers.length - 1)] }) });
     await r.handle(); await r.handle(); await r.handle();
-    const receipts = await r.store.getReceipts(TX);
+    const receipts = await r.store.getReceipts(r.tx);
     expect(receipts.map((x) => x.policyEvidence?.['seatReason'])).toEqual(['grant_superseded', 'grant_ended']);
-    expect((await r.store.getReceipt(TX))?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding', reason: 'decision_malformed', detail: 'record_absent', seatDecision: 'deny', seatReason: 'grant_ended', refusalJournal: 'written' });
+    expect((await r.store.getReceipt(r.tx))?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding', reason: 'decision_malformed', detail: 'record_absent', seatDecision: 'deny', seatReason: 'grant_ended', refusalJournal: 'written' });
     const journal = readFileSync(join(r.dir, 'decision-journal.jsonl'), 'utf8').split(/\r?\n/).filter((l) => l.includes('binding.refused'));
     expect(journal).toHaveLength(1);
   });
@@ -198,7 +199,7 @@ describe('a refused decision causes no vote, no cancel and no account change (DA
   it('the same refusal is one receipt, not one per poll; a different refusal is another receipt (append-only)', async () => {
     const r = rig({ body: BASE, reply: () => ({ decision: 'approve' }) });
     await r.handle(); await r.handle(); await r.handle();
-    expect(await r.store.getReceipts(TX)).toHaveLength(1);
+    expect(await r.store.getReceipts(r.tx)).toHaveLength(1);
   });
 
   it('a journal that cannot be written fails the decision: nothing signed (back-pressure, DE-47)', async () => {
@@ -218,7 +219,7 @@ describe('a denied pending item withholds the signature and casts no reject vote
     const row = await r.handle();
     expect(row.status).toBe('rejected');
     expect(r.acc.submissions).toHaveLength(0);
-    const receipt = await r.store.getReceipt(TX);
+    const receipt = await r.store.getReceipt(r.tx);
     expect(receipt).toMatchObject({ decision: 'deny' });
     expect(receipt?.vote).toBeUndefined();
     expect(receipt?.binding?.nonce).toBe(H('nonce-fixed')); // the deny was bound and spent like an approve
@@ -241,13 +242,13 @@ describe('the Grant and the subject join (DAX-4-A15, DE-06, DE-54, DE-61, DE-71,
     const r = rig({ body, rules: grantRules, world, reply: withGrant() });
     expect((await r.handle()).status).toBe('signed');
     expect(world.calls).toEqual(['establish']); // one evaluation answers the head and the subject
-    expect((await r.store.getReceipt(TX))?.binding?.grantHash).toBe(GRANT_HASH);
+    expect((await r.store.getReceipt(r.tx))?.binding?.grantHash).toBe(GRANT_HASH);
   });
   it('DAX-F126: a Grant seat with NO configured grantor takes the payer\'s Grants (book read from the chain), as the Console does', async () => {
     // two payers through the SAME seat: each is evaluated under its own Grants (the ADI of the transaction principal Accumulate authenticated)
     for (const payer of ['acc://fic-client-one.acme', 'acc://fic-client-two.acme']) {
       const world = fakeWorld();
-      const r = rig({ body, rules: { requireGrant: true }, world, reply: withGrant(), principal: `${payer}/data` });
+      const r = rig({ body, rules: { requireGrant: true }, world, reply: approveFor(body, { grantHash: GRANT_HASH }, 'approve', txOf(body, `${payer}/data`)), principal: `${payer}/data` });
       expect((await r.handle()).status).toBe('signed');
       expect(world.grantors).toEqual([{ grantorAdi: payer, grantorBook: null }]);
     }
@@ -271,7 +272,7 @@ describe('the Grant and the subject join (DAX-4-A15, DE-06, DE-54, DE-61, DE-71,
     const r = rig({ body, rules: grantRules, world: fakeWorld({ resolved: null }), reply: withGrant() });
     const row = await r.handle();
     expect(row.lastError).toBe('binding: subject_unproven');
-    expect((await r.store.getReceipt(TX))?.policyEvidence).toMatchObject({ reason: 'subject_unproven', detail: 'subject_unproven:not_registered' });
+    expect((await r.store.getReceipt(r.tx))?.policyEvidence).toMatchObject({ reason: 'subject_unproven', detail: 'subject_unproven:not_registered' });
     expect(r.acc.submissions).toHaveLength(0);
   });
   it('an intent that asserts no subject cannot be joined: subject_unproven (the payer, claimed in its place, is not a registered subject)', async () => {
@@ -284,14 +285,14 @@ describe('the Grant and the subject join (DAX-4-A15, DE-06, DE-54, DE-61, DE-71,
   it('AGT-F58: an agent paying from its OWN account with no subject in the intent is claimed for the payer ADI and joined through the registry', async () => {
     const noSubject = intentBody({ grantRef: ref });
     const world = fakeWorld({ registered: [SUBJECT.adi] });
-    const r = rig({ body: noSubject, rules: grantRules, world, reply: approveFor(noSubject, { grantHash: GRANT_HASH }), principal: `${SUBJECT.adi}/data` });
+    const r = rig({ body: noSubject, rules: grantRules, world, reply: approveFor(noSubject, { grantHash: GRANT_HASH }, 'approve', txOf(noSubject, `${SUBJECT.adi}/data`)), principal: `${SUBJECT.adi}/data` });
     expect((await r.handle()).status).toBe('signed');
     expect(world.claims).toEqual([{ adi: SUBJECT.adi, assertedBy: SUBJECT.adi }]);
   });
   it('AGT-F58: an intent from the GRANTOR own account that names no subject has no claim: subject_unproven, as before', async () => {
     const noSubject = intentBody({ grantRef: ref });
     const world = fakeWorld({ registered: [SUBJECT.adi] });
-    const r = rig({ body: noSubject, rules: grantRules, world, reply: approveFor(noSubject, { grantHash: GRANT_HASH }), principal: `${GRANTOR}/tokens` });
+    const r = rig({ body: noSubject, rules: grantRules, world, reply: approveFor(noSubject, { grantHash: GRANT_HASH }, 'approve', txOf(noSubject, `${GRANTOR}/tokens`)), principal: `${GRANTOR}/tokens` });
     expect((await r.handle()).lastError).toBe('binding: subject_unproven');
     expect(world.claims).toEqual([null]);
   });

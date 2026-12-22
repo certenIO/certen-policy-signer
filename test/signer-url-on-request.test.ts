@@ -27,9 +27,11 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { PolicyRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'f5'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'f5'.repeat(32);
 const PAGE = 'acc://bank.acme/roles/treasury/1';
 
 /** A policy engine that records what it was asked, and approves. */
@@ -48,7 +50,7 @@ function recordingEngine(): { seen: PolicyRequest[]; client: PolicyClient } {
 
 async function askAbout(page: string): Promise<PolicyRequest> {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] }, principal: 'acc://alice.acme/tokens' });
+  TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] }, principal: 'acc://alice.acme/tokens' });
   const engine = recordingEngine();
   const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
     accumulate: acc,

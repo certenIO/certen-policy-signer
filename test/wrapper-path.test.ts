@@ -41,9 +41,11 @@ import { WrapperChain, submittedVote } from './support/wrapper-chain.js';
 import { MemoryWrapperRegistry } from '../src/registry/wrappers.js';
 import { PageState } from '../src/ops/rotate.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const TS_BOOK = 'acc://ts.acme/book';
 const TS_PAGE = 'acc://ts.acme/book/1';
 const ALICE = 'acc://p.acme/book/1';     // Alice's own page
@@ -201,7 +203,7 @@ describe('workKey', () => {
 /** A wrapper-mode orchestrator over the mock chain. */
 function wrapperSetup(enrolledPages: string[], decision: ConstructorParameters<typeof MockPolicyClient>[0] = { decision: 'approve' }) {
   const acc = new WrapperChain();
-  acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+  TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
   const store = new MemoryStore();
   const policy = new MockPolicyClient(decision);
   const signer = new LocalSigner(new Uint8Array(32).fill(9));
@@ -221,7 +223,7 @@ function wrapperSetup(enrolledPages: string[], decision: ConstructorParameters<t
   for (const p of enrolledPages) void registry.upsert({ wrapperBook: p.replace(/\/\d+$/, ''), wrapperPage: p, subjectId: p, enrolledAt: 1, seats: [] });
   return { acc, store, policy, o, registry };
 }
-const REF = { txHash: TX, signerUrl: TS_PAGE, principal: PRINCIPAL };
+const REF = () => ({ txHash: TX, signerUrl: TS_PAGE, principal: PRINCIPAL });
 
 describe('wrapper mode in the orchestrator', () => {
   it('Alice and Bob on one tx: two work keys, two votes, each through its own path', async () => {
@@ -229,7 +231,7 @@ describe('wrapper mode in the orchestrator', () => {
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
 
-    const rows = await d.o.handleAll(REF);
+    const rows = await d.o.handleAll(REF());
 
     expect(rows.map((r) => r.status)).toEqual(['signed', 'signed']);
     expect(new Set(rows.map((r) => r.workKey)).size).toBe(2);
@@ -256,8 +258,8 @@ describe('wrapper mode in the orchestrator', () => {
     d.acc.recordOurVotes = false;
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
-    await d.o.handleAll(REF);
-    await d.o.handleAll(REF);
+    await d.o.handleAll(REF());
+    await d.o.handleAll(REF());
     expect(d.acc.submissions).toHaveLength(2);
   });
 
@@ -265,23 +267,23 @@ describe('wrapper mode in the orchestrator', () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, TS_PAGE, [W_ALICE, ORG]);
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
   });
 
   it('Bob approving after our vote for Alice gets his own vote next cycle', async () => {
     const d = wrapperSetup([W_ALICE, W_BOB]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
-    await d.o.handleAll(REF);
+    await d.o.handleAll(REF());
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
-    await d.o.handleAll(REF);
+    await d.o.handleAll(REF());
     expect(d.acc.submissions.map(submittedVote).map((v) => v.hops)).toEqual([[W_ALICE, ORG], [W_BOB, ORG]]);
   });
 
   it('reads the votes at the wrapper books and the transaction at its principal, never at our page', async () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
-    await d.o.handleAll(REF);
+    await d.o.handleAll(REF());
     expect(d.acc.voteReads).toEqual(['acc://p.acme/id']);
     expect(d.acc.reads.length).toBeGreaterThan(0);
     expect(d.acc.reads.every((r) => r.at === PRINCIPAL)).toBe(true);
@@ -291,7 +293,7 @@ describe('wrapper mode in the orchestrator', () => {
     const d = wrapperSetup([W_ALICE, W_BOB]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
-    await d.o.handleAll({ ...REF, wrapperBook: 'acc://q.acme/id' });
+    await d.o.handleAll({ ...REF(), wrapperBook: 'acc://q.acme/id' });
     expect(d.acc.voteReads).toEqual(['acc://q.acme/id']);
     expect(d.acc.submissions.map(submittedVote).map((v) => v.hops)).toEqual([[W_BOB, ORG]]);
   });
@@ -299,14 +301,14 @@ describe('wrapper mode in the orchestrator', () => {
   it('a wrong hint finds nothing and signs nothing', async () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
-    expect(await d.o.handleAll({ ...REF, wrapperBook: 'acc://mallory.acme/id' })).toEqual([]);
+    expect(await d.o.handleAll({ ...REF(), wrapperBook: 'acc://mallory.acme/id' })).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
   });
 
   it('a key signature that merely CLAIMS Alice\'s wrapper triggers nothing (it was never checked at W)', async () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.keySigns(TX, 'acc://mallory.acme/book/1', [W_ALICE, ORG]);
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect(d.policy.calls).toHaveLength(0);
     expect(d.acc.submissions).toHaveLength(0);
   });
@@ -314,14 +316,14 @@ describe('wrapper mode in the orchestrator', () => {
   it('Alice rejecting through her wrapper: the engine is not asked and nothing is signed', async () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG], { vote: 'reject' });
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect(d.policy.calls).toHaveLength(0);
   });
 
   it('a person through no enrolled wrapper: no work, no vote, no row', async () => {
     const d = wrapperSetup([W_BOB]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
     expect(d.policy.calls).toHaveLength(0);
     expect(await d.store.listRecent(10)).toEqual([]);
@@ -332,7 +334,7 @@ describe('wrapper mode in the orchestrator', () => {
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
     d.acc.unreadable.add('acc://p.acme/id');
-    const rows = await d.o.handleAll(REF);
+    const rows = await d.o.handleAll(REF());
     expect(rows).toHaveLength(1);
     expect(d.acc.submissions.map(submittedVote).map((v) => v.hops)).toEqual([[W_BOB, ORG]]);
     expect((await d.store.listRecent(10)).map((r) => r.request.delegators)).toEqual([[W_BOB, ORG]]);
@@ -342,7 +344,7 @@ describe('wrapper mode in the orchestrator', () => {
     const d = wrapperSetup([W_ALICE]);
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.unreadable.add('acc://p.acme/id');
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect(d.acc.submissions).toHaveLength(0);
     expect(await d.store.listRecent(10)).toEqual([]);
   });
@@ -350,10 +352,10 @@ describe('wrapper mode in the orchestrator', () => {
   it('once the tx is delivered, our open rows on it are closed rather than left non-terminal forever', async () => {
     const d = wrapperSetup([W_ALICE], { decision: 'pending' });
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
-    const [row] = await d.o.handleAll(REF);
+    const [row] = await d.o.handleAll(REF());
     expect(row!.status).toBe('awaiting_policy');
     d.acc.pending.get(TX)!.executed = true;
-    expect(await d.o.handleAll(REF)).toEqual([]);
+    expect(await d.o.handleAll(REF())).toEqual([]);
     expect((await d.store.get(row!.workKey!))?.status).toBe('signed');
     expect(await d.store.listNonTerminal()).toEqual([]);
   });
@@ -362,7 +364,7 @@ describe('wrapper mode in the orchestrator', () => {
     const d = wrapperSetup([W_ALICE, W_BOB], (r) => ({ decision: r.wrapper?.page === W_ALICE ? 'deny' : 'approve' }));
     d.acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     d.acc.approvesThrough(TX, BOB, [W_BOB, ORG]);
-    const rows = await d.o.handleAll(REF);
+    const rows = await d.o.handleAll(REF());
     expect(rows.map((r) => r.status)).toEqual(['rejected', 'signed']);
     expect(d.acc.submissions.map(submittedVote).map((v) => v.hops)).toEqual([[W_BOB, ORG]]);
   });
@@ -376,7 +378,7 @@ describe('wrapper mode in the orchestrator', () => {
 
   it('outside wrapper mode handleAll is exactly handle (one row, keyed by the hash)', async () => {
     const acc = new WrapperChain();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     const store = new MemoryStore();
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(9))), policy: new MockPolicyClient({ decision: 'approve' }),

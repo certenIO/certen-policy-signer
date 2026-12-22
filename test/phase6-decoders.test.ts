@@ -19,6 +19,7 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { LegCall, PolicyRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const FDBUSD = '0x2d9e724de974a81e97ee553b3482cafa6d5fe46b';
@@ -278,13 +279,13 @@ describe('governance operations', () => {
 });
 
 describe('the PolicyRequest and Receipt carry the Phase 6 fields', () => {
-  const TX = 'f6'.repeat(32);
+  let TX = 'f6'.repeat(32); // set by addHonest: an honest node holds the transaction under the hash of its body (VR C11 T-10)
   const PAGE = 'acc://fictional-bank-tcl1.acme/book/2';
   const VERSION = 'sha256:' + '0'.repeat(64);
 
   async function run(body: { type: string; [k: string]: unknown }, principal: string) {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body, principal });
+    TX = addHonest(acc, { body, principal });
     const seen: PolicyRequest[] = [];
     const policy = { decide: async (r: PolicyRequest) => { seen.push(r); return { decision: 'deny', reason: 'FICTIONAL test' }; } } as unknown as PolicyClient;
     const store = new MemoryStore();

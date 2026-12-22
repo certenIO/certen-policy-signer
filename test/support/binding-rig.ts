@@ -21,10 +21,12 @@ import { singleKeyring, type Keyring } from '../../src/signer/keyring.js';
 import { MemoryStore } from '../../src/store/store.js';
 import type { Decision, PolicyRequest } from '../../src/types.js';
 import { APPROVER, POLICY, PRINCIPAL, SEAT, H, intentBody, record } from './binding-fixtures.js';
+import { hashOf } from './honest-tx.js';
 import type { BindingWorld } from '../../src/binding/world.js';
 
 export const silent = pino({ level: 'silent' });
 export const SIGNER = 'acc://o.acme/book/1';
+/** A hash no rig body hashes to: a node that answers it with a body shows another transaction (VR C11 T-10). */
 export const TX = 'ab'.repeat(32);
 export const NOW_S = 1_800_000_000;
 const dirs: string[] = [];
@@ -32,7 +34,10 @@ afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, f
 export const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'dax4s-o-')); dirs.push(d); return d; };
 
 export type Body = ReturnType<typeof intentBody>;
-export const requestHashOf = (body: Body, tx = TX): string => {
+/** The hash an honest node gives `body` at `principal` (with the header deadline, when one is given): the default transaction of a rig (VR C11 T-10). */
+export const txOf = (body: Body, principal = `${PRINCIPAL}/tokens`, header?: string): string =>
+  hashOf({ header: { principal, ...(header ? { expire: { atTime: header } } : {}) }, body });
+export const requestHashOf = (body: Body, tx = txOf(body)): string => {
   const b = buildPresentedRequest({ txHash: tx, rawTransaction: { body }, summary: { action: 'x' } });
   if (!b.ok) throw new Error(b.detail);
   return hashRequest(b.value.request);
@@ -73,6 +78,8 @@ export interface RigOpts {
   clock?: () => number;
   /** DAX-F191b: the orchestrator's logger (default: silent) */
   logger?: pino.Logger;
+  /** VR C11: the notifier the orchestrator emits to (default: none) */
+  notifier?: ConstructorParameters<typeof Orchestrator>[0]['notifier'];
 }
 export const PIN_BY = 'seat:fic-operator';
 export const PIN_WHY = 'FICTIONAL: the rule set was reviewed by two officers';
@@ -91,8 +98,8 @@ export function rig(o: RigOpts) {
   const page = o.page ?? SIGNER;
   const pauses = new PauseStore({ journal, statePath: join(dir, 'pause-state.json'), seats: [seat], nowSeconds: nowS });
   const acc = new MockAccumulateClient();
-  const tx = o.tx ?? TX;
   const principal = o.principal ?? `${PRINCIPAL}/tokens`;
+  const tx = o.tx ?? txOf(o.body, principal, o.header);
   acc.addPending(tx, { body: o.body, principal, ...(o.header ? { rawTransaction: { header: { principal, expire: { atTime: o.header } }, body: o.body } } : {}) });
   const store = o.store ?? new MemoryStore();
   const policy = new MockPolicyClient(o.reply);
@@ -103,7 +110,7 @@ export function rig(o: RigOpts) {
   const orch = new Orchestrator({
     accumulate: acc, keyring: o.keyring ?? singleKeyring(new LocalSigner(new Uint8Array(32).fill(7))), policy, store, resolver: new Resolver(acc), logger: o.logger ?? silent,
     now: () => nowS() * 1000, pauses: o.pauseGate ?? pauses, ...(o.humanOnly ? { humanOnlyPages: [page] } : {}),
-    ...(o.votes ? { votes: o.votes } : {}),
+    ...(o.votes ? { votes: o.votes } : {}), ...(o.notifier ? { notifier: o.notifier } : {}),
     seats: new Map([[page.toLowerCase(), { seat, ...(o.rules === null ? {} : { binding: { ...RULES, seat, ...(o.rules ?? {}) } }) }]]),
     binding: { nonces, pins, refusals, ...(o.world ? { world: o.world } : {}), nowSeconds: nowS },
     options: { submitRejectVote: o.submitRejectVote ?? false, ...(o.options ?? {}) },
@@ -112,7 +119,7 @@ export function rig(o: RigOpts) {
   return { dir, journal, nonces, pins, refusals, pauses, acc, store, policy, orch, handle, tx };
 }
 
-export const approveFor = (body: Body, over: Parameters<typeof record>[0] extends infer R ? Partial<R> : never = {}, verb: 'approve' | 'deny' = 'approve', tx = TX) =>
+export const approveFor = (body: Body, over: Parameters<typeof record>[0] extends infer R ? Partial<R> : never = {}, verb: 'approve' | 'deny' = 'approve', tx = txOf(body)) =>
   (): Decision => ({
     decision: verb, reason: 'FICTIONAL officers approved',
     [DECISION_RECORD_MEMBER]: record({ requestHash: requestHashOf(body, tx), decision: verb, issuedAt: NOW_S - 10, nonce: H('nonce-fixed'), ...over }),

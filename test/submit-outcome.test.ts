@@ -28,9 +28,12 @@ import { applyKeyPageOp } from '../src/ops/keypage.js';
 import { SubmitOutcomeUnknownError, signAndSubmit } from '../src/ops/rotate.js';
 import { loadConfig } from '../src/config.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { honest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = '3c'.repeat(32);
+/** An honest node's transaction: the hash a vote signs is the hash of the body (VR C11 T-10). */
+const HTX = honest({ type: 'sendTokens', to: [{ url: 'acc://fictional-payee-tcl1.acme/tokens', amount: '1' }] }, 'acc://fictional-payer-tcl1.acme/tokens');
+const TX = HTX.txHash;
 const PAGE = 'acc://fictional-risk-tcl1.acme/book/1';
 const SIGNER = new LocalSigner(new Uint8Array(32).fill(8));
 const keyHashOf = async (s: LocalSigner) => createHash('sha256').update(await s.publicKey()).digest('hex');
@@ -95,7 +98,7 @@ describe('RawAccumulateClient.submit: no answer is "uncertain", an answer is a r
 });
 
 describe('the machine vote: a submit with no answer is decided from the chain', () => {
-  const tx = { txHash: TX, signerUrl: PAGE, signerVersion: 1, rawTransaction: {}, lastUsedOn: 0, account: 'acc://fictional-payer-tcl1.acme/tokens' };
+  const tx = { txHash: TX, signerUrl: PAGE, signerVersion: 1, rawTransaction: HTX.rawTransaction, lastUsedOn: 0, account: 'acc://fictional-payer-tcl1.acme/tokens' };
   function backend(onChain: () => TxSignatures, result: SubmitResult = { ok: false, uncertain: true, error: 'timeout of 15000ms exceeded' }) {
     const acc = new MockAccumulateClient();
     acc.submitQueue = [result];

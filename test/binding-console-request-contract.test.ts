@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { hashGrant, hashRequest } from '../src/core/hashes.js';
 import type { Decision, PolicyRequest } from '../src/types.js';
 import { ADDR, H, intentBody, leg, subjectClaim } from './support/binding-fixtures.js';
-import { rig, requestHashOf, TX, type Body } from './support/binding-rig.js';
+import { rig, requestHashOf, txOf, type Body } from './support/binding-rig.js';
 import { BINDING_WIRE_KEYS, bindingOf } from './support/console-binding-parser.js';
 import { S_GRANTOR, S_SUBJECT, sceneGrant } from './support/grant-scene.js';
 
@@ -32,7 +32,7 @@ describe('a single-leg request, Grant-less (the lab smoke seat): the Console par
     const req = await sentFor(body);
     expect(Object.keys(req.binding as object).sort()).toEqual([...BINDING_WIRE_KEYS].sort());
     const parsed = bindingOf(req);
-    expect(parsed).toMatchObject({ ok: true, grantRef: null, leafExpiry: null, fields: { legCount: 1, chainId: 84532, kind: 'erc20.transfer', amount: '300', txHash: '0x' + TX } });
+    expect(parsed).toMatchObject({ ok: true, grantRef: null, leafExpiry: null, fields: { legCount: 1, chainId: 84532, kind: 'erc20.transfer', amount: '300', txHash: '0x' + txOf(body) } });
     // the request hash the Console builds is the hash the signer recomputes from the transaction it is about to sign
     expect(parsed.ok && parsed.requestHash).toBe(requestHashOf(body));
   });

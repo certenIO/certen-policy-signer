@@ -21,6 +21,10 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import { makeValueCeilingGuard } from '../src/guard.js';
 import { loadConfig, effectiveScopeRules } from '../src/config.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
+
+const ids = new Map<string, string>();
+const id = (label: string): string => ids.get(label) ?? label;
 
 const silent = pino({ level: 'silent' });
 const PAGE_A = 'acc://agent-a.acme/book/1';
@@ -39,10 +43,13 @@ function build(scopeRules: Map<string, ScopeRules>, defaults: {
     scopeRules,
     options: { guard: defaults.guard, submitRejectVote: defaults.submitRejectVote ?? false },
   });
-  const add = (tx: string, amount: string) => acc.addPending(tx, {
-    body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount }] },
-    principal: 'acc://x.acme/tokens',
-  });
+  // `label` names the test's transaction; an honest node holds it under the hash of its body (VR C11 T-10), with the label in the memo so two equal
+  // payments are two transactions. `id(label)` is that hash.
+  const add = (label: string, amount: string) => {
+    const body = { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount }] };
+    const rawTransaction = { header: { principal: 'acc://x.acme/tokens', memo: `FICTIONAL ${label.slice(0, 8)}` }, body };
+    ids.set(label, addHonest(acc, { body, principal: 'acc://x.acme/tokens', rawTransaction }));
+  };
   return { orchestrator, store, acc, add, defaultPolicy };
 }
 
@@ -57,13 +64,13 @@ describe('per-scope policy routing', () => {
     add('a'.repeat(64), '10');
     add('b'.repeat(64), '10');
 
-    await orchestrator.handle({ txHash: 'a'.repeat(64), signerUrl: PAGE_A });
-    await orchestrator.handle({ txHash: 'b'.repeat(64), signerUrl: PAGE_B });
+    await orchestrator.handle({ txHash: id('a'.repeat(64)), signerUrl: PAGE_A });
+    await orchestrator.handle({ txHash: id('b'.repeat(64)), signerUrl: PAGE_B });
 
     expect(engineA.calls).toHaveLength(1);
     expect(engineDefault.calls).toHaveLength(1);
-    expect((await store.getReceipt('a'.repeat(64)))?.reason).toBe('engine-A');
-    expect((await store.getReceipt('b'.repeat(64)))?.reason).toBe('default');
+    expect((await store.getReceipt(id('a'.repeat(64))))?.reason).toBe('engine-A');
+    expect((await store.getReceipt(id('b'.repeat(64))))?.reason).toBe('default');
   });
 
   /**
@@ -75,7 +82,7 @@ describe('per-scope policy routing', () => {
     const engineA = new MockPolicyClient({ decision: 'approve', reason: 'engine-A' });
     const { orchestrator, add } = build(new Map([[PAGE_A.toLowerCase(), { policy: engineA }]]));
     add('c'.repeat(64), '10');
-    await orchestrator.handle({ txHash: 'c'.repeat(64), signerUrl: 'acc://Agent-A.acme/BOOK/1'.replace('BOOK', 'book') });
+    await orchestrator.handle({ txHash: id('c'.repeat(64)), signerUrl: 'acc://Agent-A.acme/BOOK/1'.replace('BOOK', 'book') });
     expect(engineA.calls).toHaveLength(1);
   });
 
@@ -85,8 +92,8 @@ describe('per-scope policy routing', () => {
     add('d'.repeat(64), '10');
     add('e'.repeat(64), '10');
 
-    const a = await orchestrator.handle({ txHash: 'd'.repeat(64), signerUrl: PAGE_A });
-    const b = await orchestrator.handle({ txHash: 'e'.repeat(64), signerUrl: PAGE_B });
+    const a = await orchestrator.handle({ txHash: id('d'.repeat(64)), signerUrl: PAGE_A });
+    const b = await orchestrator.handle({ txHash: id('e'.repeat(64)), signerUrl: PAGE_B });
 
     expect(a.status).toBe('awaiting_policy');      // withheld, fail-closed
     expect(b.status).toBe('signed');               // unaffected
@@ -102,8 +109,8 @@ describe('per-scope value ceiling', () => {
     add('1'.repeat(64), '1000');
     add('2'.repeat(64), '1000');
 
-    const a = await orchestrator.handle({ txHash: '1'.repeat(64), signerUrl: PAGE_A });
-    const b = await orchestrator.handle({ txHash: '2'.repeat(64), signerUrl: PAGE_B });
+    const a = await orchestrator.handle({ txHash: id('1'.repeat(64)), signerUrl: PAGE_A });
+    const b = await orchestrator.handle({ txHash: id('2'.repeat(64)), signerUrl: PAGE_B });
 
     // Same amount, same engine approval — only the page differs.
     expect(a.status).toBe('rejected');
@@ -117,7 +124,7 @@ describe('per-scope value ceiling', () => {
       { guard: makeValueCeilingGuard(100n) },
     );
     add('3'.repeat(64), '1000');
-    expect((await orchestrator.handle({ txHash: '3'.repeat(64), signerUrl: PAGE_A })).lastError).toBe('local_guard_block');
+    expect((await orchestrator.handle({ txHash: id('3'.repeat(64)), signerUrl: PAGE_A })).lastError).toBe('local_guard_block');
   });
 });
 
@@ -130,12 +137,12 @@ describe('per-scope reject-vote behavior', () => {
     add('4'.repeat(64), '10');
     add('5'.repeat(64), '10');
 
-    await orchestrator.handle({ txHash: '4'.repeat(64), signerUrl: PAGE_A });
-    await orchestrator.handle({ txHash: '5'.repeat(64), signerUrl: PAGE_B });
+    await orchestrator.handle({ txHash: id('4'.repeat(64)), signerUrl: PAGE_A });
+    await orchestrator.handle({ txHash: id('5'.repeat(64)), signerUrl: PAGE_B });
 
     // A panel seat that withholds and a treasury page with a veto, in one process.
-    expect((await store.getReceipt('4'.repeat(64)))?.vote).toBe('reject');
-    expect((await store.getReceipt('5'.repeat(64)))?.vote).toBeUndefined();
+    expect((await store.getReceipt(id('4'.repeat(64))))?.vote).toBe('reject');
+    expect((await store.getReceipt(id('5'.repeat(64))))?.vote).toBeUndefined();
   });
 });
 

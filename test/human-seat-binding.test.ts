@@ -22,12 +22,13 @@ import { FileStore, MemoryStore, humanRecordId, keyOf } from '../src/store/store
 import { memoryPauseStore } from '../src/binding/pause-store.js';
 import { createServer } from '../src/server.js';
 import { ADDR, APPROVER, H, KEY, POLICY, SEAT, intentBody, leg } from './support/binding-fixtures.js';
-import { NOW_S, SIGNER, TX, approveFor, requestHashOf, rig, silent, tmp } from './support/binding-rig.js';
+import { NOW_S, SIGNER, TX, txOf, approveFor, requestHashOf, rig, silent, tmp } from './support/binding-rig.js';
 import type { PolicyRequest, Receipt, SigningRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
 
 const BASE = intentBody();
-const HID = humanRecordId(TX, SIGNER);
+/** The default rig transaction: BASE at the default principal, by its own hash (VR C11 T-10). */
+const HID = humanRecordId(txOf(BASE), SIGNER);
 const OP = { scope: 'seat' as const, id: SEAT, by: 'seat:fic-operator', reason: 'FICTIONAL: stop deciding now' };
 
 describe('a human-only seat that requires binding: the decision is bound before it is recorded (N1, N2, N3)', () => {

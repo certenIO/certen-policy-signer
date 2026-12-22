@@ -15,14 +15,16 @@ import { buildPreimage } from '../src/accumulate/signing.js';
 import { GatewayVoteBackend } from '../src/vote/adapters/certen-gateway.js';
 import { loadConfig } from '../src/config.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest, honest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);            // 64 hex chars
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);            // 64 hex chars
 const SIGNER = 'acc://demo-org.acme/book/1';
 
 function setup() {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, {
+  TX = addHonest(acc, {
     body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] },
     principal: 'acc://alice.acme/tokens',
   });
@@ -308,7 +310,8 @@ describe('signature data from the decision', () => {
     const gw = { requestSigningData: async () => { asked++; throw new Error('must not be called'); }, submitSignature: async () => ({ ok: true }) };
     const d = setup();
     const b = new GatewayVoteBackend(gw as any, singleKeyring(d.signer), silent);
-    const tx = { txHash: TX, signerUrl: SIGNER, signerVersion: 1, rawTransaction: {}, lastUsedOn: 0, account: 'acc://alice.acme/tokens' };
+    const h = honest({ type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] }, 'acc://alice.acme/tokens');
+    const tx = { txHash: h.txHash, signerUrl: SIGNER, signerVersion: 1, rawTransaction: h.rawTransaction, lastUsedOn: 0, account: 'acc://alice.acme/tokens' };
     const res = await b.cast(tx, 'approve', { data: new Uint8Array(32) });
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/cannot carry/);

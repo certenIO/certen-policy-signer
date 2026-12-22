@@ -20,6 +20,7 @@ import { AccumulateSignatureType } from '../signer/signer.js';
 import { createHash } from 'node:crypto';
 import { Logger } from '../logger.js';
 import { Vote } from '../types.js';
+import { bodyHashRefusal } from '../binding/body-hash.js';
 import {
   buildPreimage, buildSignatureObject, buildDelegatedSignatureObject, buildSubmitEnvelope,
   bytesToHex, computeTimestamp, hexToBytes,
@@ -147,6 +148,12 @@ export class DirectVoteBackend implements VoteBackend {
   }
 
   async cast(tx: VotableTx, vote: Vote, castOpts: CastOptions = {}): Promise<VoteResult> {
+    // VR C11 T-10: the body must be the transaction this signature names. Nothing is signed otherwise, whoever called.
+    const unproven = bodyHashRefusal(tx.txHash, tx.rawTransaction);
+    if (unproven) {
+      this.logger.error({ tx: tx.txHash, err: unproven.lastError }, unproven.reason);
+      return { ok: false, error: unproven.lastError, cast: 'none' };
+    }
     const maxRetries = this.opts.maxBadVersionRetries ?? 3;
     let signerVersion = tx.signerVersion;
     let lastUsedOn = tx.lastUsedOn;

@@ -3,11 +3,13 @@
  * typed client (whose internal circular deps are fragile under bundlers). Version-independent.
  * Signing still uses accumulate.js encoding (see signing.ts); only transport is raw here.
  */
+import { classifyTxStatus, txReadState } from './tx-status.js';
 import axios, { AxiosInstance } from 'axios';
 import { createHash } from 'node:crypto';
 import { AccumulateClient, AuthorityVote, AuthorityVotes, ChainSignature, PendingTxResult, SignatureRequestEntry, SignerInfo, SubmitResult, TxSignatures } from './client.js';
 import { Logger } from '../logger.js';
 import { extractTxHeader } from './header.js';
+import type { HeaderOrder } from '../binding/leg-order.js';
 import { toHopOrder } from './signing.js';
 import { core as sdkCore, encode as sdkEncode, sha256 as sdkSha256 } from './sdk.js';
 
@@ -121,12 +123,18 @@ export class RawAccumulateClient implements AccumulateClient {
       const rawTransaction = message?.transaction ?? rec?.transaction;
       const body = rawTransaction?.body;
       if (!rawTransaction || !body) return { found: false };
-      const status: string = (rec?.status ?? '').toString();
-      const executed = /delivered|executed/i.test(status);
-      const expired = /expired/i.test(status);
-      // A final error status (the transaction was rejected, or ran and failed): it will never take another vote. The resolver retires
-      // the request on it (DAX-F100), the signature-chain listing drops it, and enrolment settlement stops waiting on it.
-      const failed = !executed && !expired && /fail|error|reject/i.test(status);
+      // VR C11: the record's status, classified by Accumulate's own status list (src/accumulate/tx-status.ts): the number decides, the name only
+      // when no number is given. A final failure (rejected, insufficient balance, unauthorized, ...) will never take another vote: the resolver
+      // retires the request on it (DAX-F100), the signature-chain listing drops it, and enrolment settlement stops waiting on it. A routing or
+      // transport code is not final. A status not in the list is not final either, is never voted on, and is alarmed by name.
+      const cls = classifyTxStatus(rec?.status, rec?.statusNo);
+      const status: string = cls.name || (rec?.status ?? '').toString();
+      const executed = cls.cls === 'final_success';
+      const expired = cls.cls === 'final_expired';
+      const failed = cls.cls === 'final_failure' || cls.cls === 'final_rejected';
+      if (cls.cls === 'unknown') {
+        this.logger.error({ tx: hash, alarm: 'transaction_status_unknown', status: rec?.status, statusNo: rec?.statusNo }, 'getPendingTx: the node reported a status not in the Accumulate status list; not voting on it');
+      }
       const principal = rawTransaction?.header?.principal ?? '';
       return {
         found: true,
@@ -140,6 +148,7 @@ export class RawAccumulateClient implements AccumulateClient {
         expired,
         ...(failed ? { failed } : {}),
         ...(status ? { status } : {}),
+        ...(cls.cls === 'unknown' ? { statusUnknown: `${String(rec?.status ?? '')}${cls.code !== null ? ` (${cls.code})` : ''}` } : {}),
       };
     } catch (e) {
       // "The chain has no such record" and "we could not reach the chain" are different answers, and the
@@ -214,7 +223,7 @@ export class RawAccumulateClient implements AccumulateClient {
       });
     }
 
-    return { status, delivered: /delivered|executed/i.test(status), signatures };
+    return { status, delivered: classifyTxStatus(rec?.status, rec?.statusNo).cls === 'final_success', signatures };
   }
 
   /**
@@ -260,7 +269,7 @@ export class RawAccumulateClient implements AccumulateClient {
       seen.add(k);
       votes.push(v);
     }
-    return { delivered: /delivered|executed/i.test(status), votes };
+    return { delivered: classifyTxStatus(rec?.status, rec?.statusNo).cls === 'final_success', votes };
   }
 
   async getSignerInfo(signerUrl: string): Promise<SignerInfo> {
@@ -337,7 +346,9 @@ export class RawAccumulateClient implements AccumulateClient {
       const { hash, principal } = splitTxId(id);
       if (!hash) continue;
       const p = await this.getPendingTx(hash, principal || bookUrl).catch(() => ({ found: false } as PendingTxResult));
-      if (p.found && !p.executed && !p.expired && !p.failed) out.push(hash);
+      // An unknown status stays listed so the resolver reads it again, alarms, and never votes (VR C11); a final one is dropped.
+      const st = txReadState(p);
+      if (st === 'pending' || st === 'status_unknown') out.push(hash);
     }
     return [...new Set(out)];
   }
@@ -464,7 +475,10 @@ export interface RelayTxRecord {
   status: string;
   statusNo: number | null;
   principal: string;
-  header: { principal: string; authorities: string[]; expireAtTime?: string | number; memo?: string; /** DAX-F177 (b): the initiating signature's metadata hash, hex */ initiator?: string };
+  header: {
+    principal: string; authorities: string[]; expireAtTime?: string | number; memo?: string; /** DAX-F177 (b): the initiating signature's metadata hash, hex */ initiator?: string;
+    /** VR C06-A8: the header metadata as recorded (lowercase hex) and the order it declares, in words */ metadata?: string; order?: HeaderOrder;
+  };
   body: unknown;
   signatures: RelaySignature[];
 }
@@ -512,6 +526,10 @@ export function normalizeTxRecord(rec: any): RelayTxRecord {
   if (typeof atTime === 'string' || typeof atTime === 'number') header.expireAtTime = atTime;
   if (typeof h.memo === 'string' && h.memo !== '') header.memo = h.memo;
   if (typeof h.initiator === 'string' && /^[0-9a-fA-F]{64}$/.test(h.initiator)) header.initiator = h.initiator.toLowerCase();
+  // VR C06-A8: read exactly as extractTxHeader reads them, so the relay and the signer show one order
+  const shown = extractTxHeader(tx, principal).header;
+  if (shown.metadata) header.metadata = shown.metadata;
+  if (shown.order) header.order = shown.order;
 
   const messages: Record<string, unknown>[] = [];
   collectSignatureMessages(rec?.signatures ?? [], messages);

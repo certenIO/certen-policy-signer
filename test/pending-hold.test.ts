@@ -25,9 +25,11 @@ import { Orchestrator } from '../src/orchestrator.js';
 import { createServer } from '../src/server.js';
 import type { Decision } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = '6a'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = '6a'.repeat(32);
 const PAGE = 'acc://fictional-bank-tcl1.acme/book/2';
 const ADMIN = 'fictional-admin-key-000000';
 const V1 = { ruleSetVersion: 'fictional-rules-2026-10-01.1', providerConfigVersion: 'sha256:' + '1'.repeat(64), signerConfigVersion: 'sha256:' + '2'.repeat(64) };
@@ -42,7 +44,7 @@ function scripted(decisions: Decision[]): PolicyClient & { calls: number } {
 
 function pipeline(store: Store, policy: PolicyClient, clock: { t: number }) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://fictional-payee-tcl1.acme/tokens', amount: '5000' }] }, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
+  TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://fictional-payee-tcl1.acme/tokens', amount: '5000' }] }, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
   const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
     accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(5)), PAGE), policy, store,
     resolver: new Resolver(acc), logger: silent, now: () => clock.t,

@@ -11,6 +11,7 @@ import { VoteBackend, VoteResult, DirectVoteBackend } from './vote/backend.js';
 import { Notifier, NotifyEvent, NULL_NOTIFIER } from './notify.js';
 import { AttachmentKind, PendingRef, PolicyRequest, Receipt, ResolvedTx, SigningRequest, VoteNotSubmitted } from './types.js';
 import { headerDeadlinePassed } from './accumulate/header.js';
+import { txReadState } from './accumulate/tx-status.js';
 import { withDisplay } from './display.js';
 import { bookOf, resolveWrapperPaths, sameUrl, workKey } from './delegation/path.js';
 import { WrapperRegistry, wrapperOwning } from './registry/wrappers.js';
@@ -26,9 +27,17 @@ import { PauseGate } from './binding/pause-store.js';
 import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
+import { legOrderRefusal } from './binding/leg-order.js';
+import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
+import { metrics } from './metrics.js';
+
+/** VR C11 T-10: after a read whose transaction does not hash, the next read waits 30 s, doubling per failure to 15 min; from the third, an alarm. */
+const UNPROVEN_BACKOFF_BASE_MS = 30_000;
+const UNPROVEN_BACKOFF_MAX_MS = 15 * 60_000;
+const UNPROVEN_ALARM_AFTER = 3;
 
 /** The error a vote reports when the persisted pause stopped it at the moment of signing. */
 const PAUSED_AT_CAST = 'paused';
@@ -527,14 +536,16 @@ export class Orchestrator {
     for (const r of rows) {
       const key = r.workKey ?? r.txHash;
       const p = await accumulate.getPendingTx(r.txHash, r.principal!);
-      if (p.unavailable) continue;
-      if (!p.found) {
+      const st = txReadState(p);
+      // VR C11: an unknown status is not final; wait (the raw client alarmed on it).
+      if (st === 'unavailable' || st === 'status_unknown') continue;
+      if (st === 'not_found') {
         const n = (r.settleAttempts ?? 0) + 1;
         await store.update(key, n >= SETTLE_MAX_MISSING ? { settled: 'failed', settleAttempts: n } : { settleAttempts: n });
         continue;
       }
-      if (p.expired || p.failed) { await store.update(key, { settled: 'failed' }); continue; }
-      if (!p.executed) continue;
+      if (st === 'expired' || st === 'failed') { await store.update(key, { settled: 'failed' }); continue; }
+      if (st !== 'executed') continue;
       if (r.kind === 'wrapper_create') {
         const book = bookOf(r.principal!);
         const entry = await w.registry.get(book);
@@ -631,6 +642,10 @@ export class Orchestrator {
     const priorStatus = (await store.get(key))?.status; // was this work already known? (gates the discovery log)
     await this.ensure(ref, key);
 
+    // VR C11 T-10: after reads whose transaction did not hash, the next read waits out its backoff.
+    const held = await store.get(key);
+    if (held?.unprovenReads && this.now() < held.unprovenReads.nextReadAt) return held;
+
     // 1. Resolve
     const r = await resolver.resolve(ref);
     // Could not read it. Record nothing terminal about a transaction we failed to look at — leave the row
@@ -639,11 +654,30 @@ export class Orchestrator {
       logger.warn({ tx: ref.txHash, err: r.error }, 'could not resolve pending tx; leaving it for the next poll');
       return store.update(key, { lastError: `resolve: ${r.error}` });
     }
+    // VR C11 T-10: the read's transaction did not hash to this one (the resolver checks before any decoder runs). Nothing is known about the
+    // transaction from it: no notification, no policy request, no engine, no binding (no nonce), no receipt, no status change, no hold closed.
+    // The request stays open and is read again after a backoff; repeated failures are counted and alarmed by name, never made final. Each
+    // vote backend checks again before it signs.
+    if (r.kind === 'unproven') return this.unprovenRead(key, ref, r.refusal);
+    if (held?.unprovenReads) {
+      logger.info({ tx: ref.txHash, after: held.unprovenReads.count, rule: held.unprovenReads.rule }, 'a read hashed to the transaction again; proceeding');
+      await store.update(key, { unprovenReads: undefined, lastError: undefined });
+    }
     // DAX-F213: a transaction that is already FINAL is still judged, once, when the chain still holds it. Whichever authority judged first used
     // to end it for every other seat, which then recorded `expired` (or nothing at all) instead of its own decision.
     let final: VoteNotSubmitted | undefined;
     if (r.kind === 'gone') {
       const row = await store.get(key);
+      // VR C11 T-10: final, but its body does not hash to it. The request ends (final status), never signed and never judged: no engine,
+      // notification, binding or receipt. The row records the chain status and that the body did not hash.
+      if (r.unproven) {
+        logger.warn({ tx: ref.txHash, chainStatus: r.chainStatus, refusal: r.unproven.lastError }, 'transaction is final but its body does not hash to it; ending the request without judging it');
+        return store.update(key, {
+          status: 'final', lastError: r.unproven.lastError,
+          finalUnjudged: { chainStatus: r.chainStatus!, bodyHashed: false, rule: r.unproven.lastError, at: this.now() },
+          ...finaliseHold(row, `gone:${r.reason}`, this.now()),
+        });
+      }
       // Nothing to read (`not_found`): as before.
       if (!r.tx || !r.chainStatus) {
         const status = r.reason === 'executed' ? 'signed' : 'expired';
@@ -932,18 +966,38 @@ export class Orchestrator {
     }
 
     // SR4 local guard (defense-in-depth even if policy approved)
+    // VR C11 T-11 (VC-080): a kernel payment's amounts are read from its payloads, per leg and chain (src/binding/kernel-amounts.ts), and held to the
+    // same ceiling as every other amount. A call that cannot be priced is refused by name: it is never read as zero.
+    const kernel = rules.guard ? kernelPaymentAmounts(tx.rawTransaction) : undefined;
+    if (rules.guard && kernel?.kind === 'unpriced') {
+      const { kind: _k, ...unpriced } = kernel;
+      logger.warn({ tx: ref.txHash, unpriced }, 'local guard: a kernel call cannot be priced; not signing');
+      await this.saveReceipt({
+        ...this.receiptKey(tx), operationId: tx.operationId, decision: 'approve',
+        reason: decision.reason,
+        ...(tx.summary.subject ? { subject: tx.summary.subject.adi } : {}),
+        policyEvidence: { ...(decision.evidence ?? {}), blockedBy: 'kernel_call_unpriced', unpriced },
+        ...bindingInfo,
+      });
+      return store.update(key, { status: 'rejected', lastError: 'kernel_call_unpriced' });
+    }
+    const summaryValues = tx.summary.values?.length ? tx.summary.values : tx.summary.value !== undefined ? [tx.summary.value] : [];
+    const guardValues = kernel?.kind === 'priced' ? [...summaryValues, ...kernel.values] : tx.summary.values;
     if (rules.guard && !rules.guard({
       account: tx.account, summary: tx.summary.action,
-      value: tx.summary.value, values: tx.summary.values, unpricedLegs: tx.summary.unpricedLegs,
+      value: tx.summary.value, values: guardValues, unpricedLegs: tx.summary.unpricedLegs,
     })) {
-      logger.warn({ tx: ref.txHash, values: tx.summary.values, unpricedLegs: tx.summary.unpricedLegs }, 'local guard blocked an approved tx');
+      logger.warn({ tx: ref.txHash, values: guardValues, unpricedLegs: tx.summary.unpricedLegs }, 'local guard blocked an approved tx');
       // Keep the engine's reason and evidence on the record: the receipt must show that the engine
       // approved and WE refused, not merely that something was blocked.
       await this.saveReceipt({
         ...this.receiptKey(tx), operationId: tx.operationId, decision: 'approve',
         reason: decision.reason,
         ...(tx.summary.subject ? { subject: tx.summary.subject.adi } : {}),
-        policyEvidence: { ...(decision.evidence ?? {}), blockedBy: 'local_guard', values: tx.summary.values },
+        policyEvidence: {
+          ...(decision.evidence ?? {}), blockedBy: 'local_guard', values: guardValues,
+          ...(kernel?.kind === 'priced' ? { kernelAmounts: kernel.legs.map(({ leg, chainId, native, tokens }) => ({ leg, chainId, native, tokens })) } : {}),
+        },
         ...bindingInfo,
       });
       return store.update(key, { status: 'rejected', lastError: 'local_guard_block' });
@@ -976,7 +1030,8 @@ export class Orchestrator {
 
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx);
+    // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
@@ -1024,6 +1079,25 @@ export class Orchestrator {
    */
   private legDeadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
     return legDeadlineRefusal(tx.rawTransaction, this.now());
+  }
+
+  /**
+   * VR C11 T-10: the body the node returned, hashed as Accumulate hashes it, must be the transaction the signature names (src/binding/body-hash.ts).
+   * Read before every cast and before a person is asked to sign; the vote backends read it again before they sign.
+   */
+  /** VR C11 T-10: record a read whose transaction did not hash, with its backoff, and alarm by name. The row keeps its status and hold. */
+  private async unprovenRead(key: string, ref: PendingRef, refusal: { lastError: string; reason: string; evidence?: Record<string, unknown> }): Promise<SigningRequest> {
+    const now = this.now();
+    const prev = (await this.d.store.get(key))?.unprovenReads;
+    const count = (prev?.count ?? 0) + 1;
+    const wait = Math.min(UNPROVEN_BACKOFF_BASE_MS * 2 ** (count - 1), UNPROVEN_BACKOFF_MAX_MS);
+    const unprovenReads = { count, rule: refusal.lastError, firstAt: prev?.firstAt ?? now, lastAt: now, nextReadAt: now + wait };
+    metrics.inc('signer_unproven_reads_total');
+    (count >= UNPROVEN_ALARM_AFTER ? this.d.logger.error.bind(this.d.logger) : this.d.logger.warn.bind(this.d.logger))(
+      { tx: ref.txHash, alarm: count >= UNPROVEN_ALARM_AFTER ? refusal.lastError : undefined, refusal: refusal.lastError, count, nextReadAt: new Date(unprovenReads.nextReadAt).toISOString(), ...refusal.evidence },
+      `${refusal.reason}; not signed this time, read again later (${count} in a row)`,
+    );
+    return this.d.store.update(key, { lastError: refusal.lastError, unprovenReads });
   }
 
   private deadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string } | undefined {
@@ -1404,6 +1478,13 @@ export class Orchestrator {
       // stops the rest.
       if (this.pausedFor(sign, vote)) {
         firstError ??= PAUSED_AT_CAST;
+        break;
+      }
+      // ... and so is the leg deadline: each cast can wait on a key and on the chain, and the window may close between two of them.
+      const late = vote === 'approve' ? this.legDeadlineRefusal(tx) : undefined;
+      if (late) {
+        this.d.logger.warn({ tx: tx.txHash, keyRef: ref, err: late.lastError }, late.reason);
+        firstError ??= late.lastError;
         break;
       }
       let res: VoteResult;

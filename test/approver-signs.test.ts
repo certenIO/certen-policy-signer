@@ -16,6 +16,7 @@ import { MapKeyring, bookOf, SigningScope } from '../src/signer/keyring.js';
 import { LocalSigner } from '../src/signer/signer.js';
 import { DirectVoteBackend } from '../src/vote/backend.js';
 import { approverKeyRef, approverKeyRefs } from '../src/orchestrator.js';
+import { honest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const PAGE = 'acc://bank.acme/roles/treasury/1';
@@ -43,11 +44,13 @@ function acceptingClient() {
 type Accepting = ReturnType<typeof acceptingClient>;
 const asClient = (c: Accepting) => c as unknown as ConstructorParameters<typeof DirectVoteBackend>[0];
 
+/** An honest node's transaction: the hash the vote signs is the hash of the body (VR C11 T-10). */
+const HTX = honest({ type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '1' }] }, PAGE);
 const tx = {
-  txHash: 'ab'.repeat(32),
+  txHash: HTX.txHash,
   signerUrl: PAGE,
   signerVersion: 1,
-  rawTransaction: { header: { principal: PAGE }, body: { type: 'sendTokens' } },
+  rawTransaction: HTX.rawTransaction,
   lastUsedOn: 0,
   account: 'acc://bank.acme/tokens',
 };

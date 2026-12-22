@@ -35,6 +35,7 @@ import { DirectVoteBackend } from '../src/vote/backend.js';
 import { LocalSigner } from '../src/signer/signer.js';
 import { MapKeyring, bookOf, singleKeyring } from '../src/signer/keyring.js';
 import { loadConfig } from '../src/config.js';
+import { honest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const TX = 'cd'.repeat(32);
@@ -48,8 +49,10 @@ function acc() {
   } as never;
 }
 
+/** An honest node's transaction: the hash the vote signs is the hash of the body (VR C11 T-10). */
+const HTX = honest({ type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, 'acc://x.acme/data');
 const votable = (signerUrl: string) => ({
-  txHash: TX, signerUrl, signerVersion: 1, rawTransaction: { header: { principal: 'acc://x.acme/data' } },
+  txHash: HTX.txHash, signerUrl, signerVersion: 1, rawTransaction: HTX.rawTransaction,
   lastUsedOn: 0, account: 'acc://x.acme',
 });
 

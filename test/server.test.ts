@@ -14,9 +14,11 @@ import { Resolver } from '../src/resolver.js';
 import { LocalSigner } from '../src/signer/signer.js';
 import { singleKeyring } from '../src/signer/keyring.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const SIGNER = 'acc://demo-org.acme/book/1';
 const GOV_KEY = 'gov-secret-123';
 const ADMIN_KEY = 'admin-secret-123';
@@ -34,7 +36,7 @@ function hookSig(body: unknown): Record<string, string> {
 
 function build(opts: { webhook?: boolean } = {}) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] }, principal: 'acc://alice.acme/tokens' });
+  TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] }, principal: 'acc://alice.acme/tokens' });
   const signer = new LocalSigner(new Uint8Array(32).fill(9));
   const keyring = singleKeyring(signer);
   const store = new MemoryStore();

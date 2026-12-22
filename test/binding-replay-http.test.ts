@@ -16,6 +16,7 @@ import { DecisionJournal } from '../src/binding/journal.js';
 import { NonceStore } from '../src/binding/nonces.js';
 import { RefusalReceipts } from '../src/binding/refusals.js';
 import { pinStoreFor } from './support/binding-rig.js';
+import { hashOf } from './support/honest-tx.js';
 import { buildPresentedRequest } from '../src/binding/request.js';
 import { hashRequest } from '../src/core/hashes.js';
 import { Orchestrator } from '../src/orchestrator.js';
@@ -29,9 +30,10 @@ import { NO_PAUSES } from './support/no-pauses.js';
 
 const silent = pino({ level: 'silent' });
 const SIGNER = 'acc://o.acme/book/1';
-const TX = 'ab'.repeat(32);
 const SECRET = 'fic-hmac-secret-not-a-real-secret';
 const BODY = intentBody();
+/** The node is honest: BODY is held under its own hash (VR C11 T-10). */
+const TX = hashOf({ header: { principal: `${PRINCIPAL}/tokens` }, body: BODY });
 const dirs: string[] = [];
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 

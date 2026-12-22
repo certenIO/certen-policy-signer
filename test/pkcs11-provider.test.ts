@@ -23,6 +23,7 @@ import { DirectVoteBackend } from '../src/vote/backend.js';
 import { singleKeyring, buildSignerFromSpec } from '../src/signer/keyring.js';
 import { loadConfig } from '../src/config.js';
 import { startCustodianStub } from './support/pin-custodian-stub.js';
+import { honest } from './support/honest-tx.js';
 
 const TOKEN = 'orchid-seat-fictional';
 const PAGE = 'acc://orchid-logistics-fictional.acme/book/2';
@@ -184,7 +185,9 @@ describe('pkcs11 provider (in-memory token)', () => {
     const token = new FakeToken([ecKey('machine-orchid-fictional')]);
     const s = new Pkcs11Signer({ module: 'fake', tokenLabel: TOKEN, keyLabel: 'machine-orchid-fictional', keyType: 'ecdsa-p256', pinSource: { url: custodian.url, hmacSecret: HMAC }, api: token, logger: logs.logger });
     await s.publicKey();
-    const tx = txHash(); // never approved
+    // never approved: an honest transaction of its own (VR C11 T-10), so the refusal is the custodian's
+    const unapproved = honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee.acme/tokens', amount: String(randomBytes(4).readUInt32BE()) }] }, PRINCIPAL);
+    const tx = unapproved.txHash;
     token.calls = [];
     await expect(s.sign(new Uint8Array(32).fill(1), ctxFor(tx))).rejects.toThrow(/refused \(HTTP 403\): no approve decision/);
     expect(token.calls).toEqual(['open', 'close']);
@@ -192,7 +195,7 @@ describe('pkcs11 provider (in-memory token)', () => {
     let submitted = 0;
     const acc = { getSignerInfo: async () => ({ version: 1, lastUsedOn: 0, creditBalance: 1 }), submit: async () => { submitted++; return { ok: true }; } } as never;
     const res = await new DirectVoteBackend(acc, singleKeyring(s, PAGE), logs.logger)
-      .cast({ txHash: tx, signerUrl: PAGE, signerVersion: 1, rawTransaction: {}, lastUsedOn: 0, account: PRINCIPAL }, 'approve');
+      .cast({ ...unapproved, signerUrl: PAGE, signerVersion: 1, lastUsedOn: 0, account: PRINCIPAL }, 'approve');
     expect(res.ok).toBe(false);
     expect(res.error).toMatch(/signing failed: .*refused/);
     expect(submitted).toBe(0);

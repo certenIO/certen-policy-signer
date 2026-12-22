@@ -10,7 +10,7 @@ import { checkRefusalReceipt, isAttributable } from '../src/core/refusal-receipt
 import { verifyLog } from '../src/core/log.js';
 import { parseWireBinding, authenticateExecution } from '../src/core/decision-wire.js';
 import { ADDR, H, intentBody, leg, record } from './support/binding-fixtures.js';
-import { NOW_S, TX, approveFor, requestHashOf, rig } from './support/binding-rig.js';
+import { NOW_S, approveFor, requestHashOf, rig, txOf } from './support/binding-rig.js';
 import type { PolicyRequest } from '../src/types.js';
 
 const body = intentBody();
@@ -24,7 +24,7 @@ describe('the binding.refused receipt', () => {
     expect(out.lastError).toBe('binding: request_mismatch');
     const e = refusals(r);
     expect(e).toHaveLength(1);
-    expect(e[0]!.payload).toEqual({ requestHash: requestHashOf(body), seat: 'seat:fic-treasury', reason: 'request_mismatch', nonce: H('n-1'), txHash: '0x' + TX });
+    expect(e[0]!.payload).toEqual({ requestHash: requestHashOf(body), seat: 'seat:fic-treasury', reason: 'request_mismatch', nonce: H('n-1'), txHash: '0x' + r.tx });
     const receipt = e[0]!.payload as never;
     expect(isAttributable(receipt)).toBe(true);
     expect(checkRefusalReceipt({ receipt })).toEqual({ ok: true, attributable: true });
@@ -38,7 +38,7 @@ describe('the binding.refused receipt', () => {
     const r = rig({ body, reply: approveFor(body, { requestHash: H('x'), nonce: H('n-2') }) });
     await r.handle();
     const rec = await r.store.getReceipt(r.tx);
-    expect(rec?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding', reason: 'request_mismatch', refusalReceipt: { requestHash: requestHashOf(body), nonce: H('n-2'), txHash: '0x' + TX } });
+    expect(rec?.policyEvidence).toMatchObject({ blockedBy: 'decision_binding', reason: 'request_mismatch', refusalReceipt: { requestHash: requestHashOf(body), nonce: H('n-2'), txHash: '0x' + r.tx } });
   });
 
   it('a reply with no record names the request but no nonce: not attributable, and the entry is still valid', async () => {
@@ -46,7 +46,7 @@ describe('the binding.refused receipt', () => {
     await r.handle();
     const e = refusals(r);
     expect(e).toHaveLength(1);
-    expect(e[0]!.payload).toMatchObject({ requestHash: requestHashOf(body), reason: 'decision_malformed', nonce: '', txHash: '0x' + TX });
+    expect(e[0]!.payload).toMatchObject({ requestHash: requestHashOf(body), reason: 'decision_malformed', nonce: '', txHash: '0x' + r.tx });
     expect(isAttributable(e[0]!.payload as never)).toBe(false);
   });
 
@@ -56,7 +56,7 @@ describe('the binding.refused receipt', () => {
     await r.handle();
     const e = refusals(r);
     expect(e).toHaveLength(1);
-    expect(e[0]!.payload).toMatchObject({ requestHash: '', nonce: '', reason: 'presented_malformed', txHash: '0x' + TX });
+    expect(e[0]!.payload).toMatchObject({ requestHash: '', nonce: '', reason: 'presented_malformed', txHash: '0x' + r.tx });
     expect(checkRefusalReceipt({ receipt: e[0]!.payload })).toEqual({ ok: true, attributable: false });
   });
 
@@ -95,7 +95,7 @@ describe('the binding.refused receipt', () => {
 });
 
 describe('the policy request carries the leaf expiry and the raw call (the Console and the signer read one request)', () => {
-  const HEADER = '2027-02-01T12:00:00.000Z'; // after the rig clock (NOW_S is 2027-01-15), so the on-chain deadline has not passed
+  const HEADER = '2027-02-01T12:00:00Z'; // as a node writes it (whole seconds, VR C11 T-10); // after the rig clock (NOW_S is 2027-01-15), so the on-chain deadline has not passed
   const sent = async (b: ReturnType<typeof intentBody>, over: Parameters<typeof rig>[0]['rules'] = {}, header?: string): Promise<PolicyRequest> => {
     let seen: PolicyRequest | undefined;
     const r = rig({ body: b, reply: (q) => { seen = q; return { decision: 'pending' } as never; }, rules: over, ...(header ? { header } : {}) });
@@ -107,7 +107,7 @@ describe('the policy request carries the leaf expiry and the raw call (the Conso
     const q = await sent(body, {}, HEADER);
     const t = Date.parse(HEADER) / 1000;
     expect(q.binding).toMatchObject({ leafExpiry: t + 3600 });
-    expect(parseWireBinding({ binding: q.binding, requestTxHash: '0x' + TX })).toMatchObject({ ok: true, leafExpiry: t + 3600 });
+    expect(parseWireBinding({ binding: q.binding, requestTxHash: '0x' + txOf(body, undefined, HEADER) })).toMatchObject({ ok: true, leafExpiry: t + 3600 });
   });
 
   it('uses the seat horizon (never below the validator one hour)', async () => {

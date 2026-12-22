@@ -13,6 +13,7 @@ import { derivedSeat } from '../src/binding/seats.js';
 // @ts-expect-error — plain .mjs engine, no type declarations
 import { decideByParity } from '../scripts/parity-policy-engine.mjs';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { hashOf } from './support/honest-tx.js';
 
 /**
  * End-to-end pipeline WITHOUT a live chain: real Resolver (CERTEN 4-blob decode) → real HttpPolicyClient
@@ -51,55 +52,58 @@ afterAll(() => engine.close());
 
 function pipeline(txHash: string, body: any, options?: OrchestratorOptions, pauses?: PauseGate) {
   const acc = new MockAccumulateClient();
-  acc.addPending(txHash, { body, principal: 'acc://a.acme/data' });
+  // `txHash` names the test's transaction; an honest node holds it under the hash of its body (VR C11 T-10), and that is what is handled
+  void txHash;
+  const tx = hashOf({ header: { principal: 'acc://a.acme/data' }, body });
+  acc.addPending(tx, { body, principal: 'acc://a.acme/data' });
   const orch = new Orchestrator({ pauses: NO_PAUSES,
     accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7))),
     policy: new HttpPolicyClient({ url: engineUrl, timeoutMs: 3000 }),
     store: new MemoryStore(), resolver: new Resolver(acc), logger: silent, options, ...(pauses ? { pauses } : {}),
   });
-  return { acc, orch };
+  return { acc, orch, tx };
 }
 const H = (n: number) => n.toString(16).padStart(2, '0').repeat(32);
 
 describe('full pipeline: CERTEN intent → HTTP even-odd engine → vote', () => {
   it('EVEN amountWei → engine approve → Accept vote submitted', async () => {
-    const { acc, orch } = pipeline(H(1), certenBody('4000'), { submitRejectVote: true });
-    const r = await orch.handle({ txHash: H(1), signerUrl: SIGNER });
+    const { acc, orch, tx } = pipeline(H(1), certenBody('4000'), { submitRejectVote: true });
+    const r = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r.status).toBe('signed');
     expect(acc.submissions).toHaveLength(1);
     expect((acc.submissions[0] as any).signatures[0].vote).toBeUndefined(); // accept omits vote
   });
 
   it('ODD amountWei → engine deny → Reject vote submitted', async () => {
-    const { acc, orch } = pipeline(H(2), certenBody('4001'), { submitRejectVote: true });
-    const r = await orch.handle({ txHash: H(2), signerUrl: SIGNER });
+    const { acc, orch, tx } = pipeline(H(2), certenBody('4001'), { submitRejectVote: true });
+    const r = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r.status).toBe('rejected');
     expect((acc.submissions[0] as any).signatures[0].vote).toBe('reject');
   });
 
   it('intent with NO parseable amount → engine fail-closed deny → no accept', async () => {
-    const { acc, orch } = pipeline(H(3), certenBody(undefined)); // no submitRejectVote → withhold
-    const r = await orch.handle({ txHash: H(3), signerUrl: SIGNER });
+    const { acc, orch, tx } = pipeline(H(3), certenBody(undefined)); // no submitRejectVote → withhold
+    const r = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r.status).toBe('rejected');
     expect(acc.submissions).toHaveLength(0);
   });
 
   it('the decoded amountWei is what the engine actually gated on', async () => {
     // huge even wei beyond Number.MAX_SAFE_INTEGER must still approve (BigInt parity end-to-end)
-    const { orch } = pipeline(H(4), certenBody('90071992547409910'), { submitRejectVote: true });
-    expect((await orch.handle({ txHash: H(4), signerUrl: SIGNER })).status).toBe('signed');
-    const { orch: orch2 } = pipeline(H(5), certenBody('90071992547409911'), { submitRejectVote: true });
-    expect((await orch2.handle({ txHash: H(5), signerUrl: SIGNER })).status).toBe('rejected');
+    const { orch, tx } = pipeline(H(4), certenBody('90071992547409910'), { submitRejectVote: true });
+    expect((await orch.handle({ txHash: tx, signerUrl: SIGNER })).status).toBe('signed');
+    const { orch: orch2, tx: tx2 } = pipeline(H(5), certenBody('90071992547409911'), { submitRejectVote: true });
+    expect((await orch2.handle({ txHash: tx2, signerUrl: SIGNER })).status).toBe('rejected');
   });
 
   it('multi-leg ALL even → approve (all-or-nothing)', async () => {
-    const { orch } = pipeline(H(7), certenBody('4000', '4002', '6'), { submitRejectVote: true });
-    expect((await orch.handle({ txHash: H(7), signerUrl: SIGNER })).status).toBe('signed');
+    const { orch, tx } = pipeline(H(7), certenBody('4000', '4002', '6'), { submitRejectVote: true });
+    expect((await orch.handle({ txHash: tx, signerUrl: SIGNER })).status).toBe('signed');
   });
 
   it('multi-leg with ONE odd leg → whole intent rejected (all-or-nothing)', async () => {
-    const { acc, orch } = pipeline(H(8), certenBody('4000', '4001'), { submitRejectVote: true }); // leg1 odd
-    const r = await orch.handle({ txHash: H(8), signerUrl: SIGNER });
+    const { acc, orch, tx } = pipeline(H(8), certenBody('4000', '4001'), { submitRejectVote: true }); // leg1 odd
+    const r = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r.status).toBe('rejected');
     expect((acc.submissions[0] as any).signatures[0].vote).toBe('reject');
   });
@@ -107,14 +111,14 @@ describe('full pipeline: CERTEN intent → HTTP even-odd engine → vote', () =>
   it('SR8 pause → withholds signature even when the engine approves', async () => {
     const pauses = memoryPauseStore([derivedSeat(SIGNER)]);
     await pauses.set({ scope: 'seat', id: derivedSeat(SIGNER), by: 'seat:fic-operator', reason: 'FICTIONAL: stop signing now' });
-    const { acc, orch } = pipeline(H(6), certenBody('4000'), undefined, pauses);
-    const r = await orch.handle({ txHash: H(6), signerUrl: SIGNER });
+    const { acc, orch, tx } = pipeline(H(6), certenBody('4000'), undefined, pauses);
+    const r = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r.status).toBe('awaiting_policy');
     expect(r.lastError).toBe('paused');
     expect(acc.submissions).toHaveLength(0);
     // resume → now it signs
     await pauses.resume({ scope: 'seat', id: derivedSeat(SIGNER), by: 'seat:fic-operator', reason: 'FICTIONAL: resume signing' });
-    const r2 = await orch.handle({ txHash: H(6), signerUrl: SIGNER });
+    const r2 = await orch.handle({ txHash: tx, signerUrl: SIGNER });
     expect(r2.status).toBe('signed');
     expect(acc.submissions).toHaveLength(1);
   });

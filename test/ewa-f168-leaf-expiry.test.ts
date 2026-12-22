@@ -24,6 +24,7 @@ import type { PolicyClient } from '../src/policy/policy.js';
 import type { Decision, PolicyRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
 import { intentLegDeadlines } from '../src/binding/leg-deadline.js';
+import { hashOf as honestHash } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 type Fix = { txid: string; transaction: { header: Record<string, unknown>; body: { type: string; entry: { type: string; data: string[] } } } };
@@ -108,7 +109,9 @@ describe('EWA-F168: no approve vote after the leg deadline (the real 80e3bb92 at
     const legs = JSON.parse(Buffer.from(data[1]!, 'hex').toString('utf8'));
     legs.legs[0].deadline_timestamp = -5;
     data[1] = Buffer.from(JSON.stringify(legs), 'utf8').toString('hex');
-    const bad: Fix = { ...REG, transaction: { ...REG.transaction, body: { ...REG.transaction.body, entry: { ...REG.transaction.body.entry, data } } } };
+    const changed = { ...REG.transaction, body: { ...REG.transaction.body, entry: { ...REG.transaction.body.entry, data } } };
+    // another transaction, so an honest node holds it under its own hash (VR C11 T-10)
+    const bad: Fix = { ...REG, txid: `acc://${honestHash(changed)}@fdb-compliance-tcl98.acme`, transaction: changed };
     const r = rig(bad, 'acc://fdb-compliance-tcl98.acme/book/2', approve, (REG_LEG_DEADLINE - 3600) * 1000);
     const out = await r.run();
     expect(r.acc.submissions).toHaveLength(0);

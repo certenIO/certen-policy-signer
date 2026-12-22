@@ -17,6 +17,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { intentBody, subjectClaim } from './support/binding-fixtures.js';
+import { hashOf } from './support/honest-tx.js';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const SIGNER_PAGE = 'acc://o.acme/book/1';
@@ -66,12 +67,17 @@ beforeAll(async () => {
   accPort = await listen(acc);
   enginePort = await listen(engine);
   healthPort = await freePort();
-  const mk = (subject?: string) => ({ header: { principal: 'acc://fic-principal.acme/tokens' }, body: intentBody(subject ? { subject: subjectClaim(subject) } : {}) });
-  pending.set(TXS.control, mk());
-  pending.set(TXS.seatHeld, mk());
-  pending.set(TXS.subjectHeld, mk(SUBJECT_ONE));
-  pending.set(TXS.subjectFree, mk(SUBJECT_TWO));
-  pending.set(TXS.afterResume, mk(SUBJECT_ONE));
+  // An honest node holds each transaction under the hash of its body (VR C11 T-10); the memo names the case, so two equal intents are two transactions.
+  const put = (name: keyof typeof TXS, subject?: string) => {
+    const tx = { header: { principal: 'acc://fic-principal.acme/tokens', memo: `FICTIONAL ${name}` }, body: intentBody(subject ? { subject: subjectClaim(subject) } : {}) };
+    TXS[name] = hashOf(tx);
+    pending.set(TXS[name], tx);
+  };
+  put('control');
+  put('seatHeld');
+  put('subjectHeld', SUBJECT_ONE);
+  put('subjectFree', SUBJECT_TWO);
+  put('afterResume', SUBJECT_ONE);
   const state = join(tmp, 'state');
   mkdirSync(state, { recursive: true });
   writeFileSync(join(tmp, 'config.yaml'), [
