@@ -131,6 +131,8 @@ type Entry = { publicKeyHash?: string; delegate?: string };
 class FakeChain implements IntakeChain {
   pages = new Map<string, { version: number; threshold: number; keys: Entry[] }>();
   pending = new Map<string, { principal: string; body: any; executed?: boolean; header?: Record<string, unknown> }>();
+  /** A client whose separate `body` member differs from the transaction it returns (VR C11 T-10: only the checked transaction is read). */
+  bodyMember = new Map<string, unknown>();
   submitted: any[] = [];
   sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain' }>>();
   land = true;
@@ -143,7 +145,7 @@ class FakeChain implements IntakeChain {
   async getPendingTx(hash: string, principal: string) {
     const t = this.pending.get(hash);
     if (!t || t.principal.toLowerCase() !== principal.toLowerCase()) return { found: false };
-    return { found: true, principal: t.principal, body: t.body, rawTransaction: { header: { principal: t.principal, ...(t.header ?? {}) }, body: t.body }, executed: t.executed };
+    return { found: true, principal: t.principal, body: this.bodyMember.get(hash) ?? t.body, rawTransaction: { header: { principal: t.principal, ...(t.header ?? {}) }, body: t.body }, executed: t.executed };
   }
   async getSignerInfo(page: string) { return { version: this.pages.get(page.toLowerCase())?.version ?? 1, lastUsedOn: 0 }; }
   async getTxSignatures(hash: string) { return { status: 'pending', delivered: false, signatures: this.sigs.get(hash) ?? [] }; }
@@ -780,6 +782,30 @@ describe('G-65: proposals and officer signatures never carry a change that would
     const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
     expect(r.status).toBe(400);
     expect(r.json).toMatchObject({ error: 'duplicate_entry' });
+    expect(chain.submitted).toHaveLength(0);
+  });
+
+  it('a stored request is not prepared for another principal than its own', async () => {
+    await pendingGovernance([{ type: 'add', entry: { keyHash: 'ee'.repeat(32) } }]);
+    const prep = await prepare(alice, { ref: GOV_TX, page: HARBOR_P1, vote: 'approve', principal: 'acc://harbor-mfg-tcl1.acme/book/3' });
+    expect({ status: prep.status, error: prep.json.error }).toEqual({ status: 404, error: 'not found' });
+  });
+
+  it('the brick check at prepare reads the checked transaction, not a separate body member', async () => {
+    await pendingGovernance([{ type: 'setThreshold', threshold: 3 }]);
+    chain.bodyMember.set(GOV_TX, { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } });
+    const prep = await prepare(alice, { ref: GOV_TX, page: HARBOR_P1, vote: 'approve' });
+    expect({ status: prep.status, error: prep.json.error }).toEqual({ status: 400, error: 'threshold_exceeds_entries' });
+  });
+
+  it('the brick check at intake reads the checked transaction, not a separate body member', async () => {
+    await pendingGovernance([{ type: 'add', entry: { keyHash: 'ee'.repeat(32) } }]);
+    const prep = await prepare(alice, { ref: GOV_TX, page: HARBOR_P1, vote: 'approve' });
+    expect(prep.status).toBe(200);
+    chain.pages.get(HARBOR_P2.toLowerCase())!.keys.push({ publicKeyHash: 'ee'.repeat(32) });
+    chain.bodyMember.set(GOV_TX, { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } });
+    const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+    expect({ status: r.status, error: r.json.error }).toEqual({ status: 400, error: 'duplicate_entry' });
     expect(chain.submitted).toHaveLength(0);
   });
 
@@ -1671,13 +1697,13 @@ describe('T-10: with no stored request, what the officer is shown is the one rea
   const PREP = '/relay/officer-signature/prepare';
   const prep = async (p: number, vote: string) => call(p, 'POST', PREP, { 'x-officer-auth': await authHeader(alice, 'POST', PREP) }, { ref: H, page: HARBOR_P1, vote, principal: PRINCIPAL });
 
-  it('the first read shows another body (1 to payee A), later reads the transaction (1,000,000 to payee B): no prepare, nothing submitted', async () => {
+  it('the first read returns body A, later reads body B (the transaction): no prepare, nothing submitted', async () => {
     const p = await boot([1]);
     const r = await prep(p, 'approve');
     expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
     expect(chain.submitted).toHaveLength(0);
   });
-  it('the view refuses the shown body by name; a prepare on a later read of the transaction shows its payee and amount', async () => {
+  it('the view refuses body A by name; a prepare on a later read shows body B', async () => {
     const p = await boot([1]);
     const path = `/relay/officer/pending/${H}?principal=${encodeURIComponent(PRINCIPAL)}`;
     const view = await call(p, 'GET', path, { 'x-officer-auth': await authHeader(alice, 'GET', path) });
@@ -1689,6 +1715,14 @@ describe('T-10: with no stored request, what the officer is shown is the one rea
   });
   it('the read after the checked one shows another body: the officer is shown the checked read, which is what lands', async () => {
     const p = await boot([2]);
+    const r = await prep(p, 'approve');
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json.display)).toContain('fic-payee-b');
+    expect(JSON.stringify(r.json.display)).not.toContain('fic-payee-a');
+  });
+  it('what the officer is shown is read from the checked transaction, not a separate body member', async () => {
+    const p = await boot([]);
+    chain.bodyMember.set(H, shown);
     const r = await prep(p, 'approve');
     expect(r.status).toBe(200);
     expect(JSON.stringify(r.json.display)).toContain('fic-payee-b');

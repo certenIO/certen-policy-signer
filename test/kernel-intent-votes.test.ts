@@ -74,11 +74,22 @@ async function expectRefused(tx: RawTx, p: Policy, lastError: string, status: st
   expect({ votesCast: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ votesCast: 0, status, lastError });
 }
 
+/**
+ * VR C11 T-10: the body hash is checked straight after the read, before anything else reads the body. These three bodies cannot be shown to be the
+ * transaction the hash names (the encoder reads 'zz' and an odd digit as other bytes, and knows no `batch` body), so they get the hash check's name
+ * and no other verdict. Every other undecodable intent is a transaction under its own hash and keeps kernel_intent_undecodable.
+ */
+const HASH_CHECK_NAME: Record<string, string> = {
+  'an item that is not hex': 'transaction_body_not_canonical',
+  'an index of odd hex length': 'transaction_body_not_canonical',
+  'a batch of transactions with the payment inside': 'transaction_hash_unverifiable',
+};
+
 describe('C01-A9: an undecodable kernel intent is never approved', () => {
   for (const [pn, p] of Object.entries(APPROVING)) {
     describe(pn, () => {
       for (const [name, , tx] of undecodable()) {
-        it(name, () => expectRefused(tx, p, 'kernel_intent_undecodable', 'rejected'));
+        it(name, () => expectRefused(tx, p, HASH_CHECK_NAME[name] ?? 'kernel_intent_undecodable', 'rejected'));
       }
       it('a transaction whose body the node does not show (remote)', () =>
         expectRefused({ header: { principal: 'acc://fic-harbor.acme/kernel' }, body: { type: 'remote', hash: TX } }, p, 'transaction_body_not_shown', 'rejected'));

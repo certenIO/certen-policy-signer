@@ -125,8 +125,9 @@ describe('a decision for a mutated transaction is refused (DAX-4-A1)', () => {
     });
   }
   it('refuses when the Accumulate transaction is another one', async () => {
-    const other = 'cd'.repeat(32);
-    const r = rig({ body: BASE, tx: other, reply: approveFor(BASE) }); // the decision named TX
+    // another transaction with the same body (it carries a deadline), held honestly under its own hash (VR C11 T-10); the decision named TX
+    const r = rig({ body: BASE, header: '2027-02-01T12:00:00Z', reply: approveFor(BASE) });
+    expect(r.tx).not.toBe(txOf(BASE));
     expect((await r.handle()).lastError).toBe('binding: request_mismatch');
     expect(r.acc.submissions).toHaveLength(0);
   });

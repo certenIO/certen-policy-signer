@@ -20,16 +20,18 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { Poller, openRequestsOf } from '../src/poller.js';
 import { NO_PAUSES } from './support/no-pauses.js';
-import { addHonest } from './support/honest-tx.js';
+import { addHonest, hashOf } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 /** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
 let TX = 'ab'.repeat(32);
-const TX2 = 'cd'.repeat(32);
 const SEAT_PAGE = 'acc://fdb-risk.acme/book/1';
 const SEAT_BOOK = 'acc://fdb-risk.acme/book';
 const PAYER_BOOK = 'acc://harbor-mfg.acme/book';
 const PRINCIPAL = 'acc://harbor-mfg.acme/data';
+const PAID = { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '850000' }] };
+/** A second transaction (the same payment, another memo), under its own hash. */
+const TX2 = hashOf({ header: { principal: PRINCIPAL, memo: 'FICTIONAL second' }, body: PAID });
 const MISMATCH = 'declaration_mismatch: the leg pays a beneficiary no declared instruction carries';
 
 /** A mock chain that also answers who signed (the payer's book rejected it, threshold 1). */
@@ -47,8 +49,14 @@ class Chain extends MockAccumulateClient {
   }
 }
 
-function rejectedByPayer(acc: Chain, tx = TX) {
-  acc.addPending(tx, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '850000' }] }, principal: PRINCIPAL, failed: true, status: 'rejected' } as never);
+/** The payment, made final by the payer's reject, held under the hash of its body (VR C11 T-10): TX2, or else the first one, which becomes TX. */
+function rejectedByPayer(acc: Chain, which?: string) {
+  const held = which ? acc.pending.get(which) : undefined;
+  const header = { principal: PRINCIPAL, ...(which === TX2 ? { memo: 'FICTIONAL second' } : {}) };
+  // a transaction the node already holds is the one made final; otherwise the payment is put there
+  const tx = held ? which! : hashOf({ header, body: PAID });
+  if (which !== TX2) TX = tx;
+  acc.addPending(tx, held ? { ...held, failed: true, status: 'rejected' } as never : { body: PAID, principal: PRINCIPAL, rawTransaction: { header, body: PAID }, failed: true, status: 'rejected' } as never);
   acc.sigs.set(tx, {
     status: 'rejected', delivered: false,
     signatures: [
@@ -101,7 +109,7 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
     const { acc, store, orch, policy } = rig(new MockPolicyClient({ decision: 'pending', reason: 'awaiting a person' }));
     TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     expect((await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL })).status).toBe('awaiting_policy');
-    rejectedByPayer(acc);
+    rejectedByPayer(acc, TX);
     const r = await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL });
     expect(policy.calls.length).toBe(1);
     expect(r.status).toBe('final');
@@ -116,7 +124,7 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
     TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     acc.submitQueue = [{ ok: false, code: 'error', error: 'transaction has been rejected' }];
     expect((await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL })).status).toBe('error');
-    rejectedByPayer(acc);
+    rejectedByPayer(acc, TX);
     const r = await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL });
     expect(policy.calls.length).toBe(1);                       // the decision stands; not asked again
     expect(r.status).toBe('final');

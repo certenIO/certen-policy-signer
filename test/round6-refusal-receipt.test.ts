@@ -95,7 +95,7 @@ describe('the binding.refused receipt', () => {
 });
 
 describe('the policy request carries the leaf expiry and the raw call (the Console and the signer read one request)', () => {
-  const HEADER = '2027-02-01T12:00:00.000Z'; // after the rig clock (NOW_S is 2027-01-15), so the on-chain deadline has not passed
+  const HEADER = '2027-02-01T12:00:00Z'; // as a node writes it (whole seconds, VR C11 T-10); // after the rig clock (NOW_S is 2027-01-15), so the on-chain deadline has not passed
   const sent = async (b: ReturnType<typeof intentBody>, over: Parameters<typeof rig>[0]['rules'] = {}, header?: string): Promise<PolicyRequest> => {
     let seen: PolicyRequest | undefined;
     const r = rig({ body: b, reply: (q) => { seen = q; return { decision: 'pending' } as never; }, rules: over, ...(header ? { header } : {}) });

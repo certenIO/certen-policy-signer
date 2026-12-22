@@ -100,11 +100,20 @@ describe('C06-A8: the order is judged before an approve', () => {
       expect({ status: r.status, lastError: r.lastError, votes: r.votes.length }).toEqual({ status: 'rejected', lastError: 'kernel_order_not_understood', votes: 0 });
     });
   }
+  // VR C11 T-10: metadata that is not hex of whole bytes is not what a node writes, so the body cannot be shown to be the transaction its hash names:
+  // the hash check, which runs straight after the read, refuses it by its own name and the engine is never asked. legOrderRefusal still names it.
+  const HASH_CHECK_NAME: Record<string, string> = {
+    'metadata that is not hex': 'transaction_body_not_canonical',
+    'metadata of an odd number of digits': 'transaction_body_not_canonical',
+    'a valid text and junk': 'transaction_body_not_canonical',
+    'metadata that is a number': 'transaction_hash_unverifiable',
+    'metadata that is a list': 'transaction_body_not_canonical',
+  };
   for (const [name, tx] of unreadable) {
     it(`refused, unreadable: ${name}`, async () => {
       expect(legOrderRefusal(tx)?.lastError).toBe('header_metadata_unreadable');
       const r = await approveOnce(tx);
-      expect({ status: r.status, lastError: r.lastError, votes: r.votes.length }).toEqual({ status: 'rejected', lastError: 'header_metadata_unreadable', votes: 0 });
+      expect({ status: r.status, lastError: r.lastError, votes: r.votes.length, asked: r.asked.length }).toEqual({ status: 'rejected', lastError: HASH_CHECK_NAME[name], votes: 0, asked: 0 });
     });
   }
   for (const [name, tx] of fine) {
@@ -137,26 +146,24 @@ describe('C06-A8: without metadata, byte for byte as before', () => {
     expect(golden.base).toBe('d948e1d');
     expect(Object.keys(golden.cases)).toEqual(unorderedCases().map(([n]) => n));
   });
-  // VR C11 T-10: the golden was written by asking the node for ORDER_TX, which none of these bodies hashes to. Asked the same way, the engine is asked the
-  // same request byte for byte and no vote is cast (transaction_hash_mismatch). Asked honestly (by the body's own hash), the vote envelope and the request
-  // are the golden's byte for byte, once the hash and the signature it changes are put back. The empty metadata member is not what a node writes (the
-  // encoder drops it), so even asked honestly it is refused by name (transaction_body_not_canonical), with the same request asked.
+  // VR C11 T-10: the golden was written by asking the node for ORDER_TX, which none of these bodies hashes to. Asked the same way, the hash check refuses
+  // it straight after the read (transaction_hash_mismatch): no engine question, no vote. Asked honestly (by the body's own hash), the vote envelope and
+  // the request are the golden's byte for byte, once the hash and the signature it changes are put back. The empty metadata member is not what a node
+  // writes (the encoder drops it), so even asked honestly it is refused by name (transaction_body_not_canonical), with nothing asked.
   const scrub = (v: unknown, hash: string): unknown =>
     JSON.parse(JSON.stringify(v).split(hash).join(ORDER_TX), (k, x) => (k === 'signature' && typeof x === 'string' ? '(signature)' : x));
   for (const [name, tx, nowS] of unorderedCases()) {
-    it(`${name}, asked under the golden's hash: the same policy request, display and summary hash, and no vote`, async () => {
-      const g = golden.cases[name] as { asked: unknown };
+    it(`${name}, asked under the golden's hash: refused by the hash check, nothing asked, no vote`, async () => {
       const out = await approveOnce(tx, nowS, 'approve', false, ORDER_TX);
-      expect({ status: out.status, lastError: out.lastError, votes: out.votes }).toEqual({ status: 'rejected', lastError: 'transaction_hash_mismatch', votes: [] });
-      expect(JSON.stringify(out.asked)).toBe(JSON.stringify(g.asked));
+      expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'rejected', lastError: 'transaction_hash_mismatch', votes: [], asked: [] });
     });
     it(`${name}, asked honestly: the same vote envelope, policy request, display and summary hash`, async () => {
       const g = golden.cases[name] as { asked: unknown };
       const hash = orderTxOf(tx);
       const out = await approveOnce(tx, nowS);
       if (name === 'a kernel intent with an empty metadata member') {
-        expect({ status: out.status, lastError: out.lastError, votes: out.votes }).toEqual({ status: 'rejected', lastError: 'transaction_body_not_canonical', votes: [] });
-        expect(JSON.stringify(scrub(out.asked, hash))).toBe(JSON.stringify(g.asked));
+        expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'rejected', lastError: 'transaction_body_not_canonical', votes: [], asked: [] });
+        expect(hash).not.toBe(ORDER_TX);
       } else {
         expect(JSON.stringify(scrub(out, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
       }

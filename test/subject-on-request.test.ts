@@ -27,9 +27,11 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { Decision, PolicyRequest, Receipt } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'a1'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'a1'.repeat(32);
 const PAGE = 'acc://bank.acme/book/1';
 const ALICE = 'acc://alice.acme';
 
@@ -68,7 +70,7 @@ function intentBody(subject?: unknown) {
 /** Run one transaction end to end and hand back what the engine saw and what was written down. */
 async function askAbout(subject?: unknown, answer: Decision = { decision: 'approve', reason: 'recorded' }) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { body: intentBody(subject), principal: 'acc://bank.acme/data' });
+  TX = addHonest(acc, { body: intentBody(subject), principal: 'acc://bank.acme/data' });
   const engine = recordingEngine(answer);
   const store = new MemoryStore();
   const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
@@ -125,7 +127,8 @@ describe('the decision request says who the transaction is about', () => {
     const withSubject = await askAbout({ adi: ALICE });
     const without = await askAbout(undefined);
     const strip = (r: PolicyRequest) => {
-      const { requestId, expiresAt, subject, ...rest } = r;
+      // txHash too: with and without a subject they are two bodies, so two transactions, each under the hash of its own body (VR C11 T-10)
+      const { requestId, expiresAt, subject, txHash, ...rest } = r;
       return rest;
     };
     expect(strip(withSubject.req)).toEqual(strip(without.req));
@@ -154,7 +157,7 @@ describe('the decision request says who the transaction is about', () => {
 describe('an engine that requires a subject and does not get one', () => {
   it('reaches a TERMINAL state when it denies — the documented behaviour', async () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: intentBody(undefined), principal: 'acc://bank.acme/data' });
+    TX = addHonest(acc, { body: intentBody(undefined), principal: 'acc://bank.acme/data' });
     const store = new MemoryStore();
     const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc,
@@ -175,7 +178,7 @@ describe('an engine that requires a subject and does not get one', () => {
 
   it('STALLS when it throws instead — which is why the docs forbid it', async () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: intentBody(undefined), principal: 'acc://bank.acme/data' });
+    TX = addHonest(acc, { body: intentBody(undefined), principal: 'acc://bank.acme/data' });
     const store = new MemoryStore();
     const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc,

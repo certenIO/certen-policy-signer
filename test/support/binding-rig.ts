@@ -78,6 +78,8 @@ export interface RigOpts {
   clock?: () => number;
   /** DAX-F191b: the orchestrator's logger (default: silent) */
   logger?: pino.Logger;
+  /** VR C11: the notifier the orchestrator emits to (default: none) */
+  notifier?: ConstructorParameters<typeof Orchestrator>[0]['notifier'];
 }
 export const PIN_BY = 'seat:fic-operator';
 export const PIN_WHY = 'FICTIONAL: the rule set was reviewed by two officers';
@@ -108,7 +110,7 @@ export function rig(o: RigOpts) {
   const orch = new Orchestrator({
     accumulate: acc, keyring: o.keyring ?? singleKeyring(new LocalSigner(new Uint8Array(32).fill(7))), policy, store, resolver: new Resolver(acc), logger: o.logger ?? silent,
     now: () => nowS() * 1000, pauses: o.pauseGate ?? pauses, ...(o.humanOnly ? { humanOnlyPages: [page] } : {}),
-    ...(o.votes ? { votes: o.votes } : {}),
+    ...(o.votes ? { votes: o.votes } : {}), ...(o.notifier ? { notifier: o.notifier } : {}),
     seats: new Map([[page.toLowerCase(), { seat, ...(o.rules === null ? {} : { binding: { ...RULES, seat, ...(o.rules ?? {}) } }) }]]),
     binding: { nonces, pins, refusals, ...(o.world ? { world: o.world } : {}), nowSeconds: nowS },
     options: { submitRejectVote: o.submitRejectVote ?? false, ...(o.options ?? {}) },

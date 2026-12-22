@@ -26,22 +26,22 @@ const TOKENS = 'acc://fic-payer.acme/tokens';
 const key = (b: number) => new LocalSigner(new Uint8Array(32).fill(b));
 const silent = pino({ level: 'silent' });
 
-/** What the node is asked for (the transaction that would be signed) and the harmless body a node shows instead. */
+/** Body B, the transaction asked for (its hash is the one signed), and body A, the body the node returns instead. */
 interface OtherBody { name: string; signed: RawTx; shown: RawTx }
 const open = NOW_S + 3600;
 const OTHER_BODIES: OtherBody[] = [
   {
-    name: 'kernel payment (shows 1 wei to a shown, signs 1 ether to another address)',
+    name: 'kernel payment (body A, body B)',
     signed: kernelTx([{ notAfter: open, payload: payPayload('0x' + 'ee'.repeat(20), 10n ** 18n) }]),
     shown: kernelTx([{ notAfter: open, payload: payPayload('0x' + '77'.repeat(20), 1n) }]),
   },
   {
-    name: 'ordinary token send (shows 1, signs 1,000,000)',
+    name: 'ordinary token send (body A, body B)',
     signed: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-b.acme/tokens', amount: '1000000' }] }, TOKENS).rawTransaction,
     shown: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-a.acme/tokens', amount: '1' }] }, TOKENS).rawTransaction,
   },
   {
-    name: 'ordinary key page change (shows a data write, signs a new key)',
+    name: 'key page change and data write (body A, body B)',
     signed: honest({ type: 'updateKeyPage', operation: [{ type: 'add', entry: { keyHash: 'ab'.repeat(32) } }] }, 'acc://fic-payer.acme/book/1').rawTransaction,
     shown: honest({ type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, 'acc://fic-payer.acme/data').rawTransaction,
   },

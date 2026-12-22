@@ -176,12 +176,14 @@ describe('decision 0031: the signer refuses to sign after the header deadline', 
   });
 
   it('an unreadable deadline is refused, not read as "no deadline"', async () => {
+    // A deadline no encoder can write has no hash: the body is refused as unverifiable before anything reads its deadline (VR C11 T-10; the
+    // name was header_expiry_unreadable while the deadline was read first).
     const r = rig(rawWithHeader({ expire: { atTime: 'soon' } }));
     const out = await r.run();
     expect(r.eng.seen).toHaveLength(0);
     expect(r.acc.submissions).toHaveLength(0);
     expect(out.status).toBe('rejected');
-    expect(out.lastError).toBe('header_expiry_unreadable');
+    expect(out.lastError).toBe('transaction_hash_unverifiable');
   });
 
   it('a deadline still in the future signs normally', async () => {

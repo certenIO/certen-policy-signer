@@ -85,6 +85,7 @@ describe('a leg whose amount cannot be read is not a leg under the ceiling', () 
   const intent = (...legs: Array<Record<string, unknown>>) => ({
     type: 'writeData',
     entry: {
+      type: 'doubleHash', // a data entry as a node returns it (an entry with no type has no hash: VR C11 T-10)
       data: [
         Buffer.from(JSON.stringify({ description: 'Transfer', intent_id: 'i-1' })).toString('hex'),
         Buffer.from(JSON.stringify({ legs })).toString('hex'),

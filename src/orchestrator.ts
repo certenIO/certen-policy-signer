@@ -642,6 +642,16 @@ export class Orchestrator {
       logger.warn({ tx: ref.txHash, err: r.error }, 'could not resolve pending tx; leaving it for the next poll');
       return store.update(key, { lastError: `resolve: ${r.error}` });
     }
+    // VR C11 T-10: the body read must be the transaction the hash names before anything reads it: no notification, no store update beyond this
+    // refusal, no policy request, no engine, no binding (no nonce), no receipt. A body that is not shown to be the transaction earns no other
+    // verdict, so this is the one refusal it gets, by name. Each vote backend checks again before it signs.
+    if (r.tx) {
+      const unproven = this.bodyRefusal(r.tx);
+      if (unproven) {
+        logger.warn({ tx: ref.txHash, refusal: unproven.lastError, ...unproven.evidence }, unproven.reason);
+        return store.update(key, { status: 'rejected', lastError: unproven.lastError });
+      }
+    }
     // DAX-F213: a transaction that is already FINAL is still judged, once, when the chain still holds it. Whichever authority judged first used
     // to end it for every other seat, which then recorded `expired` (or nothing at all) instead of its own decision.
     let final: VoteNotSubmitted | undefined;
@@ -810,9 +820,7 @@ export class Orchestrator {
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the
     // other. Outside wrapper mode the key is the hash, so the relay route reads it as before.
-    // VR C11 T-10: the stored request is what a person is shown (officer intake, the relay), so it is kept only for a body that is the transaction
-    // its hash names. Any other body gets no vote either: the checks before each signature below refuse it by name.
-    if (!this.bodyRefusal(tx)) await store.savePolicyRequest(policyReq, key);
+    await store.savePolicyRequest(policyReq, key);
 
     // The decision request, carried off chain to the operator's own policy engine. It holds the decoded
     // action plus every gate-relevant amount; the reply drives accept / reject / withhold.
@@ -900,9 +908,7 @@ export class Orchestrator {
       // had been actively killed. Leave it retryable and write no receipt, as the approve path does.
       let rejectVote: VoteResult | undefined;
       if (rules.submitRejectVote) {
-        // VR C11 T-10: a reject is a signature too, and it names the transaction by hash: the body judged must be that transaction.
-        // (Read last, so a refusal the body itself earns keeps its own name.)
-        const lateReject = this.deadlineRefusal(tx) ?? this.bodyRefusal(tx);
+        const lateReject = this.deadlineRefusal(tx);
         if (lateReject) return this.refuseDeadline(tx, lateReject, decision, bindingInfo);
         // G-69: a human-only seat holds no key; the reject the engine asked for is a person's to cast.
         if (this.isHumanOnly(tx.signerUrl)) return this.awaitHuman(tx, 'reject', decision, bindingInfo);
@@ -1004,9 +1010,7 @@ export class Orchestrator {
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
     // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
-    // VR C11 T-10: and nothing is approved unless the body every check above judged is the transaction the signature names.
-    // (Read last, so a refusal the body itself earns keeps its own name.)
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? this.bodyRefusal(tx);
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
