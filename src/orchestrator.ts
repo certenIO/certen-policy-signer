@@ -810,7 +810,9 @@ export class Orchestrator {
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the
     // other. Outside wrapper mode the key is the hash, so the relay route reads it as before.
-    await store.savePolicyRequest(policyReq, key);
+    // VR C11 T-10: the stored request is what a person is shown (officer intake, the relay), so it is kept only for a body that is the transaction
+    // its hash names. Any other body gets no vote either: the checks before each signature below refuse it by name.
+    if (!this.bodyRefusal(tx)) await store.savePolicyRequest(policyReq, key);
 
     // The decision request, carried off chain to the operator's own policy engine. It holds the decoded
     // action plus every gate-relevant amount; the reply drives accept / reject / withhold.

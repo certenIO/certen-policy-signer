@@ -36,6 +36,9 @@ import { noKeyKeyring } from '../src/signer/keyring.js';
 import type { AccumulateClient } from '../src/accumulate/client.js';
 import { memoryPauseStore } from '../src/binding/pause-store.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { DecoderRegistry } from '../src/decode/registry.js';
+import { sendTokensDecoder } from '../src/decode/decoders/send-tokens.js';
+import type { TxBody } from '../src/decode/types.js';
 
 const silent = pino({ level: 'silent' });
 const subtle = webcrypto.subtle;
@@ -1496,8 +1499,8 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
   }
-  // By the time the signature comes back, a kernel intent can only have grown late: the same transaction, a later clock. (Until VR C11 this swapped
-  // the body under the hash, which is another transaction: that is now refused by the hash check, as the last test here and the T-10 block show.)
+  // By the time the signature comes back, a kernel intent can only have grown late: the same transaction, a later clock. (Another body under the
+  // hash is another transaction: the hash check refuses it, as the last test here and the T-10 block show.)
   for (const [name, legs] of [
     ['late payment', (end: number) => [{ notAfter: end }]],
     ['late CONTROL', (end: number) => [{ kind: 2, notAfter: end }]],
@@ -1554,8 +1557,8 @@ describe('C06-A8: officer intake never submits an APPROVE on an order it does no
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
   }
-  // Metadata that is not hex is not what any node returns: the encoder reads it as other bytes, so no hash can be shown to cover it. Since VR C11
-  // (T-10) neither vote is prepared on it; until then the reject was prepared and submitted.
+  // Metadata that is not hex is not what any node returns: the encoder reads it as other bytes, so no hash can be shown to cover it: neither
+  // vote is prepared on it (VR C11 T-10).
   it('metadata that is not hex: the approve is not prepared, and nor is a reject (its hash is unverifiable)', async () => {
     await put('certen-order/1;on-failure=stop');
     const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
@@ -1579,7 +1582,7 @@ describe('C06-A8: officer intake never submits an APPROVE on an order it does no
 describe('T-10: officer intake checks the body hash before the officer signs and before it submits', () => {
   const nowS = () => Math.floor(Date.now() / 1000);
   const at = (body: { type: string; [k: string]: unknown }) => ({ header: { principal: PRINCIPAL }, body });
-  const lies = () => [
+  const otherBodies = () => [
     {
       name: 'kernel payment',
       signed: at(kernelTx([{ notAfter: nowS() + 3600, payload: payPayload('0x' + 'ee'.repeat(20), 10n ** 18n) }]).body),
@@ -1587,8 +1590,8 @@ describe('T-10: officer intake checks the body hash before the officer signs and
     },
     {
       name: 'ordinary token send',
-      signed: at({ type: 'sendTokens', to: [{ url: 'acc://fic-thief.acme/tokens', amount: '1000000' }] }),
-      shown: at({ type: 'sendTokens', to: [{ url: 'acc://fic-friend.acme/tokens', amount: '1' }] }),
+      signed: at({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-b.acme/tokens', amount: '1000000' }] }),
+      shown: at({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-a.acme/tokens', amount: '1' }] }),
     },
   ];
   /** The node holds `body` under `hash`, and the console has a request for `hash`. */
@@ -1598,33 +1601,106 @@ describe('T-10: officer intake checks the body hash before the officer signs and
   };
   const intakeOf = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
 
-  for (const lie of lies()) {
-    it(`${lie.name}: a node showing another body gets neither an approve nor a reject prepared`, async () => {
-      const h = hashOf(lie.signed);
-      await put(h, lie.shown.body);
+  for (const c of otherBodies()) {
+    it(`${c.name}: a node showing another body gets neither an approve nor a reject prepared`, async () => {
+      const h = hashOf(c.signed);
+      await put(h, c.shown.body);
       for (const vote of ['approve', 'reject']) {
         const r = await prepare(alice, { ref: h, page: HARBOR_P1, vote });
         expect({ vote, status: r.status, error: r.json.error }).toEqual({ vote, status: 409, error: 'transaction_hash_mismatch' });
       }
       expect(chain.submitted).toHaveLength(0);
     });
-    it(`${lie.name}: a node that shows another body after the prepare gets nothing submitted`, async () => {
-      const h = hashOf(lie.signed);
-      await put(h, lie.signed.body);
+    it(`${c.name}: a node that shows another body after the prepare gets nothing submitted`, async () => {
+      const h = hashOf(c.signed);
+      await put(h, c.signed.body);
       const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
       expect(prep.status).toBe(200);
-      chain.pending.set(h, { principal: PRINCIPAL, body: lie.shown.body });
+      chain.pending.set(h, { principal: PRINCIPAL, body: c.shown.body });
       const r = await intakeOf(prep);
       expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
       expect(chain.submitted).toHaveLength(0);
     });
-    it(`near miss: ${lie.name}: an honest node is served as before`, async () => {
-      const h = hashOf(lie.shown);
-      await put(h, lie.shown.body);
+    it(`${c.name}: a node that shows another body after a REJECT prepare gets nothing submitted`, async () => {
+      const h = hashOf(c.signed);
+      await put(h, c.signed.body);
+      const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'reject' });
+      expect(prep.status).toBe(200);
+      chain.pending.set(h, { principal: PRINCIPAL, body: c.shown.body });
+      const r = await intakeOf(prep);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
+      expect(chain.submitted).toHaveLength(0);
+    });
+    it(`near miss: ${c.name}: an honest node is served as before`, async () => {
+      const h = hashOf(c.shown);
+      await put(h, c.shown.body);
       const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
       expect(prep.status).toBe(200);
       expect((await intakeOf(prep)).json).toMatchObject({ status: 'landed' });
       expect(chain.submitted).toHaveLength(1);
     });
   }
+});
+
+describe('T-10: with no stored request, what the officer is shown is the one read that is checked and signed', () => {
+  const sent = { type: 'sendTokens', to: [{ url: 'acc://fic-payee-b.acme/tokens', amount: '1000000' }] };
+  const shown = { type: 'sendTokens', to: [{ url: 'acc://fic-payee-a.acme/tokens', amount: '1' }] };
+  const H = hashOf({ header: { principal: PRINCIPAL }, body: sent });
+  let srv: http.Server | undefined;
+  afterEach(() => { srv?.close(); srv = undefined; });
+
+  /** An intake-only signer (no stored request; it decodes what it reads) whose node shows `shown` on the reads numbered in `shownOn` (from 1). */
+  async function boot(shownOn: number[]) {
+    chain.pending.set(H, { principal: PRINCIPAL, body: sent });
+    let n = 0;
+    const getPendingTx = async (hash: string, principal: string) => {
+      const real = await chain.getPendingTx(hash, principal);
+      return shownOn.includes(++n) && real.found ? { ...real, body: shown, rawTransaction: { header: { principal: PRINCIPAL }, body: shown } } : real;
+    };
+    const c: IntakeChain = Object.assign(Object.create(Object.getPrototypeOf(chain)), chain, { getPendingTx });
+    // the decoders the intake-only signer runs (src/intake-only.ts)
+    const registry = new DecoderRegistry([sendTokensDecoder]);
+    const decode = (body: { type: string; [k: string]: unknown }, principal: string) => registry.decode(body as TxBody, { principal });
+    const it = createOfficerIntake({
+      humanPages: [HARBOR_P1], chain: c, readPage: chain.readPage, getPolicyRequest: async () => undefined, decode,
+      landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
+    });
+    srv = createServer({ officerIntake: it.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+    return listen(srv);
+  }
+  const PREP = '/relay/officer-signature/prepare';
+  const prep = async (p: number, vote: string) => call(p, 'POST', PREP, { 'x-officer-auth': await authHeader(alice, 'POST', PREP) }, { ref: H, page: HARBOR_P1, vote, principal: PRINCIPAL });
+
+  it('the first read shows another body (1 to payee A), later reads the transaction (1,000,000 to payee B): no prepare, nothing submitted', async () => {
+    const p = await boot([1]);
+    const r = await prep(p, 'approve');
+    expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
+    expect(chain.submitted).toHaveLength(0);
+  });
+  it('the view refuses the shown body by name; a prepare on a later read of the transaction shows its payee and amount', async () => {
+    const p = await boot([1]);
+    const path = `/relay/officer/pending/${H}?principal=${encodeURIComponent(PRINCIPAL)}`;
+    const view = await call(p, 'GET', path, { 'x-officer-auth': await authHeader(alice, 'GET', path) });
+    expect({ status: view.status, error: view.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
+    const r = await prep(p, 'approve');
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json.display)).toContain('fic-payee-b');
+    expect(JSON.stringify(r.json.display)).not.toContain('fic-payee-a');
+  });
+  it('the read after the checked one shows another body: the officer is shown the checked read, which is what lands', async () => {
+    const p = await boot([2]);
+    const r = await prep(p, 'approve');
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json.display)).toContain('fic-payee-b');
+    expect(JSON.stringify(r.json.display)).not.toContain('fic-payee-a');
+  });
+  it('near miss: an honest node: the officer is shown the transaction, signs it, and it lands', async () => {
+    const p = await boot([]);
+    const r = await prep(p, 'approve');
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(r.json.display)).toContain('1000000');
+    const s2 = await call(p, 'POST', '/relay/officer-signature', {}, { prepareId: r.json.prepareId, signature: await signPrepared(alice, r.json) });
+    expect(s2.json).toMatchObject({ status: 'landed' });
+    expect(chain.submitted).toHaveLength(1);
+  });
 });

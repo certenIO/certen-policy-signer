@@ -62,7 +62,7 @@ function rig(tx: RawTx, p: Policy, nowS = NOW_S, votes?: VoteBackend, clock: () 
     pauses: NO_PAUSES, accumulate: acc, keyring: p.keyring ?? singleKeyring(key(7), PAGE), policy: new MockPolicyClient(p.reply), store, resolver: new Resolver(acc),
     logger: pino({ level: 'silent' }), now: clock, ...(p.humanOnly ? { humanOnlyPages: [PAGE] } : {}),
     ...(votes ? { votes } : {}),
-    // The guard is an orchestrator option; given at the top level (as until VR C11) it was never consulted.
+    // The guard is an orchestrator option (`options.guard`).
     ...(p.options || p.guard ? { options: { ...(p.options ?? {}), ...(p.guard ? { guard: p.guard } : {}) } } : {}),
   });
   return { acc, store, txHash, run: () => orch.handle({ txHash, signerUrl: PAGE, ...(p.delegators ? { delegators: p.delegators } : {}) }) };
@@ -178,8 +178,8 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
       expect(r.acc.submissions).toHaveLength(1);
     });
   }
-  // VR C11 T-10: until then these three were signed. None of them can be shown to be the transaction the signature names: the encoder reads 'zz' as
-  // zero bytes (so the body shown is not the body hashed), cannot encode an entry with no items, and does not know the body type. Each is now refused
+  // VR C11 T-10: none of these three can be shown to be the transaction the signature names: the encoder reads 'zz' as
+  // zero bytes (so the body shown is not the body hashed), cannot encode an entry with no items, and does not know the body type. Each is refused
   // by name, under every approving policy, with nothing signed.
   const unprovable: Array<[string, RawTx, string]> = [
     ['an item that is not hex', writeOf(['zz']), 'transaction_body_not_canonical'],

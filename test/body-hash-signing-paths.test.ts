@@ -1,9 +1,8 @@
 /**
  * VR C11, T-10 (VR-F18): before every signature the body the node returned is hashed, and the hash must be the transaction that is signed.
  *
- * A node answers the query for transaction H (the one the signature names) with another body B: the signer would judge B and sign H. Each signing
- * path is tried with such a node, for a kernel payment and for ordinary transactions, and each must refuse by name with nothing signed; the same path with
- * an honest node signs (the near miss). No network: mock node and fake gateway, FICTIONAL accounts. Two real Kermit transactions anchor the hash.
+ * Each signing path is tried with a node that answers the query for transaction H (the one the signature names) with another body B, for a kernel
+ * payment and for ordinary transactions: each refuses by name with nothing signed. The same path with an honest node signs (the near miss). No network: mock node and fake gateway, FICTIONAL accounts. Two real Kermit transactions anchor the hash.
  */
 import { describe, expect, it } from 'vitest';
 import pino from 'pino';
@@ -28,18 +27,18 @@ const key = (b: number) => new LocalSigner(new Uint8Array(32).fill(b));
 const silent = pino({ level: 'silent' });
 
 /** What the node is asked for (the transaction that would be signed) and the harmless body a node shows instead. */
-interface Lie { name: string; signed: RawTx; shown: RawTx }
+interface OtherBody { name: string; signed: RawTx; shown: RawTx }
 const open = NOW_S + 3600;
-const LIES: Lie[] = [
+const OTHER_BODIES: OtherBody[] = [
   {
-    name: 'kernel payment (shows 1 wei to a friend, signs 1 ether to another address)',
+    name: 'kernel payment (shows 1 wei to a shown, signs 1 ether to another address)',
     signed: kernelTx([{ notAfter: open, payload: payPayload('0x' + 'ee'.repeat(20), 10n ** 18n) }]),
     shown: kernelTx([{ notAfter: open, payload: payPayload('0x' + '77'.repeat(20), 1n) }]),
   },
   {
     name: 'ordinary token send (shows 1, signs 1,000,000)',
-    signed: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-thief.acme/tokens', amount: '1000000' }] }, TOKENS).rawTransaction,
-    shown: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-friend.acme/tokens', amount: '1' }] }, TOKENS).rawTransaction,
+    signed: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-b.acme/tokens', amount: '1000000' }] }, TOKENS).rawTransaction,
+    shown: honest({ type: 'sendTokens', to: [{ url: 'acc://fic-payee-a.acme/tokens', amount: '1' }] }, TOKENS).rawTransaction,
   },
   {
     name: 'ordinary key page change (shows a data write, signs a new key)',
@@ -96,34 +95,51 @@ function rig(askFor: string, shown: RawTx, p: Path) {
   const acc = new MockAccumulateClient();
   acc.addPending(askFor, { rawTransaction: shown, body: shown.body, principal: String(shown.header['principal']) });
   const store = new MemoryStore();
+  const policy = new MockPolicyClient(p.reply);
   const gw = fakeGateway();
   const keyring = p.keyring ? p.keyring() : singleKeyring(key(7), PAGE);
   const votes: VoteBackend | undefined = p.gateway ? new GatewayVoteBackend(gw.gw, keyring, silent) : undefined;
   const orch = new Orchestrator({
-    pauses: NO_PAUSES, accumulate: acc, keyring, policy: new MockPolicyClient(p.reply), store, resolver: new Resolver(acc),
+    pauses: NO_PAUSES, accumulate: acc, keyring, policy, store, resolver: new Resolver(acc),
     logger: silent, now: () => NOW_S * 1000, ...(p.humanOnly ? { humanOnlyPages: [PAGE] } : {}), ...(votes ? { votes } : {}), ...(p.options ? { options: p.options } : {}),
   });
-  return { acc, gw, run: () => orch.handle({ txHash: askFor, signerUrl: PAGE, ...(p.delegators ? { delegators: p.delegators } : {}) }) };
+  return { acc, gw, store, policy, run: () => orch.handle({ txHash: askFor, signerUrl: PAGE, ...(p.delegators ? { delegators: p.delegators } : {}) }) };
 }
 
 describe('T-10: a node that shows another body gets no signature on any signing path', () => {
-  for (const lie of LIES) {
+  for (const c of OTHER_BODIES) {
     for (const [path, p] of Object.entries(PATHS)) {
-      it(`${lie.name}; ${path}: refused by name, nothing signed`, async () => {
-        const r = rig(hashOf(lie.signed), lie.shown, p);
+      it(`${c.name}; ${path}: refused by name, nothing signed`, async () => {
+        const r = rig(hashOf(c.signed), c.shown, p);
         const out = await r.run();
         expect({ submitted: r.acc.submissions.length + r.gw.submitted.length, askedGateway: r.gw.asked.length, status: out.status, lastError: out.lastError })
           .toEqual({ submitted: 0, askedGateway: 0, status: 'rejected', lastError: 'transaction_hash_mismatch' });
       });
-      it(`near miss: ${lie.name}; ${path}: an honest node is served as before`, async () => {
-        const r = rig(hashOf(lie.shown), lie.shown, p);
+      it(`near miss: ${c.name}; ${path}: an honest node is served as before`, async () => {
+        const r = rig(hashOf(c.shown), c.shown, p);
         const out = await r.run();
         expect(out.status).toBe(p.honestStatus);
       });
     }
   }
+  for (const c of OTHER_BODIES) {
+    it(`${c.name}: no request is stored for a person to be shown`, async () => {
+      for (const path of ['approve, a human-only seat asks a person', 'deny, a human-only seat asks a person to reject', 'approve, the organisation key signs']) {
+        const r = rig(hashOf(c.signed), c.shown, PATHS[path]!);
+        await r.run();
+        expect({ path, stored: await r.store.getPolicyRequest(hashOf(c.signed)) }).toEqual({ path, stored: undefined });
+      }
+    });
+  }
+  it('near miss: an honest node: the request a person is shown is stored', async () => {
+    const t = OTHER_BODIES[1]!.shown;
+    const r = rig(hashOf(t), t, PATHS['approve, a human-only seat asks a person']!);
+    await r.run();
+    expect(r.policy.calls.length).toBe(1);
+    expect((await r.store.getPolicyRequest(hashOf(t)))?.txHash).toBe(hashOf(t));
+  });
   it('a body with a field outside the hash is refused by name; the same body without it is signed', async () => {
-    const t = LIES[1]!.shown;
+    const t = OTHER_BODIES[1]!.shown;
     const r = rig(hashOf(t), { ...t, body: { ...t.body, memo2: 'x' } }, PATHS['approve, the organisation key signs']!);
     const out = await r.run();
     expect({ n: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ n: 0, status: 'rejected', lastError: 'transaction_body_not_canonical' });
@@ -132,27 +148,45 @@ describe('T-10: a node that shows another body gets no signature on any signing 
 
 describe('T-10: each vote backend checks the body itself, whoever calls it', () => {
   const votable = (askFor: string, shown: RawTx): VotableTx => ({ txHash: askFor, signerUrl: PAGE, signerVersion: 1, rawTransaction: shown, lastUsedOn: 0, account: String(shown.header['principal']) });
-  for (const lie of LIES) {
-    it(`direct backend, ${lie.name}: no signature is made, approve or reject`, async () => {
+  for (const c of OTHER_BODIES) {
+    it(`direct backend, ${c.name}: no signature is made, approve or reject`, async () => {
       const acc = new MockAccumulateClient();
       const signs: number[] = [];
       const k = key(7);
       const counting = Object.assign(Object.create(Object.getPrototypeOf(k)), k, { sign: async (...a: Parameters<LocalSigner['sign']>) => { signs.push(1); return k.sign(...a); } });
       const b = new DirectVoteBackend(acc, singleKeyring(counting, PAGE), silent);
       for (const vote of ['approve', 'reject'] as const) {
-        expect(await b.cast(votable(hashOf(lie.signed), lie.shown), vote)).toEqual({ ok: false, error: 'transaction_hash_mismatch', cast: 'none' });
+        expect(await b.cast(votable(hashOf(c.signed), c.shown), vote)).toEqual({ ok: false, error: 'transaction_hash_mismatch', cast: 'none' });
       }
       expect({ signs: signs.length, submitted: acc.submissions.length }).toEqual({ signs: 0, submitted: 0 });
-      expect((await b.cast(votable(hashOf(lie.shown), lie.shown), 'approve')).ok).toBe(true);
+      expect((await b.cast(votable(hashOf(c.shown), c.shown), 'approve')).ok).toBe(true);
       expect(acc.submissions.length).toBe(1);
     });
-    it(`gateway backend, ${lie.name}: the gateway is not even asked`, async () => {
+    it(`gateway backend, ${c.name}: the gateway is not even asked`, async () => {
       const g = fakeGateway();
       const b = new GatewayVoteBackend(g.gw, singleKeyring(key(7), PAGE), silent);
-      expect(await b.cast(votable(hashOf(lie.signed), lie.shown), 'approve')).toEqual({ ok: false, error: 'transaction_hash_mismatch', cast: 'none' });
+      expect(await b.cast(votable(hashOf(c.signed), c.shown), 'approve')).toEqual({ ok: false, error: 'transaction_hash_mismatch', cast: 'none' });
       expect({ asked: g.asked.length, submitted: g.submitted.length }).toEqual({ asked: 0, submitted: 0 });
-      expect((await b.cast(votable(hashOf(lie.shown), lie.shown), 'approve')).ok).toBe(true);
-      expect(g.submitted).toEqual([hashOf(lie.shown)]);
+      expect((await b.cast(votable(hashOf(c.shown), c.shown), 'approve')).ok).toBe(true);
+      expect(g.submitted).toEqual([hashOf(c.shown)]);
     });
   }
+  it('gateway backend: a body with a field outside the hash is refused by name; the gateway is not asked', async () => {
+    const g = fakeGateway();
+    const b = new GatewayVoteBackend(g.gw, singleKeyring(key(7), PAGE), silent);
+    const t = OTHER_BODIES[1]!.shown;
+    for (const vote of ['approve', 'reject'] as const) {
+      expect(await b.cast(votable(hashOf(t), { ...t, body: { ...t.body, memo2: 'x' } }), vote)).toEqual({ ok: false, error: 'transaction_body_not_canonical', cast: 'none' });
+    }
+    expect({ asked: g.asked.length, submitted: g.submitted.length }).toEqual({ asked: 0, submitted: 0 });
+  });
+  it('direct backend: a body with a field outside the hash is refused by name; nothing is submitted', async () => {
+    const acc = new MockAccumulateClient();
+    const b = new DirectVoteBackend(acc, singleKeyring(key(7), PAGE), silent);
+    const t = OTHER_BODIES[1]!.shown;
+    for (const vote of ['approve', 'reject'] as const) {
+      expect(await b.cast(votable(hashOf(t), { ...t, body: { ...t.body, memo2: 'x' } }), vote)).toEqual({ ok: false, error: 'transaction_body_not_canonical', cast: 'none' });
+    }
+    expect(acc.submissions.length).toBe(0);
+  });
 });

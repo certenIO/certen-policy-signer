@@ -2,9 +2,8 @@
  * The transaction a node shows is the transaction that is signed (VR C11, T-10).
  *
  * A vote signs a transaction HASH. Everything the signer judges (the summary the policy engine reads, the header deadline, the kernel legs, the
- * value ceiling, the key-page guard) is read from the BODY the node returned for that hash. Nothing tied the two together, so a node that answered
- * with another body would have the signer judge one transaction and sign another. Before every signature the body is encoded the way Accumulate
- * encodes it and hashed, and the hash must be the one that is signed.
+ * value ceiling, the key-page guard) is read from the BODY the node returned for that hash. Before every signature the body is encoded the way
+ * Accumulate encodes it and hashed, and the hash must be the one that is signed.
  *
  * Equal hashes are not quite enough: the encoder keeps only the fields it knows and drops the rest without a word, so a body with an extra field
  * hashes like the body without it while a reader could still see the extra field. The body is therefore also required to be exactly what the
@@ -40,13 +39,15 @@ function nodeForm(v: unknown): unknown {
 
 /**
  * Where the shown body and the encoder's copy differ, as a path, or undefined when they are the same. The one equivalence allowed: an empty item
- * of a list written as "" by one and null by the other (both are zero bytes to the encoder). Iterative, so the depth of the JSON cannot exhaust the stack.
+ * of a list, which the network's Go marshaler writes as "" and accumulate.js reads back as undefined (or null); all are zero bytes to the encoder
+ * (test/body-hash.test.ts holds Go-encoded vectors). Iterative, so the depth of the JSON cannot exhaust the stack.
  */
 function firstDifference(shown: unknown, encoded: unknown): string | undefined {
   const todo: Array<[unknown, unknown, string, boolean]> = [[shown, encoded, '', false]];
   while (todo.length > 0) {
     const [a, b, at, inList] = todo.pop()!;
-    if (inList && (a === '' || a === null) && (b === '' || b === null)) continue;
+    const empty = (x: unknown) => x === '' || x === null || x === undefined;
+    if (inList && empty(a) && empty(b)) continue;
     if (Array.isArray(a) || Array.isArray(b)) {
       if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return at || '/';
       a.forEach((x, i) => todo.push([x, b[i], `${at}/${i}`, true]));
