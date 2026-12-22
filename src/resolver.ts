@@ -46,6 +46,8 @@ export class Resolver {
     // wrapper model the signer page is Trust Stamp's, which the transaction never touches.
     const pend = await this.acc.getPendingTx(ref.txHash, ref.principal ?? ref.signerUrl);
     if (pend.unavailable) return { kind: 'unavailable', error: 'the node could not be queried' };
+    // VR C11: a status not in Accumulate's status list is not final, and nothing is judged or voted on while it stands: ask again next poll.
+    if (pend.statusUnknown !== undefined) return { kind: 'unavailable', error: `transaction_status_unknown: ${pend.statusUnknown}` };
     if (!pend.found) return { kind: 'gone', reason: 'not_found' };
     // DAX-F100: a transaction whose chain status is final-failed (an authority rejected it, or it ran and failed) will never take another
     // vote. Left "resolved" it was handed to the engine again on every poll for the life of the signer (a held request: one round trip each).

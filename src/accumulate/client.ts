@@ -25,6 +25,8 @@ export interface PendingTxResult {
   failed?: boolean;
   /** DAX-F213: the status as the network reported it (`pending`, `delivered`, `rejected`, …), when it said. */
   status?: string;
+  /** VR C11: the node reported a status that is not in Accumulate's status list (src/accumulate/tx-status.ts). Not final; never voted on. */
+  statusUnknown?: string;
 }
 
 /**

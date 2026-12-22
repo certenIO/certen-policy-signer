@@ -3,6 +3,7 @@
  * typed client (whose internal circular deps are fragile under bundlers). Version-independent.
  * Signing still uses accumulate.js encoding (see signing.ts); only transport is raw here.
  */
+import { classifyTxStatus } from './tx-status.js';
 import axios, { AxiosInstance } from 'axios';
 import { createHash } from 'node:crypto';
 import { AccumulateClient, AuthorityVote, AuthorityVotes, ChainSignature, PendingTxResult, SignatureRequestEntry, SignerInfo, SubmitResult, TxSignatures } from './client.js';
@@ -122,12 +123,18 @@ export class RawAccumulateClient implements AccumulateClient {
       const rawTransaction = message?.transaction ?? rec?.transaction;
       const body = rawTransaction?.body;
       if (!rawTransaction || !body) return { found: false };
-      const status: string = (rec?.status ?? '').toString();
-      const executed = /delivered|executed/i.test(status);
-      const expired = /expired/i.test(status);
-      // A final error status (the transaction was rejected, or ran and failed): it will never take another vote. The resolver retires
-      // the request on it (DAX-F100), the signature-chain listing drops it, and enrolment settlement stops waiting on it.
-      const failed = !executed && !expired && /fail|error|reject/i.test(status);
+      // VR C11: the record's status, classified by Accumulate's own status list (src/accumulate/tx-status.ts): the number decides, the name only
+      // when no number is given. A final failure (rejected, insufficient balance, unauthorized, ...) will never take another vote: the resolver
+      // retires the request on it (DAX-F100), the signature-chain listing drops it, and enrolment settlement stops waiting on it. A routing or
+      // transport code is not final. A status not in the list is not final either, is never voted on, and is alarmed by name.
+      const cls = classifyTxStatus(rec?.status, rec?.statusNo);
+      const status: string = cls.name || (rec?.status ?? '').toString();
+      const executed = cls.cls === 'final_success';
+      const expired = cls.cls === 'final_expired';
+      const failed = cls.cls === 'final_failure' || cls.cls === 'final_rejected';
+      if (cls.cls === 'unknown') {
+        this.logger.error({ tx: hash, alarm: 'transaction_status_unknown', status: rec?.status, statusNo: rec?.statusNo }, 'getPendingTx: the node reported a status not in the Accumulate status list; not voting on it');
+      }
       const principal = rawTransaction?.header?.principal ?? '';
       return {
         found: true,
@@ -141,6 +148,7 @@ export class RawAccumulateClient implements AccumulateClient {
         expired,
         ...(failed ? { failed } : {}),
         ...(status ? { status } : {}),
+        ...(cls.cls === 'unknown' ? { statusUnknown: `${String(rec?.status ?? '')}${cls.code !== null ? ` (${cls.code})` : ''}` } : {}),
       };
     } catch (e) {
       // "The chain has no such record" and "we could not reach the chain" are different answers, and the
