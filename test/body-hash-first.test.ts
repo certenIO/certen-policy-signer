@@ -35,7 +35,7 @@ describe('T-10: a body that is not the transaction gets one named refusal and no
       const journalBefore = r.journal.entries().map((e) => e.kind); // the rig's own setup (the pin)
       const row = await r.handle();
       expect({ status: row.status, lastError: row.lastError, actionSummary: row.actionSummary, decision: row.decision })
-        .toEqual({ status: 'rejected', lastError: 'transaction_hash_mismatch', actionSummary: undefined, decision: undefined });
+        .toEqual({ status: 'discovered', lastError: 'transaction_hash_mismatch', actionSummary: undefined, decision: undefined });
       expect({
         asked: r.policy.calls.length, heard: heard.map((h) => h.event), nonces: r.nonces.list(), journal: r.journal.entries().map((e) => e.kind),
         receipt: await r.store.getReceipt(OTHER), request: await r.store.getPolicyRequest(OTHER), submitted: r.acc.submissions.length,

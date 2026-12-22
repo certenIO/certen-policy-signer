@@ -89,10 +89,11 @@ describe('C01-A9: an undecodable kernel intent is never approved', () => {
   for (const [pn, p] of Object.entries(APPROVING)) {
     describe(pn, () => {
       for (const [name, , tx] of undecodable()) {
-        it(name, () => expectRefused(tx, p, HASH_CHECK_NAME[name] ?? 'kernel_intent_undecodable', 'rejected'));
+        // VR C11 T-10: a read whose transaction does not hash is not a verdict: the request stays open (`discovered`), nothing signed, read again later
+        it(name, () => expectRefused(tx, p, HASH_CHECK_NAME[name] ?? 'kernel_intent_undecodable', HASH_CHECK_NAME[name] ? 'discovered' : 'rejected'));
       }
       it('a transaction whose body the node does not show (remote)', () =>
-        expectRefused({ header: { principal: 'acc://fic-harbor.acme/kernel' }, body: { type: 'remote', hash: TX } }, p, 'transaction_body_not_shown', 'rejected'));
+        expectRefused({ header: { principal: 'acc://fic-harbor.acme/kernel' }, body: { type: 'remote', hash: TX } }, p, 'transaction_body_not_shown', 'discovered'));
     });
   }
 });
@@ -204,7 +205,7 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
         try { ask = hashOf(tx); } catch { /* unencodable */ }
         const r = rig(tx, p);
         const out = await r.run();
-        expect({ ask: r.txHash, votesCast: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ ask, votesCast: 0, status: 'rejected', lastError: error });
+        expect({ ask: r.txHash, votesCast: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ ask, votesCast: 0, status: 'discovered', lastError: error }); // open, not a verdict (VR C11 T-10)
       });
     }
   }

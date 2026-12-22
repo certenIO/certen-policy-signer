@@ -182,7 +182,7 @@ describe('decision 0031: the signer refuses to sign after the header deadline', 
     const out = await r.run();
     expect(r.eng.seen).toHaveLength(0);
     expect(r.acc.submissions).toHaveLength(0);
-    expect(out.status).toBe('rejected');
+    expect(out.status).toBe('discovered'); // open, not a verdict: read again later
     expect(out.lastError).toBe('transaction_hash_unverifiable');
   });
 

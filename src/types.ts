@@ -573,6 +573,11 @@ export interface SigningRequest {
   humanSignatures?: HumanSignature[];
   /** G-69: the people ended the request with the OPPOSITE of the vote the policy decision owed. */
   humanOverride?: { owed: 'approve' | 'reject'; cast: 'approve' | 'reject' };
+  /**
+   * VR C11 T-10: reads whose transaction did not hash to this one, since the last read that did. Never a final state: the request stays open and
+   * is read again no earlier than `nextReadAt` (ms), with a backoff that grows with `count`. Cleared by a read that hashes.
+   */
+  unprovenReads?: { count: number; rule: string; firstAt: number; lastAt: number; nextReadAt: number };
 }
 
 /** One seat's signature on a human-only seat's page, as read from the chain. */

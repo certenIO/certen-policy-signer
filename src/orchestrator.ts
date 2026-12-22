@@ -27,11 +27,16 @@ import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
-import { bodyHashRefusal } from './binding/body-hash.js';
 import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
+import { metrics } from './metrics.js';
+
+/** VR C11 T-10: after a read whose transaction does not hash, the next read waits 30 s, doubling per failure to 15 min; from the third, an alarm. */
+const UNPROVEN_BACKOFF_BASE_MS = 30_000;
+const UNPROVEN_BACKOFF_MAX_MS = 15 * 60_000;
+const UNPROVEN_ALARM_AFTER = 3;
 
 /** The error a vote reports when the persisted pause stopped it at the moment of signing. */
 const PAUSED_AT_CAST = 'paused';
@@ -634,6 +639,10 @@ export class Orchestrator {
     const priorStatus = (await store.get(key))?.status; // was this work already known? (gates the discovery log)
     await this.ensure(ref, key);
 
+    // VR C11 T-10: after reads whose transaction did not hash, the next read waits out its backoff.
+    const held = await store.get(key);
+    if (held?.unprovenReads && this.now() < held.unprovenReads.nextReadAt) return held;
+
     // 1. Resolve
     const r = await resolver.resolve(ref);
     // Could not read it. Record nothing terminal about a transaction we failed to look at — leave the row
@@ -642,15 +651,14 @@ export class Orchestrator {
       logger.warn({ tx: ref.txHash, err: r.error }, 'could not resolve pending tx; leaving it for the next poll');
       return store.update(key, { lastError: `resolve: ${r.error}` });
     }
-    // VR C11 T-10: the body read must be the transaction the hash names before anything reads it: no notification, no store update beyond this
-    // refusal, no policy request, no engine, no binding (no nonce), no receipt. A body that is not shown to be the transaction earns no other
-    // verdict, so this is the one refusal it gets, by name. Each vote backend checks again before it signs.
-    if (r.tx) {
-      const unproven = this.bodyRefusal(r.tx);
-      if (unproven) {
-        logger.warn({ tx: ref.txHash, refusal: unproven.lastError, ...unproven.evidence }, unproven.reason);
-        return store.update(key, { status: 'rejected', lastError: unproven.lastError });
-      }
+    // VR C11 T-10: the read's transaction did not hash to this one (the resolver checks before any decoder runs). Nothing is known about the
+    // transaction from it: no notification, no policy request, no engine, no binding (no nonce), no receipt, no status change, no hold closed.
+    // The request stays open and is read again after a backoff; repeated failures are counted and alarmed by name, never made final. Each
+    // vote backend checks again before it signs.
+    if (r.kind === 'unproven') return this.unprovenRead(key, ref, r.refusal);
+    if (held?.unprovenReads) {
+      logger.info({ tx: ref.txHash, after: held.unprovenReads.count, rule: held.unprovenReads.rule }, 'a read hashed to the transaction again; proceeding');
+      await store.update(key, { unprovenReads: undefined, lastError: undefined });
     }
     // DAX-F213: a transaction that is already FINAL is still judged, once, when the chain still holds it. Whichever authority judged first used
     // to end it for every other seat, which then recorded `expired` (or nothing at all) instead of its own decision.
@@ -1064,8 +1072,19 @@ export class Orchestrator {
    * VR C11 T-10: the body the node returned, hashed as Accumulate hashes it, must be the transaction the signature names (src/binding/body-hash.ts).
    * Read before every cast and before a person is asked to sign; the vote backends read it again before they sign.
    */
-  private bodyRefusal(tx: ResolvedTx): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
-    return bodyHashRefusal(tx.txHash, tx.rawTransaction);
+  /** VR C11 T-10: record a read whose transaction did not hash, with its backoff, and alarm by name. The row keeps its status and hold. */
+  private async unprovenRead(key: string, ref: PendingRef, refusal: { lastError: string; reason: string; evidence?: Record<string, unknown> }): Promise<SigningRequest> {
+    const now = this.now();
+    const prev = (await this.d.store.get(key))?.unprovenReads;
+    const count = (prev?.count ?? 0) + 1;
+    const wait = Math.min(UNPROVEN_BACKOFF_BASE_MS * 2 ** (count - 1), UNPROVEN_BACKOFF_MAX_MS);
+    const unprovenReads = { count, rule: refusal.lastError, firstAt: prev?.firstAt ?? now, lastAt: now, nextReadAt: now + wait };
+    metrics.inc('signer_unproven_reads_total');
+    (count >= UNPROVEN_ALARM_AFTER ? this.d.logger.error.bind(this.d.logger) : this.d.logger.warn.bind(this.d.logger))(
+      { tx: ref.txHash, alarm: count >= UNPROVEN_ALARM_AFTER ? refusal.lastError : undefined, refusal: refusal.lastError, count, nextReadAt: new Date(unprovenReads.nextReadAt).toISOString(), ...refusal.evidence },
+      `${refusal.reason}; not signed this time, read again later (${count} in a row)`,
+    );
+    return this.d.store.update(key, { lastError: refusal.lastError, unprovenReads });
   }
 
   private deadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string } | undefined {

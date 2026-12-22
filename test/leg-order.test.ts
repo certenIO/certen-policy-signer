@@ -113,7 +113,7 @@ describe('C06-A8: the order is judged before an approve', () => {
     it(`refused, unreadable: ${name}`, async () => {
       expect(legOrderRefusal(tx)?.lastError).toBe('header_metadata_unreadable');
       const r = await approveOnce(tx);
-      expect({ status: r.status, lastError: r.lastError, votes: r.votes.length, asked: r.asked.length }).toEqual({ status: 'rejected', lastError: HASH_CHECK_NAME[name], votes: 0, asked: 0 });
+      expect({ status: r.status, lastError: r.lastError, votes: r.votes.length, asked: r.asked.length }).toEqual({ status: 'discovered', lastError: HASH_CHECK_NAME[name], votes: 0, asked: 0 }); // open, not a verdict
     });
   }
   for (const [name, tx] of fine) {
@@ -155,14 +155,14 @@ describe('C06-A8: without metadata, byte for byte as before', () => {
   for (const [name, tx, nowS] of unorderedCases()) {
     it(`${name}, asked under the golden's hash: refused by the hash check, nothing asked, no vote`, async () => {
       const out = await approveOnce(tx, nowS, 'approve', false, ORDER_TX);
-      expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'rejected', lastError: 'transaction_hash_mismatch', votes: [], asked: [] });
+      expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'discovered', lastError: 'transaction_hash_mismatch', votes: [], asked: [] });
     });
     it(`${name}, asked honestly: the same vote envelope, policy request, display and summary hash`, async () => {
       const g = golden.cases[name] as { asked: unknown };
       const hash = orderTxOf(tx);
       const out = await approveOnce(tx, nowS);
       if (name === 'a kernel intent with an empty metadata member') {
-        expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'rejected', lastError: 'transaction_body_not_canonical', votes: [], asked: [] });
+        expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'discovered', lastError: 'transaction_body_not_canonical', votes: [], asked: [] });
         expect(hash).not.toBe(ORDER_TX);
       } else {
         expect(JSON.stringify(scrub(out, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));

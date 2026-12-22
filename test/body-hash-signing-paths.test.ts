@@ -113,7 +113,7 @@ describe('T-10: a node that shows another body gets no signature on any signing 
         const r = rig(hashOf(c.signed), c.shown, p);
         const out = await r.run();
         expect({ submitted: r.acc.submissions.length + r.gw.submitted.length, askedGateway: r.gw.asked.length, status: out.status, lastError: out.lastError })
-          .toEqual({ submitted: 0, askedGateway: 0, status: 'rejected', lastError: 'transaction_hash_mismatch' });
+          .toEqual({ submitted: 0, askedGateway: 0, status: 'discovered', lastError: 'transaction_hash_mismatch' }); // open: read again later
       });
       it(`near miss: ${c.name}; ${path}: an honest node is served as before`, async () => {
         const r = rig(hashOf(c.shown), c.shown, p);
@@ -142,7 +142,7 @@ describe('T-10: a node that shows another body gets no signature on any signing 
     const t = OTHER_BODIES[1]!.shown;
     const r = rig(hashOf(t), { ...t, body: { ...t.body, memo2: 'x' } }, PATHS['approve, the organisation key signs']!);
     const out = await r.run();
-    expect({ n: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ n: 0, status: 'rejected', lastError: 'transaction_body_not_canonical' });
+    expect({ n: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ n: 0, status: 'discovered', lastError: 'transaction_body_not_canonical' });
   });
 });
 
