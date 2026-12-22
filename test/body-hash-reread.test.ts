@@ -12,6 +12,7 @@ import { intentBody, PRINCIPAL } from './support/binding-fixtures.js';
 import { NOW_S, rig, txOf } from './support/binding-rig.js';
 import type { NotifyPayload } from '../src/notify.js';
 import type { Decision } from '../src/types.js';
+import { metrics } from '../src/metrics.js';
 import { MockAccumulateClient } from '../src/accumulate/client.js';
 import { Resolver } from '../src/resolver.js';
 import { DecoderRegistry } from '../src/decode/registry.js';
@@ -61,13 +62,18 @@ describe('T-10: a read that does not hash leaves the request open', () => {
   it('body A again and again: open, counted, backed off, alarmed by name from the third, never final', async () => {
     const w = world(approve);
     const waits: number[] = [];
+    const firsts = new Set<number>();
+    const counted = () => Number(/signer_unproven_reads_total (\d+)/.exec(metrics.render())?.[1] ?? 0);
+    const before = counted();
     for (let i = 1; i <= 7; i++) {
       const row = await w.r.handle();
+      firsts.add(row.unprovenReads!.firstAt);
       expect({ status: row.status, count: row.unprovenReads?.count, lastError: row.lastError }).toEqual({ status: 'discovered', count: i, lastError: 'transaction_hash_mismatch' });
       waits.push((row.unprovenReads!.nextReadAt - row.unprovenReads!.lastAt) / 1000);
       w.after(waits[waits.length - 1]! + 1);
     }
     expect(waits).toEqual([30, 60, 120, 240, 480, 900, 900]);
+    expect({ firstAt: [...firsts], counted: counted() - before }).toEqual({ firstAt: [NOW_S * 1000], counted: 7 });
     expect(w.lines.filter((l) => l['alarm'] === 'transaction_hash_mismatch').map((l) => l['count'])).toEqual([3, 4, 5, 6, 7]);
     expect(w.lines.filter((l) => l['alarm'] === 'transaction_hash_mismatch').every((l) => l['level'] === 50)).toBe(true);
     expect({ asked: w.r.policy.calls.length, heard: w.heard.length, votes: w.r.acc.submissions.length, receipt: await w.r.store.getReceipt(H) })
@@ -107,16 +113,48 @@ describe('T-10: a read that does not hash leaves the request open', () => {
     expect(await w.r.store.getReceipt(H)).toBeUndefined();
   });
 
-  it('a transaction made final by another authority, returned as body A: not judged, nothing asked or stored; judged once a read hashes', async () => {
+  // A final chain status ends the request whatever the body hash, as not_found always has (on the node's word): never signed, never judged.
+  for (const [name, mark, chainStatus] of [
+    ['executed', { executed: true }, 'executed'],
+    ['expired', { expired: true }, 'expired'],
+    ['rejected by another authority', { failed: true, status: 'rejected' }, 'rejected'],
+    ['failed', { failed: true, status: 'failed' }, 'failed'],
+  ] as const) {
+    it(`final (${name}) with a body that does not hash: ends final, not judged, nothing asked, notified, stored or signed`, async () => {
+      const w = world(() => ({ decision: 'deny', reason: 'FICTIONAL deny' }));
+      w.r.acc.addPending(H, { body: BODY, principal: ACCOUNT, ...mark });
+      const row = await w.r.handle();
+      expect({ status: row.status, lastError: row.lastError, finalUnjudged: { ...row.finalUnjudged, at: 0 }, unproven: row.unprovenReads })
+        .toEqual({ status: 'final', lastError: 'transaction_hash_mismatch', finalUnjudged: { chainStatus, bodyHashed: false, rule: 'transaction_hash_mismatch', at: 0 }, unproven: undefined });
+      expect({ asked: w.r.policy.calls.length, heard: w.heard.length, votes: w.r.acc.submissions.length, receipt: await w.r.store.getReceipt(H), request: await w.r.store.getPolicyRequest(H), nonces: w.r.nonces.list() })
+        .toEqual({ asked: 0, heard: 0, votes: 0, receipt: undefined, request: undefined, nonces: [] });
+      // ended: a later poll does nothing, whatever the node says
+      w.tell.truth();
+      w.after(3600);
+      expect((await w.r.handle()).status).toBe('final');
+      expect(w.r.policy.calls.length).toBe(0);
+    });
+  }
+  it('near miss: final with a body that hashes is judged once (DAX-F213), never signed', async () => {
     const w = world(() => ({ decision: 'deny', reason: 'FICTIONAL deny' }));
-    w.r.acc.addPending(H, { body: BODY, principal: ACCOUNT, failed: true, status: 'rejected' });
-    const row = await w.r.handle();
-    expect({ status: row.status, lastError: row.lastError, asked: w.r.policy.calls.length, heard: w.heard.length, receipt: await w.r.store.getReceipt(H), request: await w.r.store.getPolicyRequest(H) })
-      .toEqual({ status: 'discovered', lastError: 'transaction_hash_mismatch', asked: 0, heard: 0, receipt: undefined, request: undefined });
     w.r.acc.addPending(H, { body: BODY, principal: ACCOUNT, rawTransaction: TRUE_RAW, failed: true, status: 'rejected' });
-    w.after(31);
     const judged = await w.r.handle();
-    expect({ status: judged.status, asked: w.r.policy.calls.length }).toEqual({ status: 'final', asked: 1 });
+    expect({ status: judged.status, asked: w.r.policy.calls.length, votes: w.r.acc.submissions.length, finalUnjudged: judged.finalUnjudged }).toEqual({ status: 'final', asked: 1, votes: 0, finalUnjudged: undefined });
+  });
+  it('a held request on a transaction that turns final with a body that does not hash: the hold is finalised, nothing judged', async () => {
+    const w = world(() => ({ decision: 'pending', reason: 'FICTIONAL review' }) as Decision);
+    w.tell.truth();
+    expect((await w.r.handle()).pending).toBeDefined();
+    w.r.acc.addPending(H, { body: BODY, principal: ACCOUNT, executed: true });
+    w.after(60);
+    const row = await w.r.handle();
+    expect({ status: row.status, pending: row.pending, outcome: row.pendingFinal?.outcome, asked: w.r.policy.calls.length }).toEqual({ status: 'final', pending: undefined, outcome: 'gone:executed', asked: 1 });
+  });
+  it('not_found ends the request as before (expired), with nothing asked', async () => {
+    const w = world(approve);
+    w.r.acc.pending.delete(H);
+    const row = await w.r.handle();
+    expect({ status: row.status, asked: w.r.policy.calls.length, unproven: row.unprovenReads }).toEqual({ status: 'expired', asked: 0, unproven: undefined });
   });
 });
 
@@ -129,8 +167,10 @@ describe('T-10: no decoder reads a body before its hash is checked', () => {
     acc.addPending(H, { body: BODY, principal: ACCOUNT });
     const r = await resolver.resolve({ txHash: H, signerUrl: 'acc://fic-seat.acme/book/1', principal: ACCOUNT });
     expect({ kind: r.kind, rule: r.kind === 'unproven' ? r.refusal.lastError : undefined, decoded: seen }).toEqual({ kind: 'unproven', rule: 'transaction_hash_mismatch', decoded: [] });
-    acc.addPending(H, { body: BODY, principal: ACCOUNT, rawTransaction: TRUE_RAW });
-    expect((await resolver.resolve({ txHash: H, signerUrl: 'acc://fic-seat.acme/book/1', principal: ACCOUNT })).kind).toBe('resolved');
+    // the transaction hashes; its separate `body` member says something else, and is not what is decoded
+    acc.addPending(H, { body: { type: 'sendTokens', to: [{ url: 'acc://fic-payee-a.acme/tokens', amount: '1' }] }, principal: ACCOUNT, rawTransaction: TRUE_RAW });
+    const ok = await resolver.resolve({ txHash: H, signerUrl: 'acc://fic-seat.acme/book/1', principal: ACCOUNT });
+    expect({ kind: ok.kind, bodyType: ok.kind === 'resolved' ? ok.tx.bodyType : undefined }).toEqual({ kind: 'resolved', bodyType: 'writeData' });
     expect(seen).toEqual(['writeData']);
   });
 });

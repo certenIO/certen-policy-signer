@@ -665,6 +665,16 @@ export class Orchestrator {
     let final: VoteNotSubmitted | undefined;
     if (r.kind === 'gone') {
       const row = await store.get(key);
+      // VR C11 T-10: final, but its body does not hash to it. The request ends (final status), never signed and never judged: no engine,
+      // notification, binding or receipt. The row records the chain status and that the body did not hash.
+      if (r.unproven) {
+        logger.warn({ tx: ref.txHash, chainStatus: r.chainStatus, refusal: r.unproven.lastError }, 'transaction is final but its body does not hash to it; ending the request without judging it');
+        return store.update(key, {
+          status: 'final', lastError: r.unproven.lastError,
+          finalUnjudged: { chainStatus: r.chainStatus!, bodyHashed: false, rule: r.unproven.lastError, at: this.now() },
+          ...finaliseHold(row, `gone:${r.reason}`, this.now()),
+        });
+      }
       // Nothing to read (`not_found`): as before.
       if (!r.tx || !r.chainStatus) {
         const status = r.reason === 'executed' ? 'signed' : 'expired';

@@ -578,6 +578,8 @@ export interface SigningRequest {
    * is read again no earlier than `nextReadAt` (ms), with a backoff that grows with `count`. Cleared by a read that hashes.
    */
   unprovenReads?: { count: number; rule: string; firstAt: number; lastAt: number; nextReadAt: number };
+  /** VR C11 T-10: the request ended because the transaction is final, but its body did not hash to it, so it was not judged. */
+  finalUnjudged?: { chainStatus: string; bodyHashed: false; rule: string; at: number };
 }
 
 /** One seat's signature on a human-only seat's page, as read from the chain. */
