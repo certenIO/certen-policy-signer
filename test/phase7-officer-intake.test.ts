@@ -1118,6 +1118,39 @@ describe('G-39: open prepares and proposals are persisted and restored', () => {
     expect(pr.status).toBe(200);
     expect(reads).toBe(1);
   });
+
+  // VR C11 review 6: the officer path reads a status the one way the rest of the signer does (src/accumulate/tx-status.ts).
+  const turned: Array<[string, Record<string, unknown>, number]> = [
+    ['a status not in the Accumulate list (999)', { statusUnknown: 'weird (999)' }, 503],
+    ['a final failure (415 insufficientBalance)', { failed: true, status: 'insufficientBalance' }, 409],
+    ['a final rejection (406 rejected)', { failed: true, status: 'rejected' }, 409],
+  ];
+  for (const [what, flags, submitStatus] of turned) {
+    it(`prepare refuses ${what}: 409, nothing to sign`, async () => {
+      const a = await boot(dir(), { chainOverride: { getPendingTx: async (h: string, pp: string) => ({ ...(await chain.getPendingTx(h, pp)), ...flags }) } });
+      const pr = await prep(a.port, alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect(pr.status).toBe(409);
+      expect(chain.submitted).toHaveLength(0);
+    });
+    it(`submit refuses ${what} read after prepare: ${submitStatus}, nothing submitted (the review 6 probe)`, async () => {
+      let turn = false;
+      const a = await boot(dir(), { chainOverride: { getPendingTx: async (h: string, pp: string) => ({ ...(await chain.getPendingTx(h, pp)), ...(turn ? flags : {}) }) } });
+      const pr = await prep(a.port, alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect(pr.status).toBe(200);
+      turn = true;
+      expect((await sign(a.port, alice, pr.json)).status).toBe(submitStatus);
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+  it('the transaction view reports a final failure and an unknown status by name, not as pending', async () => {
+    let flags: Record<string, unknown> = { failed: true, status: 'insufficientBalance' };
+    const a = await boot(dir(), { chainOverride: { getPendingTx: async (h: string, pp: string) => ({ ...(await chain.getPendingTx(h, pp)), ...flags }) } });
+    const pr1 = await prep(a.port, alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(pr1.json).toMatchObject({ error: 'transaction is failed' });
+    flags = { statusUnknown: 'weird (999)' };
+    const pr2 = await prep(a.port, alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(pr2.json).toMatchObject({ error: 'transaction is status_unknown' });
+  });
 });
 
 describe('G-69 review #2: a human-only page with an accept threshold of 2 needs two people', () => {

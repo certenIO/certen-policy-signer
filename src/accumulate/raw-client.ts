@@ -3,7 +3,7 @@
  * typed client (whose internal circular deps are fragile under bundlers). Version-independent.
  * Signing still uses accumulate.js encoding (see signing.ts); only transport is raw here.
  */
-import { classifyTxStatus } from './tx-status.js';
+import { classifyTxStatus, txReadState } from './tx-status.js';
 import axios, { AxiosInstance } from 'axios';
 import { createHash } from 'node:crypto';
 import { AccumulateClient, AuthorityVote, AuthorityVotes, ChainSignature, PendingTxResult, SignatureRequestEntry, SignerInfo, SubmitResult, TxSignatures } from './client.js';
@@ -223,7 +223,7 @@ export class RawAccumulateClient implements AccumulateClient {
       });
     }
 
-    return { status, delivered: /delivered|executed/i.test(status), signatures };
+    return { status, delivered: classifyTxStatus(rec?.status, rec?.statusNo).cls === 'final_success', signatures };
   }
 
   /**
@@ -269,7 +269,7 @@ export class RawAccumulateClient implements AccumulateClient {
       seen.add(k);
       votes.push(v);
     }
-    return { delivered: /delivered|executed/i.test(status), votes };
+    return { delivered: classifyTxStatus(rec?.status, rec?.statusNo).cls === 'final_success', votes };
   }
 
   async getSignerInfo(signerUrl: string): Promise<SignerInfo> {
@@ -346,7 +346,9 @@ export class RawAccumulateClient implements AccumulateClient {
       const { hash, principal } = splitTxId(id);
       if (!hash) continue;
       const p = await this.getPendingTx(hash, principal || bookUrl).catch(() => ({ found: false } as PendingTxResult));
-      if (p.found && !p.executed && !p.expired && !p.failed) out.push(hash);
+      // An unknown status stays listed so the resolver reads it again, alarms, and never votes (VR C11); a final one is dropped.
+      const st = txReadState(p);
+      if (st === 'pending' || st === 'status_unknown') out.push(hash);
     }
     return [...new Set(out)];
   }

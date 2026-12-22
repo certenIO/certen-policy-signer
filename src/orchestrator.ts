@@ -11,6 +11,7 @@ import { VoteBackend, VoteResult, DirectVoteBackend } from './vote/backend.js';
 import { Notifier, NotifyEvent, NULL_NOTIFIER } from './notify.js';
 import { AttachmentKind, PendingRef, PolicyRequest, Receipt, ResolvedTx, SigningRequest, VoteNotSubmitted } from './types.js';
 import { headerDeadlinePassed } from './accumulate/header.js';
+import { txReadState } from './accumulate/tx-status.js';
 import { withDisplay } from './display.js';
 import { bookOf, resolveWrapperPaths, sameUrl, workKey } from './delegation/path.js';
 import { WrapperRegistry, wrapperOwning } from './registry/wrappers.js';
@@ -535,14 +536,16 @@ export class Orchestrator {
     for (const r of rows) {
       const key = r.workKey ?? r.txHash;
       const p = await accumulate.getPendingTx(r.txHash, r.principal!);
-      if (p.unavailable) continue;
-      if (!p.found) {
+      const st = txReadState(p);
+      // VR C11: an unknown status is not final; wait (the raw client alarmed on it).
+      if (st === 'unavailable' || st === 'status_unknown') continue;
+      if (st === 'not_found') {
         const n = (r.settleAttempts ?? 0) + 1;
         await store.update(key, n >= SETTLE_MAX_MISSING ? { settled: 'failed', settleAttempts: n } : { settleAttempts: n });
         continue;
       }
-      if (p.expired || p.failed) { await store.update(key, { settled: 'failed' }); continue; }
-      if (!p.executed) continue;
+      if (st === 'expired' || st === 'failed') { await store.update(key, { settled: 'failed' }); continue; }
+      if (st !== 'executed') continue;
       if (r.kind === 'wrapper_create') {
         const book = bookOf(r.principal!);
         const entry = await w.registry.get(book);

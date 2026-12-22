@@ -206,6 +206,27 @@ describe('the registry changes only after execution', () => {
     expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBe('failed');
     expect((await d.registry.get(B))?.status).toBe('enrolling');
   });
+
+  // VR C11 review 6: settlement reads a status the one way the rest of the signer does (src/accumulate/tx-status.ts).
+  it('a final failure (415) is settled as failed; a status not in the Accumulate list waits, even beside an executed flag', async () => {
+    const d = setup();
+    TX = addHonest(d.acc, { body: { type: 'updateKeyPage', operation: CREATE_OPS }, principal: B1 });
+    const [row] = await d.o.handleAll({ txHash: TX, signerUrl: TS_PAGE, principal: B1, wrapperBook: B });
+    const p = d.acc.pending.get(TX)!;
+    p.executed = true;
+    p.statusUnknown = 'weird (999)';
+    d.pages[B1] = page(2, { delegate: T }, { delegate: ALICE_BOOK });
+    await d.o.settleEnrolments();
+    expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBeUndefined();
+    expect((await d.registry.get(B))?.status).toBe('enrolling');
+    p.executed = false;
+    delete p.statusUnknown;
+    p.failed = true;
+    p.status = 'insufficientBalance';
+    await d.o.settleEnrolments();
+    expect((await d.store.get(row!.workKey ?? row!.txHash))?.settled).toBe('failed');
+    expect((await d.registry.get(B))?.status).toBe('enrolling');
+  });
 });
 
 describe('seat reconcile on every vote', () => {

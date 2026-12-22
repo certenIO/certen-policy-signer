@@ -38,6 +38,7 @@ import { checkKeyPageChange, KeyPageRefusal, operationsFromKeyPageOps } from '..
 // past the first may be emptied, as the chain allows (keypage-guard.ts checkKeyPageChange opts)
 const GOVERNED = { emptiedLowerPage: 'governed' } as const;
 import { awaitOwnSignature, type SubmitOutcome } from '../accumulate/submit-outcome.js';
+import { txReadState } from '../accumulate/tx-status.js';
 import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
@@ -378,12 +379,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   async function txStatus(hash: string, principal: string): Promise<string> {
     return statusOf(await d.chain.getPendingTx(hash, principal).catch(() => ({ found: false, unavailable: true } as PendingTxResult)));
   }
+  // VR C11: one reading of a status (src/accumulate/tx-status.ts). Only `pending` may be prepared or signed; a final status (executed, expired,
+  // failed) ends unsigned; a status not in Accumulate's list is never signed and is alarmed by name.
   function statusOf(p: PendingTxResult): string {
-    if (p.unavailable) return 'unknown';
-    if (!p.found) return 'not_found';
-    if (p.executed) return 'executed';
-    if (p.expired) return 'expired';
-    return 'pending';
+    const st = txReadState(p);
+    if (st === 'status_unknown') d.logger.error({ alarm: 'transaction_status_unknown', status: p.statusUnknown }, 'officer intake: the node reported a status not in the Accumulate status list; not signing');
+    return st === 'unavailable' ? 'unknown' : st;
   }
 
   /**
@@ -760,8 +761,13 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     let pendingPrincipal: string | undefined;
     if (rec.kind === 'transaction') {
       const p = await d.chain.getPendingTx(rec.txHash, rec.principal);
-      if (p.unavailable) return send(res, 503, { error: 'transaction state unreadable; nothing submitted' });
-      if (!p.found || p.executed || p.expired || !p.rawTransaction) {
+      const st = txReadState(p);
+      if (st === 'unavailable') return send(res, 503, { error: 'transaction state unreadable; nothing submitted' });
+      if (st === 'status_unknown') {
+        d.logger.error({ audit: 'officer_signature_status_unknown', alarm: 'transaction_status_unknown', status: p.statusUnknown, ref: rec.ref, keyHash: rec.keyHash }, 'officer signature not submitted: the node reported a status not in the Accumulate status list');
+        return send(res, 503, { error: `transaction_status_unknown: ${p.statusUnknown}; nothing submitted` });
+      }
+      if (st !== 'pending' || !p.rawTransaction) {
         d.logger.warn({ audit: 'officer_signature_not_pending', ref: rec.ref, keyHash: rec.keyHash }, 'officer signature not submitted: transaction no longer pending');
         return send(res, 409, { error: 'transaction is no longer pending; nothing submitted' });
       }

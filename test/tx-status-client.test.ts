@@ -76,4 +76,51 @@ describe('the raw client and the resolver, per class', () => {
     expect((await node('insufficientBalance', undefined).resolve()).kind).toBe('gone');
     expect((await node(undefined, undefined).resolve()).kind).toBe('resolved');
   });
+  it('a status number given as a decimal string decides like a number', async () => {
+    const p = await node('pending', '415' as unknown as number).client.getPendingTx(T.txHash, ACCOUNT);
+    expect({ failed: p.failed, status: p.status }).toEqual({ failed: true, status: 'insufficientBalance' });
+  });
+});
+
+// VR C11 review 6: every other place that reads a transaction status uses the same list.
+function sigNode(rec: Record<string, unknown>) {
+  const client = new RawAccumulateClient('http://127.0.0.1:1', pino({ level: 'silent' }));
+  (client as unknown as { query: () => Promise<unknown> }).query = async () => ({ recordType: 'message', ...rec, signatures: { records: [] } });
+  return client;
+}
+describe('the signature readers decide "delivered" by the status list', () => {
+  const cases: Array<[string, Record<string, unknown>, boolean]> = [
+    ['201 delivered', { status: 'delivered', statusNo: 201 }, true],
+    ['the number decides over a pending name', { status: 'pending', statusNo: 201 }, true],
+    ['415 insufficientBalance', { status: 'insufficientBalance', statusNo: 415 }, false],
+    ['406 rejected', { status: 'rejected', statusNo: 406 }, false],
+    ['a name not in the list ("executed")', { status: 'executed' }, false],
+    ['202 pending', { status: 'pending', statusNo: 202 }, false],
+  ];
+  for (const [what, rec, delivered] of cases) {
+    it(`${what}: delivered ${delivered}, in getTxSignatures and getAuthoritySignatures`, async () => {
+      expect((await sigNode(rec).getTxSignatures(T.txHash, ACCOUNT)).delivered).toBe(delivered);
+      expect((await sigNode(rec).getAuthoritySignatures(T.txHash, ACCOUNT)).delivered).toBe(delivered);
+    });
+  }
+});
+
+describe('the signature-chain listing keeps pending and unknown-status transactions, and drops final ones', () => {
+  it('pending and unknown stay listed (the resolver alarms and never votes); 415, 406, 407 and 201 are dropped', async () => {
+    const H = (n: number) => n.toString(16).padStart(64, '0');
+    const states: Record<string, Record<string, unknown>> = {
+      [H(1)]: { found: true, executed: false, expired: false },
+      [H(2)]: { found: true, executed: false, expired: false, statusUnknown: 'weird (999)' },
+      [H(3)]: { found: true, executed: false, expired: false, failed: true, status: 'insufficientBalance' },
+      [H(4)]: { found: true, executed: false, expired: false, failed: true, status: 'rejected' },
+      [H(5)]: { found: true, executed: false, expired: true },
+      [H(6)]: { found: true, executed: true, expired: false },
+    };
+    const client = new RawAccumulateClient('http://127.0.0.1:1', pino({ level: 'silent' }));
+    (client as unknown as { query: () => Promise<unknown> }).query = async () => ({
+      records: Object.keys(states).map((h) => ({ value: { message: { type: 'signatureRequest', txID: `acc://${h}@fic-payer.acme/tokens` } } })),
+    });
+    (client as unknown as { getPendingTx: (h: string) => Promise<unknown> }).getPendingTx = async (h: string) => states[h];
+    expect((await client.listPendingViaSignatureChain('acc://fic-seat.acme/book')).sort()).toEqual([H(1), H(2)]);
+  });
 });

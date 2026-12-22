@@ -73,3 +73,20 @@ export function classifyTxStatus(status: unknown, statusNo: unknown): TxStatus {
   const k = BY_NAME.get(name.toLowerCase());
   return k ? { cls: k.cls, name: k.name, code: k.code } : { cls: 'unknown', name, code: null };
 }
+
+/**
+ * What one `getPendingTx` read says, for every caller that acts on it (resolver, officer intake, enrolment settlement, the pending listings).
+ * The raw client sets the flags from `classifyTxStatus`; this is the single reading of those flags. `status_unknown` is never signed and is
+ * alarmed; `executed`, `expired` and `failed` are final and end unsigned; `unavailable` is asked again; only `pending` may take a vote.
+ */
+export type TxReadState = 'unavailable' | 'not_found' | 'status_unknown' | 'executed' | 'expired' | 'failed' | 'pending';
+
+export function txReadState(p: { found: boolean; unavailable?: boolean; statusUnknown?: string; executed?: boolean; expired?: boolean; failed?: boolean }): TxReadState {
+  if (p.unavailable) return 'unavailable';
+  if (!p.found) return 'not_found';
+  if (p.statusUnknown !== undefined) return 'status_unknown';
+  if (p.executed) return 'executed';
+  if (p.expired) return 'expired';
+  if (p.failed) return 'failed';
+  return 'pending';
+}

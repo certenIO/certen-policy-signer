@@ -1,5 +1,6 @@
 /** Accumulate client interface + an in-memory mock for tests. */
 import { ExtractedHeader, extractTxHeader } from './header.js';
+import { txReadState } from './tx-status.js';
 
 export interface PendingTxResult {
   found: boolean;
@@ -218,6 +219,8 @@ export interface AccumulateClient {
 /* ------------------------------------------------------------------ */
 
 export interface MockPending {
+  /** VR C11: a status not in Accumulate's list, as the raw client reports it. */
+  statusUnknown?: string;
   rawTransaction?: unknown;
   body: { type: string; [k: string]: unknown };
   principal: string;
@@ -253,15 +256,16 @@ export class MockAccumulateClient implements AccumulateClient {
       expired: p.expired,
       ...(p.failed ? { failed: true } : {}),
       ...(p.status ? { status: p.status } : {}),
+      ...(p.statusUnknown !== undefined ? { statusUnknown: p.statusUnknown } : {}),
     };
   }
   async getSignerInfo(): Promise<SignerInfo> { return { ...this.signer }; }
   async listPendingForSigner(_signerUrl?: string): Promise<string[]> {
-    return [...this.pending.entries()].filter(([, p]) => !p.executed && !p.expired && !p.failed).map(([h]) => h);
+    return [...this.pending.entries()].filter(([, p]) => ['pending', 'status_unknown'].includes(txReadState({ found: true, ...p }))).map(([h]) => h);
   }
   /** Every live pending tx, with its principal: the mock does not model per-account lists. */
   async listPendingForAccount(_url?: string): Promise<Array<{ txHash: string; principal: string }>> {
-    return [...this.pending.entries()].filter(([, p]) => !p.executed && !p.expired && !p.failed).map(([txHash, p]) => ({ txHash, principal: p.principal }));
+    return [...this.pending.entries()].filter(([, p]) => ['pending', 'status_unknown'].includes(txReadState({ found: true, ...p }))).map(([txHash, p]) => ({ txHash, principal: p.principal }));
   }
   /** Mock has no signature chain; discovery is exercised via listPendingForSigner. */
   async listPendingViaSignatureChain(): Promise<string[]> { return []; }
