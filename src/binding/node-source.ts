@@ -34,6 +34,7 @@
 import type { AccountHistory, DataEntry, KeyPageInfo } from '../core/reader.js';
 import { entryBlockIndex, minorBlockTime } from '../core/block-time.js';
 import { mainChainEntryOf } from '../core/main-chain-entry.js';
+import { classifyTxStatus } from '../accumulate/tx-status.js';
 
 export type ChainQuery = (scope: string, query?: unknown) => Promise<any>;
 /** counts the node queries made on behalf of one caller (one evaluation) */
@@ -168,8 +169,9 @@ export function createNodeSource(query: ChainQuery): NodeSource {
         const e = mainChainEntryOf(rec);
         if (e.kind === 'other') continue;
         if (e.kind === 'malformed') return null;
-        // a WriteData that is on the chain but was not delivered is not an entry, and is not skipped either: the account cannot be read exactly
-        if (rec?.value?.status !== 'delivered') return null;
+        // a WriteData that is on the chain but was not delivered is not an entry, and is not skipped either: the account cannot be read exactly.
+        // Delivered is read as on every other status read: the status number decides, the name only when the number is absent.
+        if (classifyTxStatus(rec?.value?.status, rec?.value?.statusNo).cls !== 'final_success') return null;
         found.push({ txId: e.txId, elements: e.elements, minor: entryBlockIndex(rec) });
       }
       // one block query per distinct executing block (the read cache bounds how many run at once)
