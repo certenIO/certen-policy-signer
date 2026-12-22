@@ -23,14 +23,16 @@ import { makeValueCeilingGuard } from '../src/guard.js';
 import { Metrics } from '../src/metrics.js';
 import { loadConfig } from '../src/config.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const SIGNER = 'acc://demo-org.acme/book/1';
 
 function denyPipeline(submitFails: boolean) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, {
+  TX = addHonest(acc, {
     body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] },
     principal: 'acc://alice.acme/tokens',
   });
@@ -118,7 +120,7 @@ describe('a leg whose amount cannot be read is not a leg under the ceiling', () 
 
   it('the guard the daemon actually uses gets the count', async () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: intent({ amountWei: '10', to: '0xa' }, { amountEth: '0.5' }) as any, principal: 'acc://a.acme/data' });
+    TX = addHonest(acc, { body: intent({ amountWei: '10', to: '0xa' }, { amountEth: '0.5' }) as any, principal: 'acc://a.acme/data' });
     const store = new MemoryStore();
     const policy = new MockPolicyClient({ decision: 'approve' });
     const orch = new Orchestrator({ pauses: NO_PAUSES,
@@ -158,7 +160,7 @@ describe('metrics stay scrapeable when a family gains a second label set', () =>
 describe('an unreachable node is not evidence that a transaction is gone', () => {
   const pipeline = () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, {
+    TX = addHonest(acc, {
       body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] },
       principal: 'acc://alice.acme/tokens',
     });

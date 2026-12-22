@@ -18,9 +18,11 @@ import type { Decision } from '../src/types.js';
 import type { VoteBackend } from '../src/vote/backend.js';
 import { rig as boundRig } from './support/binding-rig.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { hashOf } from './support/honest-tx.js';
 import { K2_NOT_AFTER, MAGIC, NOW_S, k2Tx, kernelItems, kernelTx, undecodable, writeOf, type RawTx } from './support/kernel-entry.js';
 
 const PAGE = 'acc://fic-seat.acme/book/1';
+/** The node is honest: it is asked for a body by the body's own hash (VR C11 T-10). */
 const TX = 'c9'.repeat(32);
 const key = (b: number) => new LocalSigner(new Uint8Array(32).fill(b));
 
@@ -51,14 +53,19 @@ const APPROVING: Record<string, Policy> = {
 
 function rig(tx: RawTx, p: Policy, nowS = NOW_S, votes?: VoteBackend, clock: () => number = () => nowS * 1000) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { rawTransaction: tx, body: tx.body, principal: String(tx.header['principal'] ?? '') });
+  // A body no encoder can hash cannot be held by an honest node; it is asked for under a hash of its own.
+  let txHash = TX;
+  try { txHash = hashOf(tx); } catch { /* unencodable: kept under TX */ }
+  acc.addPending(txHash, { rawTransaction: tx, body: tx.body, principal: String(tx.header['principal'] ?? '') });
   const store = new MemoryStore();
   const orch = new Orchestrator({
     pauses: NO_PAUSES, accumulate: acc, keyring: p.keyring ?? singleKeyring(key(7), PAGE), policy: new MockPolicyClient(p.reply), store, resolver: new Resolver(acc),
-    logger: pino({ level: 'silent' }), now: clock, ...(p.guard ? { guard: p.guard } : {}), ...(p.humanOnly ? { humanOnlyPages: [PAGE] } : {}),
-    ...(votes ? { votes } : {}), ...(p.options ? { options: p.options } : {}),
+    logger: pino({ level: 'silent' }), now: clock, ...(p.humanOnly ? { humanOnlyPages: [PAGE] } : {}),
+    ...(votes ? { votes } : {}),
+    // The guard is an orchestrator option; given at the top level (as until VR C11) it was never consulted.
+    ...(p.options || p.guard ? { options: { ...(p.options ?? {}), ...(p.guard ? { guard: p.guard } : {}) } } : {}),
   });
-  return { acc, store, run: () => orch.handle({ txHash: TX, signerUrl: PAGE, ...(p.delegators ? { delegators: p.delegators } : {}) }) };
+  return { acc, store, txHash, run: () => orch.handle({ txHash, signerUrl: PAGE, ...(p.delegators ? { delegators: p.delegators } : {}) }) };
 }
 /** No signature left the signer, and none is asked of a person. */
 async function expectRefused(tx: RawTx, p: Policy, lastError: string, status: string, nowS = NOW_S) {
@@ -125,7 +132,7 @@ describe('C01-A9: the decisions that are not an approval', () => {
     it(`${name}, engine denies, reject votes on: the reject vote is still cast (it can only end the transaction)`, async () => {
       const r = rig(tx, { reply: () => ({ decision: 'deny', reason: 'no' }), options: { submitRejectVote: true } });
       expect((await r.run()).status).toBe('rejected');
-      expect((await r.store.getReceipt(TX))?.vote).toBe('reject');
+      expect((await r.store.getReceipt(r.txHash))?.vote).toBe('reject');
       expect(r.acc.submissions).toHaveLength(1);
     });
     it(`${name}, engine pending or failing: nothing is signed`, async () => {
@@ -144,7 +151,7 @@ describe('C01-A9: the decisions that are not an approval', () => {
   it('the receipt names the refusal, the leg window and the engine decision', async () => {
     const r = rig(late, APPROVING['engine approves']!);
     await r.run();
-    const receipt = await r.store.getReceipt(TX);
+    const receipt = await r.store.getReceipt(r.txHash);
     expect(receipt).toMatchObject({ decision: 'approve', policyEvidence: { blockedBy: 'leaf_expiry_passed', legDeadline: new Date((NOW_S - 1) * 1000).toISOString() } });
     expect(receipt?.vote).toBeUndefined();
   });
@@ -156,8 +163,6 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
   const cases: Array<[string, RawTx, number?]> = [
     ['plain text', writeOf([hex('hello')])],
     ['bytes that are no text', writeOf(['00ff00ff'])],
-    ['an item that is not hex', writeOf(['zz'])],
-    ['an empty entry', writeOf([])],
     ['one item of 64 bytes', writeOf(['ab'.repeat(64)])],
     ['text that mentions the magic, not at its start', writeOf([hex('see CERTEN-KERNEL-INDEX')])],
     ['the kernel memo without the magic', writeOf([hex('note')], undefined, { memo: 'CERTEN_KERNEL_V1' })],
@@ -165,7 +170,6 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
     ['a kernel payload without its index', writeOf([kernelItems([{ notAfter: NOW_S }])[1]!])],
     ['a CERTEN_INTENT before its deadline', intent, 1_795_919_859],
     ['a key page update', { header: { principal: 'acc://fic.acme/book/9' }, body: { type: 'updateAccountAuth', operations: [] } }],
-    ['an unknown body type', { header: { principal: 'acc://fic.acme/x' }, body: { type: 'somethingNew' } }],
   ];
   for (const [name, tx, nowS] of cases) {
     it(`${name}: an approval is signed as before`, async () => {
@@ -173,5 +177,24 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
       expect((await r.run()).status).toBe('signed');
       expect(r.acc.submissions).toHaveLength(1);
     });
+  }
+  // VR C11 T-10: until then these three were signed. None of them can be shown to be the transaction the signature names: the encoder reads 'zz' as
+  // zero bytes (so the body shown is not the body hashed), cannot encode an entry with no items, and does not know the body type. Each is now refused
+  // by name, under every approving policy, with nothing signed.
+  const unprovable: Array<[string, RawTx, string]> = [
+    ['an item that is not hex', writeOf(['zz']), 'transaction_body_not_canonical'],
+    ['an empty entry', writeOf([]), 'transaction_hash_unverifiable'],
+    ['an unknown body type', { header: { principal: 'acc://fic.acme/x' }, body: { type: 'somethingNew' } }, 'transaction_hash_unverifiable'],
+  ];
+  for (const [name, tx, error] of unprovable) {
+    for (const [policy, p] of Object.entries(APPROVING)) {
+      it(`${name}, ${policy}: refused by name (${error}), nothing signed`, async () => {
+        let ask = 'c9'.repeat(32);
+        try { ask = hashOf(tx); } catch { /* unencodable */ }
+        const r = rig(tx, p);
+        const out = await r.run();
+        expect({ ask: r.txHash, votesCast: r.acc.submissions.length, status: out.status, lastError: out.lastError }).toEqual({ ask, votesCast: 0, status: 'rejected', lastError: error });
+      });
+    }
   }
 });

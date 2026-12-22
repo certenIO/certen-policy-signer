@@ -5,7 +5,8 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
-import { MAGIC, kernelTx, writeOf } from './support/kernel-entry.js';
+import { MAGIC, kernelTx, payPayload, writeOf } from './support/kernel-entry.js';
+import { hashOf } from './support/honest-tx.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import http from 'node:http';
 import { createHash, verify as nodeVerify, createPublicKey, webcrypto } from 'node:crypto';
@@ -99,7 +100,13 @@ const TREASURY_P1 = 'acc://fdb-treasury-tcl1.acme/book/1';
 const ISSUANCE_P1 = 'acc://fdb-issuance-tcl1.acme/book/1';
 const BOARD_P1 = 'acc://fdb-board-tcl1.acme/book/1';
 const PRINCIPAL = 'acc://harbor-mfg-tcl1.acme/data';
-const TX = 'c0ffee00'.repeat(8);
+const DEFAULT_BODY = { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } };
+/** The transaction each test starts with, under the hash of its body as an honest node holds it (VR C11 T-10). */
+const DEFAULT_TX = hashOf({ header: { principal: PRINCIPAL }, body: DEFAULT_BODY });
+/** The transaction the test put on the node: DEFAULT_TX, or the one putTx put there last. */
+let TX = DEFAULT_TX;
+/** The add-delegate change the governance route submits for consent, under its own hash. */
+const CONSENT_TX = hashOf({ header: { principal: ISSUANCE_P1 }, body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: 'acc://fdb-treasury-tcl1.acme/book' } }] } });
 
 interface Officer { priv: webcrypto.CryptoKey; spki: Uint8Array; keyHash: string }
 async function newOfficer(): Promise<Officer> {
@@ -148,7 +155,9 @@ class FakeChain implements IntakeChain {
     const hash = String(s.transactionHash);
     // A newly originated transaction (a proposal) becomes pending at its principal.
     const t0 = envelope.transaction?.[0];
-    if (t0?.header?.initiator && !this.pending.has(hash)) this.pending.set(hash, { principal: String(t0.header.principal), body: t0.body });
+    // ... with its whole header, as a node returns it (VR C11 T-10: the body read back must hash to the transaction).
+    // (as JSON, the way a node returns it: the submitted envelope may hold encoder objects such as URLs)
+    if (t0?.header?.initiator && !this.pending.has(hash)) { const { principal: _p, ...header } = JSON.parse(JSON.stringify(t0.header)); this.pending.set(hash, { principal: String(t0.header.principal), body: JSON.parse(JSON.stringify(t0.body)), header }); }
     if (this.land) {
       const list = this.sigs.get(hash) ?? [];
       list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators, hops, signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
@@ -156,6 +165,18 @@ class FakeChain implements IntakeChain {
     }
     return { ok: true };
   }
+}
+
+/**
+ * Put `body` (with any further header fields) on the node at PRINCIPAL under its own hash, give the console a request for it, and make it TX
+ * (VR C11 T-10: an honest node holds a transaction under the hash of its body, so another body is another transaction).
+ */
+async function putTx(body: { type: string; [k: string]: unknown }, header: Record<string, unknown> = {}): Promise<string> {
+  // a transaction no encoder can hash cannot be held by an honest node: it is put under a hash of its own, and refused by name when signed
+  try { TX = hashOf({ header: { principal: PRINCIPAL, ...header }, body }); } catch { TX = 'f1'.repeat(32); }
+  chain.pending.set(TX, { principal: PRINCIPAL, body, header });
+  await store.savePolicyRequest(withDisplay({ requestId: `r-${TX.slice(0, 8)}`, txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+  return TX;
 }
 
 function listen(s: http.Server): Promise<number> {
@@ -207,7 +228,8 @@ beforeEach(async () => {
   chain.pages.set(TREASURY_P1.toLowerCase(), { version: 2, threshold: 1, keys: [{ publicKeyHash: tess.keyHash }] });
   chain.pages.set(ISSUANCE_P1.toLowerCase(), { version: 5, threshold: 1, keys: [{ publicKeyHash: 'dd'.repeat(32) }, { delegate: 'acc://fdb-treasury-tcl1.acme/book' }] });
   chain.pages.set(BOARD_P1.toLowerCase(), { version: 7, threshold: 2, keys: [{ publicKeyHash: alice.keyHash }, { publicKeyHash: bob.keyHash }, { publicKeyHash: 'bb'.repeat(32) }] });
-  chain.pending.set(TX, { principal: PRINCIPAL, body: { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } } });
+  TX = DEFAULT_TX;
+  chain.pending.set(TX, { principal: PRINCIPAL, body: DEFAULT_BODY });
   store = new MemoryStore();
   await store.savePolicyRequest(withDisplay({ requestId: 'r1', txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: 'writeData' }));
   intake = createOfficerIntake({
@@ -222,7 +244,7 @@ beforeEach(async () => {
     governanceKey: GOV_KEY, pages: () => [ISSUANCE_P1], readPage: chain.readPage,
     applyKeyPageOp: async (op) => {
       const st = await chain.readPage(ISSUANCE_P1);
-      const r: KeyPageResult = { ok: true, op: op.op, submitted: ['ab'.repeat(32)], before: st, after: st, awaitingConsent: true };
+      const r: KeyPageResult = { ok: true, op: op.op, submitted: [CONSENT_TX], before: st, after: st, awaitingConsent: true };
       awaitingOps.push(r);
       return r;
     },
@@ -459,7 +481,7 @@ describe('consent path: a governance tx awaiting a delegate signature', () => {
     chain.pages.get(ISSUANCE_P1.toLowerCase())!.keys = [{ publicKeyHash: 'dd'.repeat(32) }];
     const g = await call(port, 'POST', '/relay/governance', { ...C, 'x-governance-key': GOV_KEY }, { page: ISSUANCE_P1, operations: [{ type: 'add-delegate', delegate: 'acc://fdb-treasury-tcl1.acme/book' }] });
     expect(g.json).toMatchObject({ status: 'awaiting_consent' });
-    const hash = 'ab'.repeat(32);
+    const hash = CONSENT_TX;
     chain.pending.set(hash, { principal: ISSUANCE_P1, body: { type: 'updateKeyPage', operation: [{ type: 'add', entry: { delegate: 'acc://fdb-treasury-tcl1.acme/book' } }] } });
 
     const path = `/relay/officer/pending/${hash}`;
@@ -677,9 +699,10 @@ describe('proposal intake: claim and signing-page threshold', () => {
 describe('G-65: proposals and officer signatures never carry a change that would brick a page', () => {
   const H = { ...C, 'x-governance-key': GOV_KEY };
   const propose = (page: string, operations: unknown[]) => call(port, 'POST', '/relay/governance/proposal', H, { page, operations, proposer: 'ada (FICTIONAL)' });
-  const GOV_TX = 'ab12'.repeat(16);
+  let GOV_TX = 'ab12'.repeat(16); // set by pendingGovernance: the change under its own hash (VR C11 T-10)
   /** A pending updateKeyPage on HARBOR_P2 (one key, threshold one), viewable by officers. */
   async function pendingGovernance(operation: unknown[], principal = HARBOR_P2) {
+    GOV_TX = hashOf({ header: { principal }, body: { type: 'updateKeyPage', operation } });
     chain.pending.set(GOV_TX, { principal, body: { type: 'updateKeyPage', operation } });
     await store.savePolicyRequest(withDisplay({
       requestId: 'g1', txHash: GOV_TX, account: principal, actionSummary: 'FICTIONAL key-page change', expiresAt: '2026-12-31T00:00:00Z', bodyType: 'updateKeyPage',
@@ -781,7 +804,7 @@ describe('G-65: proposals and officer signatures never carry a change that would
 /* ------------------------------------------------------------------ */
 
 describe('G-69: officer intake on a request stored by a human-only seat', () => {
-  const HTX = '7e'.repeat(32);
+  let HTX = '7e'.repeat(32); // set by decide: the transaction under its own hash (VR C11 T-10)
   /** The orchestrator's view of the fake chain: it asks by signer page, the fake answers by principal. */
   const orchChain = (): AccumulateClient => ({
     getPendingTx: async (h: string) => { const t = chain.pending.get(h); return t ? chain.getPendingTx(h, t.principal) : { found: false }; },
@@ -792,6 +815,7 @@ describe('G-69: officer intake on a request stored by a human-only seat', () => 
   }) as unknown as AccumulateClient;
   /** HARBOR_P1 as a HUMAN-ONLY seat: no key anywhere in this process. */
   async function decide(decision: 'approve' | 'deny', body: unknown = { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, principal = PRINCIPAL) {
+    HTX = hashOf({ header: { principal }, body });
     chain.pending.set(HTX, { principal, body });
     const acc = orchChain();
     const o = new Orchestrator({ pauses: NO_PAUSES,
@@ -1068,9 +1092,10 @@ describe('G-39: open prepares and proposals are persisted and restored', () => {
 });
 
 describe('G-69 review #2: a human-only page with an accept threshold of 2 needs two people', () => {
-  const BTX = '7f'.repeat(32);
+  // its own transaction (the memo makes it another than TX), under its own hash (VR C11 T-10)
+  const BTX = hashOf({ header: { principal: PRINCIPAL, memo: 'FICTIONAL board' }, body: { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } } });
   it('alice landing leaves it awaiting_human with her on the record; bob landing ends it as signed', async () => {
-    chain.pending.set(BTX, { principal: PRINCIPAL, body: { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } } });
+    chain.pending.set(BTX, { principal: PRINCIPAL, body: { type: 'writeData', entry: { type: 'doubleHash', data: ['00'] } }, header: { memo: 'FICTIONAL board' } });
     const acc = {
       getPendingTx: async (h: string) => { const t = chain.pending.get(h); return t ? chain.getPendingTx(h, t.principal) : { found: false }; },
       getSignerInfo: (page: string) => chain.getSignerInfo(page),
@@ -1416,7 +1441,7 @@ describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent w
     return body;
   };
   it('prepare of an approve on the real expired intent is refused by name; a reject is still prepared and submitted (it can only end the transaction)', async () => {
-    chain.pending.set(TX, { principal: PRINCIPAL, body: REAL.transaction.body });
+    await putTx(REAL.transaction.body);
     const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect(a.status).toBe(409);
     expect(a.json).toMatchObject({ error: 'leaf_expiry_passed' });
@@ -1429,7 +1454,7 @@ describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent w
   });
   it('an approve prepared before the deadline is refused at intake once the deadline has passed: nothing submitted', async () => {
     const soon = Math.floor(Date.now() / 1000) + 2;
-    chain.pending.set(TX, { principal: PRINCIPAL, body: withDeadline(soon) });
+    await putTx(withDeadline(soon));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect(prep.status).toBe(200);
     await new Promise((res) => setTimeout(res, 2600));
@@ -1439,7 +1464,7 @@ describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent w
     expect(chain.submitted).toHaveLength(0);
   }, 15_000);
   it('an approve on an intent whose leg deadline is still ahead goes through as before', async () => {
-    chain.pending.set(TX, { principal: PRINCIPAL, body: withDeadline(Math.floor(Date.now() / 1000) + 3600) });
+    await putTx(withDeadline(Math.floor(Date.now() / 1000) + 3600));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect(prep.status).toBe(200);
     const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
@@ -1454,7 +1479,7 @@ describe('EWA-F168: officer intake never submits an APPROVE on a CERTEN intent w
 
 describe('C01-A9: officer intake never submits an APPROVE on a late or undecodable kernel intent', () => {
   const nowS = () => Math.floor(Date.now() / 1000);
-  const put = (tx: { body: any }) => chain.pending.set(TX, { principal: PRINCIPAL, body: tx.body });
+  const put = (tx: { body: any }) => putTx(tx.body);
   const intake = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
 
   for (const [name, error, tx] of [
@@ -1463,25 +1488,42 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
     ['undecodable', 'kernel_intent_undecodable', () => writeOf([MAGIC])],
   ] as const) {
     it(`${name}: the approve is not prepared; a reject is prepared and submitted`, async () => {
-      put(tx());
+      await put(tx());
       const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
       expect({ status: a.status, error: a.json.error }).toEqual({ status: 409, error });
       const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'reject' });
       expect((await intake(r)).status).toBe(200);
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
+  }
+  // By the time the signature comes back, a kernel intent can only have grown late: the same transaction, a later clock. (Until VR C11 this swapped
+  // the body under the hash, which is another transaction: that is now refused by the hash check, as the last test here and the T-10 block show.)
+  for (const [name, legs] of [
+    ['late payment', (end: number) => [{ notAfter: end }]],
+    ['late CONTROL', (end: number) => [{ kind: 2, notAfter: end }]],
+  ] as const) {
     it(`${name} by the time the signature comes back: nothing is submitted`, async () => {
-      put(kernelTx([{ notAfter: nowS() + 3600 }]));
+      await put(kernelTx(legs(nowS() + 2)));
       const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
       expect(prep.status).toBe(200);
-      put(tx());
+      await new Promise((res) => setTimeout(res, 2600));
       const r = await intake(prep);
-      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error });
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'leaf_expiry_passed' });
       expect(chain.submitted).toHaveLength(0);
-    });
+    }, 15_000);
   }
+  it('undecodable by the time the signature comes back (another body under the hash): nothing is submitted', async () => {
+    await put(kernelTx([{ notAfter: nowS() + 3600 }]));
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(prep.status).toBe(200);
+    chain.pending.set(TX, { principal: PRINCIPAL, body: writeOf([MAGIC]).body });
+    const r = await intake(prep);
+    // the body's own refusal is read first; the hash check after it would refuse the same body (transaction_hash_mismatch)
+    expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'kernel_intent_undecodable' });
+    expect(chain.submitted).toHaveLength(0);
+  });
   it('near miss: a kernel intent in its window goes through', async () => {
-    put(kernelTx([{ notAfter: nowS() + 3600 }]));
+    await put(kernelTx([{ notAfter: nowS() + 3600 }]));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect((await intake(prep)).json).toMatchObject({ status: 'landed' });
     expect(chain.submitted).toHaveLength(1);
@@ -1496,16 +1538,15 @@ describe('C06-A8: officer intake never submits an APPROVE on an order it does no
   const nowS = () => Math.floor(Date.now() / 1000);
   const hex = (s: string) => Buffer.from(s, 'latin1').toString('hex');
   const legs = () => [{ chainId: 11155111, notAfter: nowS() + 3600 }, { chainId: 84532, notAfter: nowS() + 7200 }];
-  const put = (metadata: unknown, l = legs()) => chain.pending.set(TX, { principal: PRINCIPAL, body: kernelTx(l).body, header: { metadata } });
+  const put = (metadata: unknown, l = legs()) => putTx(kernelTx(l).body, { metadata });
   const intake = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
 
   for (const [name, error, metadata, l] of [
     ['an unknown order text', 'kernel_order_not_understood', hex('certen-order/2;on-failure=stop'), undefined],
     ['an order with two legs on one chain', 'kernel_order_not_understood', hex('certen-order/1;on-failure=stop'), () => [{ chainId: 84532, notAfter: nowS() + 3600 }, { chainId: 84532, kernel: '0x' + '2b'.repeat(20), notAfter: nowS() + 7200 }]],
-    ['metadata that is not hex', 'header_metadata_unreadable', 'certen-order/1;on-failure=stop', undefined],
   ] as const) {
     it(`${name}: the approve is not prepared; a reject is prepared and submitted`, async () => {
-      put(metadata, l ? l() : legs());
+      await put(metadata, l ? l() : legs());
       const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
       expect({ status: a.status, error: a.json.error }).toEqual({ status: 409, error });
       const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'reject' });
@@ -1513,10 +1554,77 @@ describe('C06-A8: officer intake never submits an APPROVE on an order it does no
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
   }
+  // Metadata that is not hex is not what any node returns: the encoder reads it as other bytes, so no hash can be shown to cover it. Since VR C11
+  // (T-10) neither vote is prepared on it; until then the reject was prepared and submitted.
+  it('metadata that is not hex: the approve is not prepared, and nor is a reject (its hash is unverifiable)', async () => {
+    await put('certen-order/1;on-failure=stop');
+    const a = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect({ status: a.status, error: a.json.error }).toEqual({ status: 409, error: 'header_metadata_unreadable' });
+    const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'reject' });
+    expect({ status: r.status, error: r.json.error, at: r.json.at }).toEqual({ status: 409, error: 'transaction_body_not_canonical', at: '/header/metadata' });
+    expect(chain.submitted).toHaveLength(0);
+  });
   it('an order it understands goes through', async () => {
-    put(hex('certen-order/1;on-failure=continue'));
+    await put(hex('certen-order/1;on-failure=continue'));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
     expect((await intake(prep)).json).toMatchObject({ status: 'landed' });
     expect(chain.submitted).toHaveLength(1);
   });
+});
+
+/* ------------------------------------------------------------------ */
+/* VR C11 T-10: officer intake never hands out or submits a signature on a body that is not the transaction */
+/* ------------------------------------------------------------------ */
+
+describe('T-10: officer intake checks the body hash before the officer signs and before it submits', () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+  const at = (body: { type: string; [k: string]: unknown }) => ({ header: { principal: PRINCIPAL }, body });
+  const lies = () => [
+    {
+      name: 'kernel payment',
+      signed: at(kernelTx([{ notAfter: nowS() + 3600, payload: payPayload('0x' + 'ee'.repeat(20), 10n ** 18n) }]).body),
+      shown: at(kernelTx([{ notAfter: nowS() + 3600, payload: payPayload('0x' + '77'.repeat(20), 1n) }]).body),
+    },
+    {
+      name: 'ordinary token send',
+      signed: at({ type: 'sendTokens', to: [{ url: 'acc://fic-thief.acme/tokens', amount: '1000000' }] }),
+      shown: at({ type: 'sendTokens', to: [{ url: 'acc://fic-friend.acme/tokens', amount: '1' }] }),
+    },
+  ];
+  /** The node holds `body` under `hash`, and the console has a request for `hash`. */
+  const put = async (hash: string, body: { type: string; [k: string]: unknown }) => {
+    chain.pending.set(hash, { principal: PRINCIPAL, body });
+    await store.savePolicyRequest(withDisplay({ requestId: `r-${hash.slice(0, 8)}`, txHash: hash, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+  };
+  const intakeOf = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+
+  for (const lie of lies()) {
+    it(`${lie.name}: a node showing another body gets neither an approve nor a reject prepared`, async () => {
+      const h = hashOf(lie.signed);
+      await put(h, lie.shown.body);
+      for (const vote of ['approve', 'reject']) {
+        const r = await prepare(alice, { ref: h, page: HARBOR_P1, vote });
+        expect({ vote, status: r.status, error: r.json.error }).toEqual({ vote, status: 409, error: 'transaction_hash_mismatch' });
+      }
+      expect(chain.submitted).toHaveLength(0);
+    });
+    it(`${lie.name}: a node that shows another body after the prepare gets nothing submitted`, async () => {
+      const h = hashOf(lie.signed);
+      await put(h, lie.signed.body);
+      const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
+      expect(prep.status).toBe(200);
+      chain.pending.set(h, { principal: PRINCIPAL, body: lie.shown.body });
+      const r = await intakeOf(prep);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_hash_mismatch' });
+      expect(chain.submitted).toHaveLength(0);
+    });
+    it(`near miss: ${lie.name}: an honest node is served as before`, async () => {
+      const h = hashOf(lie.shown);
+      await put(h, lie.shown.body);
+      const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
+      expect(prep.status).toBe(200);
+      expect((await intakeOf(prep)).json).toMatchObject({ status: 'landed' });
+      expect(chain.submitted).toHaveLength(1);
+    });
+  }
 });

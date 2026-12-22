@@ -30,9 +30,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memoryPauseStore } from '../src/binding/pause-store.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const TX2 = 'cd'.repeat(32);
 const TS_BOOK = 'acc://ts.acme/book';
 const TS_PAGE = 'acc://ts.acme/book/1';
@@ -71,7 +73,7 @@ describe('wrapper discovery', () => {
 
   it('end to end: discovered on the wrapper book, voted on the person\'s path', async () => {
     const acc = new WrapperChain();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     acc.pendingOn('acc://p.acme/id', TX, PRINCIPAL);
     acc.approvesThrough(TX, ALICE, [W_ALICE, ORG]);
     const reg = new MemoryWrapperRegistry();
@@ -248,7 +250,7 @@ describe('push with routing hints', () => {
   it('a hint never becomes a path: a pushed wrapper with no recorded approval signs nothing', async () => {
     // The orchestrator re-derives from the votes at the hinted book; see wrapper-path.test.ts "a wrong hint".
     const acc = new WrapperChain();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [] }, principal: PRINCIPAL });
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(9)), TS_PAGE), policy: new MockPolicyClient({ decision: 'approve' }),
       store: new MemoryStore(), resolver: new Resolver(acc), logger: silent,

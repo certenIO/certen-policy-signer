@@ -20,9 +20,11 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { Poller, openRequestsOf } from '../src/poller.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'ab'.repeat(32);
 const TX2 = 'cd'.repeat(32);
 const SEAT_PAGE = 'acc://fdb-risk.acme/book/1';
 const SEAT_BOOK = 'acc://fdb-risk.acme/book';
@@ -85,7 +87,7 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
 
   it('an approval of an executed transaction is recorded as an approval whose vote was not submitted, never as signed', async () => {
     const { acc, store, orch } = rig(new MockPolicyClient({ decision: 'approve', reason: 'within limits' }));
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL, executed: true });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL, executed: true });
     const r = await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL });
     expect(r.status).toBe('final');
     expect(acc.submissions.length).toBe(0);
@@ -97,7 +99,7 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
 
   it('a held decision on a transaction that then ends rejected is closed as final with its hold, without asking the engine again', async () => {
     const { acc, store, orch, policy } = rig(new MockPolicyClient({ decision: 'pending', reason: 'awaiting a person' }));
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     expect((await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL })).status).toBe('awaiting_policy');
     rejectedByPayer(acc);
     const r = await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL });
@@ -111,7 +113,7 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
 
   it('a decided seat whose reject vote could not be submitted before the transaction became final records the decision and the vote not submitted', async () => {
     const { acc, store, orch, policy } = rig(new MockPolicyClient({ decision: 'deny', reason: MISMATCH }));
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     acc.submitQueue = [{ ok: false, code: 'error', error: 'transaction has been rejected' }];
     expect((await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL })).status).toBe('error');
     rejectedByPayer(acc);
@@ -229,7 +231,7 @@ describe('DAX-F213 (lead QA): a human-only seat awaiting a person when the trans
   async function humanRig(o: { decision: 'approve' | 'deny'; chain?: 'readable' | 'unreadable' } = { decision: 'approve' }) {
     const { humanRecordId } = await import('../src/store/store.js');
     const acc = new Chain();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amount: '5' }] }, principal: PRINCIPAL });
     const store = new MemoryStore();
     const policy = new MockPolicyClient({ decision: o.decision, reason: 'FICTIONAL inspection rule' });
     const pageReadable = { ok: o.chain !== 'unreadable' };

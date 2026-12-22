@@ -27,6 +27,8 @@ import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
+import { bodyHashRefusal } from './binding/body-hash.js';
+import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
@@ -896,7 +898,9 @@ export class Orchestrator {
       // had been actively killed. Leave it retryable and write no receipt, as the approve path does.
       let rejectVote: VoteResult | undefined;
       if (rules.submitRejectVote) {
-        const lateReject = this.deadlineRefusal(tx);
+        // VR C11 T-10: a reject is a signature too, and it names the transaction by hash: the body judged must be that transaction.
+        // (Read last, so a refusal the body itself earns keeps its own name.)
+        const lateReject = this.deadlineRefusal(tx) ?? this.bodyRefusal(tx);
         if (lateReject) return this.refuseDeadline(tx, lateReject, decision, bindingInfo);
         // G-69: a human-only seat holds no key; the reject the engine asked for is a person's to cast.
         if (this.isHumanOnly(tx.signerUrl)) return this.awaitHuman(tx, 'reject', decision, bindingInfo);
@@ -933,18 +937,38 @@ export class Orchestrator {
     }
 
     // SR4 local guard (defense-in-depth even if policy approved)
+    // VR C11 T-11 (VC-080): a kernel payment's amounts are read from its payloads, per leg and chain (src/binding/kernel-amounts.ts), and held to the
+    // same ceiling as every other amount. A call that cannot be priced is refused by name: it is never read as zero.
+    const kernel = rules.guard ? kernelPaymentAmounts(tx.rawTransaction) : undefined;
+    if (rules.guard && kernel?.kind === 'unpriced') {
+      const { kind: _k, ...unpriced } = kernel;
+      logger.warn({ tx: ref.txHash, unpriced }, 'local guard: a kernel call cannot be priced; not signing');
+      await this.saveReceipt({
+        ...this.receiptKey(tx), operationId: tx.operationId, decision: 'approve',
+        reason: decision.reason,
+        ...(tx.summary.subject ? { subject: tx.summary.subject.adi } : {}),
+        policyEvidence: { ...(decision.evidence ?? {}), blockedBy: 'kernel_call_unpriced', unpriced },
+        ...bindingInfo,
+      });
+      return store.update(key, { status: 'rejected', lastError: 'kernel_call_unpriced' });
+    }
+    const summaryValues = tx.summary.values?.length ? tx.summary.values : tx.summary.value !== undefined ? [tx.summary.value] : [];
+    const guardValues = kernel?.kind === 'priced' ? [...summaryValues, ...kernel.values] : tx.summary.values;
     if (rules.guard && !rules.guard({
       account: tx.account, summary: tx.summary.action,
-      value: tx.summary.value, values: tx.summary.values, unpricedLegs: tx.summary.unpricedLegs,
+      value: tx.summary.value, values: guardValues, unpricedLegs: tx.summary.unpricedLegs,
     })) {
-      logger.warn({ tx: ref.txHash, values: tx.summary.values, unpricedLegs: tx.summary.unpricedLegs }, 'local guard blocked an approved tx');
+      logger.warn({ tx: ref.txHash, values: guardValues, unpricedLegs: tx.summary.unpricedLegs }, 'local guard blocked an approved tx');
       // Keep the engine's reason and evidence on the record: the receipt must show that the engine
       // approved and WE refused, not merely that something was blocked.
       await this.saveReceipt({
         ...this.receiptKey(tx), operationId: tx.operationId, decision: 'approve',
         reason: decision.reason,
         ...(tx.summary.subject ? { subject: tx.summary.subject.adi } : {}),
-        policyEvidence: { ...(decision.evidence ?? {}), blockedBy: 'local_guard', values: tx.summary.values },
+        policyEvidence: {
+          ...(decision.evidence ?? {}), blockedBy: 'local_guard', values: guardValues,
+          ...(kernel?.kind === 'priced' ? { kernelAmounts: kernel.legs.map(({ leg, chainId, native, tokens }) => ({ leg, chainId, native, tokens })) } : {}),
+        },
         ...bindingInfo,
       });
       return store.update(key, { status: 'rejected', lastError: 'local_guard_block' });
@@ -978,7 +1002,9 @@ export class Orchestrator {
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
     // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
+    // VR C11 T-10: and nothing is approved unless the body every check above judged is the transaction the signature names.
+    // (Read last, so a refusal the body itself earns keeps its own name.)
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? this.bodyRefusal(tx);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
@@ -1026,6 +1052,14 @@ export class Orchestrator {
    */
   private legDeadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
     return legDeadlineRefusal(tx.rawTransaction, this.now());
+  }
+
+  /**
+   * VR C11 T-10: the body the node returned, hashed as Accumulate hashes it, must be the transaction the signature names (src/binding/body-hash.ts).
+   * Read before every cast and before a person is asked to sign; the vote backends read it again before they sign.
+   */
+  private bodyRefusal(tx: ResolvedTx): { lastError: string; reason: string; evidence?: Record<string, unknown> } | undefined {
+    return bodyHashRefusal(tx.txHash, tx.rawTransaction);
   }
 
   private deadlineRefusal(tx: ResolvedTx): { lastError: string; reason: string } | undefined {

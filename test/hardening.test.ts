@@ -26,6 +26,7 @@ import { loadConfig } from '../src/config.js';
 import { logger } from '../src/logger.js';
 import { SigningRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = logger.child({ level: 'silent' });
 let tmp: string;
@@ -184,8 +185,8 @@ describe('SR4 value ceiling gates every leg', () => {
   });
   it('is actually wired into the orchestrator: an over-ceiling leg is not signed', async () => {
     const acc = new MockAccumulateClient();
-    const tx = 'cd'.repeat(32);
-    acc.addPending(tx, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '999999' }] }, principal: 'acc://x.acme/tokens' });
+    // an honest node holds it under the hash of its body (VR C11 T-10)
+    const tx = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '999999' }] }, principal: 'acc://x.acme/tokens' });
     const store = new MemoryStore();
     const orch = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(5))),
@@ -206,8 +207,8 @@ describe('SR8 pause means sign NOTHING', () => {
     const pauses = memoryPauseStore([derivedSeat('acc://o.acme/book/1')]);
     if (paused) await pauses.set({ scope: 'seat', id: derivedSeat('acc://o.acme/book/1'), by: 'seat:fic-operator', reason: 'FICTIONAL: stop signing now' });
     const acc = new MockAccumulateClient();
-    const tx = 'ab'.repeat(32);
-    acc.addPending(tx, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '10' }] }, principal: 'acc://x.acme/tokens' });
+    // an honest node holds it under the hash of its body (VR C11 T-10)
+    const tx = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '10' }] }, principal: 'acc://x.acme/tokens' });
     const store = new MemoryStore();
     const orch = new Orchestrator({
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(3))),

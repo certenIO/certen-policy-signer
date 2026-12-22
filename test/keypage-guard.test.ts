@@ -26,6 +26,7 @@ import { MemoryStore } from '../src/store/store.js';
 import { Resolver } from '../src/resolver.js';
 import { memoryPauseStore } from '../src/binding/pause-store.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const A = 'aa'.repeat(32);
@@ -293,13 +294,13 @@ describe('POST /v1/admin/key-page', () => {
 /* ------------------------------------------------------------------ */
 
 describe('machine vote on a pending updateKeyPage', () => {
-  const TX = 'e7'.repeat(32);
+  let TX = 'e7'.repeat(32); // set by addHonest: an honest node holds the transaction under the hash of its body (VR C11 T-10)
   const PAGE = 'acc://fictional-bank-tcl1.acme/book/2';
   const twoKeys: PageState = { version: 4, threshold: 1, keyHashes: [A, B], entries: [{ keyHash: A, delegate: null }, { keyHash: B, delegate: null }] };
 
   function run(operation: unknown[], o: { readPage?: (p: string) => Promise<PageState>; policy?: PolicyClient; submitRejectVote?: boolean } = {}) {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: { type: 'updateKeyPage', operation }, principal: PAGE });
+    TX = addHonest(acc, { body: { type: 'updateKeyPage', operation }, principal: PAGE });
     const store = new MemoryStore();
     const orchestrator = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(9)), PAGE),
@@ -362,7 +363,7 @@ describe('machine vote on a pending updateKeyPage', () => {
 
   it('a non-governance body is untouched by the guard', async () => {
     const acc = new MockAccumulateClient();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [{ url: 'acc://fictional-payee-tcl1.acme/tokens', amount: '1' }] }, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [{ url: 'acc://fictional-payee-tcl1.acme/tokens', amount: '1' }] }, principal: 'acc://fictional-payer-tcl1.acme/tokens' });
     const read = vi.fn(async () => twoKeys);
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(9)), PAGE),

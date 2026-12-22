@@ -21,9 +21,11 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { Decision, PolicyRequest } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'e4'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'e4'.repeat(32);
 const PAGE = 'acc://fictional-firm.acme/book/1';
 const PRINCIPAL = 'acc://fictional-customer.acme/acceptances';
 const FIRM_BOOK = 'acc://fictional-firm.acme/book';
@@ -44,7 +46,7 @@ function engine(decide: (r: PolicyRequest) => Decision = () => ({ decision: 'app
 
 function rig(rawTransaction: unknown, decide?: (r: PolicyRequest) => Decision, clock?: { t: number }) {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, { rawTransaction, body: acceptanceBody, principal: PRINCIPAL });
+  TX = addHonest(acc, { rawTransaction, body: acceptanceBody, principal: PRINCIPAL });
   const eng = engine(decide);
   const store = new MemoryStore();
   const c = clock ?? { t: NOW };

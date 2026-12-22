@@ -20,9 +20,11 @@ import { Resolver } from '../src/resolver.js';
 import { LocalSigner } from '../src/signer/signer.js';
 import { singleKeyring } from '../src/signer/keyring.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'cd'.repeat(32);
+/** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
+let TX = 'cd'.repeat(32);
 const SIGNER = 'acc://demo-org.acme/book/1';
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -70,7 +72,7 @@ function webhook(url: string, secret?: string) {
 
 function pipeline(notifier = NULL_NOTIFIER, decision: 'approve' | 'deny' = 'approve') {
   const acc = new MockAccumulateClient();
-  acc.addPending(TX, {
+  TX = addHonest(acc, {
     body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] },
     principal: 'acc://alice.acme/tokens',
   });

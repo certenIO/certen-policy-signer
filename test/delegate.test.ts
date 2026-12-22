@@ -10,9 +10,11 @@ import { LocalSigner } from '../src/signer/signer.js';
 import { singleKeyring } from '../src/signer/keyring.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { hashOf } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The node is honest: the transaction is held under the hash of its body (VR C11 T-10). */
+const TX = hashOf({ header: { principal: 'acc://alice.acme/tokens' }, body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '1' }] } });
 const ORG_PAGE = 'acc://ts.acme/book/1';
 const USER_PAGE = 'acc://alice.acme/book/1';
 

@@ -18,6 +18,7 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import { logger } from '../src/logger.js';
 import { PolicyRequest, Decision } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = logger.child({ level: 'silent' });
 
@@ -63,12 +64,12 @@ describe('a policy engine may answer "pending"', () => {
 });
 
 describe('"pending" withholds the signature without recording a failure', () => {
-  const TX = 'cd'.repeat(32);
+  let TX = 'cd'.repeat(32); // set by addHonest: an honest node holds the transaction under the hash of its body (VR C11 T-10)
   const PAGE = 'acc://o.acme/book/1';
 
   /** An orchestrator wired to an engine that returns a fixed decision. */
   function harness(decision: Decision, store = new MemoryStore(), acc = new MockAccumulateClient()) {
-    acc.addPending(TX, {
+    TX = addHonest(acc, {
       principal: 'acc://x.acme/tokens',
       body: { type: 'sendTokens', to: [{ url: 'acc://x.acme/tokens', amount: '10' }] },
     });

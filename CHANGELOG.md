@@ -11,6 +11,12 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Changed (VR C11, body hash and kernel amounts)
+
+- Every vote, approve or reject, is withheld unless the transaction body read from the node encodes to the hash being signed, and is exactly the transaction the encoder reads (no member the encoder drops or reads otherwise). Names: `transaction_hash_mismatch`, `transaction_body_not_canonical` (with `at`, the first path that differs), `transaction_hash_unverifiable` (no encoder reads the body), `transaction_body_missing`, `transaction_body_not_shown`. This holds for machine votes (status `rejected`), the direct and gateway vote backends (`cast: 'none'`), and officer intake at prepare and again before submit (409). Ordinary data writes with an item that is not hex or an empty entry, and unknown body types, are now refused by these names.
+- With `value_ceiling` set, a CERTEN kernel payment's amounts are read from its payloads per leg and chain: the native value of each leg summed, and per token contract the summed amounts of `transfer`, `transferFrom` and `approve`. Each is held to the ceiling like every other amount (`local_guard_block`; the receipt carries `kernelAmounts`). Call data that is none of the three, or not their exact encoding, is refused (`kernel_call_unpriced`, with leg, chain, call, target and reason in the receipt).
+- Migration: none for a transaction a node returns as it is. A policy that relied on a ceiling passing a kernel payment must raise the ceiling or send token moves as one of the three calls.
+
 ### Changed (VR C06-A8, the order of the legs)
 
 - The request header carries `metadata` (the header's metadata, lowercase hex, when set) and `order` (`onFailure`, `text`, `guarantee: "serviced"`, `words`) when the metadata is exactly `certen-order/1;on-failure=stop` or `certen-order/1;on-failure=continue`. The display gains an `Order` pair with the words. The relay's transaction view carries the same two members. New optional request fields: not breaking.

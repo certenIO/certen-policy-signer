@@ -24,7 +24,7 @@ describe('DAX-F216: a bound deny of a definite refusal is cast as the seat\'s re
     expect(row.status, row.lastError).toBe('rejected');
     expect(reject(r)).toEqual(['reject']);
     expect(r.nonces.list()).toEqual([H('nonce-fixed')]);
-    const receipt = await r.store.getReceipt(TX);
+    const receipt = await r.store.getReceipt(r.tx);
     expect(receipt).toMatchObject({ decision: 'deny', vote: 'reject' });
     expect(receipt?.binding).toMatchObject({ grantHash: null, nonce: H('nonce-fixed') });
   });
@@ -40,7 +40,7 @@ describe('DAX-F216: a bound deny of a definite refusal is cast as the seat\'s re
     const r = rig({ body: BASE, rules: grantRules, world: fakeWorld(), submitRejectVote: true, reply: () => ({ decision: 'deny', reason: 'grant_required' }) });
     expect((await r.handle()).lastError).toBe('binding: decision_malformed');
     expect(r.acc.submissions).toHaveLength(0);
-    expect((await r.store.getReceipt(TX))?.policyEvidence).toMatchObject({ reason: 'decision_malformed', detail: 'record_absent' });
+    expect((await r.store.getReceipt(r.tx))?.policyEvidence).toMatchObject({ reason: 'decision_malformed', detail: 'record_absent' });
   });
 
   describe('a payment that names a Grant', () => {

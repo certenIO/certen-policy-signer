@@ -42,6 +42,7 @@ import { createOfficerAuthenticator, OFFICER_AUTH_FAILED } from './auth.js';
 import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } from './crypto.js';
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
 import { legOrderRefusal } from '../binding/leg-order.js';
+import { bodyHashRefusal } from '../binding/body-hash.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -583,6 +584,13 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
           return send(res, refusalStatus(brick), { error: brick.reason, refusal: brick });
         }
       }
+      // VR C11 T-10: the officer is handed this hash to sign only when the body the node holds for it is that transaction, approve or reject.
+      // (Read after the approve checks, so a refusal the body itself earns keeps its own name.)
+      const unproven = bodyHashRefusal(ref.hash, live.rawTransaction);
+      if (unproven) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: unproven.lastError }, `officer prepare refused: ${unproven.lastError}`);
+        return send(res, 409, { error: unproven.lastError, reason: unproven.reason, ...unproven.evidence });
+      }
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
     }
 
@@ -753,6 +761,16 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (brick) {
         d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: brick }, 'officer signature REFUSED: the change would brick the key page; nothing submitted');
         return send(res, refusalStatus(brick), { error: brick.reason, refusal: brick });
+      }
+    }
+
+    // 5c. VR C11 T-10, against the fresh read: the body every check above judged must be the transaction the officer signed. Nothing is submitted
+    // otherwise. (A proposal's transaction is built here from its record, so its hash is its own.)
+    if (rec.kind === 'transaction') {
+      const unproven = bodyHashRefusal(rec.txHash, rawTransaction);
+      if (unproven) {
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: unproven.lastError }, `officer signature REFUSED: ${unproven.lastError}; nothing submitted`);
+        return send(res, 409, { error: unproven.lastError, reason: unproven.reason, ...unproven.evidence });
       }
     }
 

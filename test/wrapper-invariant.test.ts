@@ -23,6 +23,7 @@ import { Notifier, NotifyEvent } from '../src/notify.js';
 import { WrapperChain } from './support/wrapper-chain.js';
 import { MemoryWrapperRegistry } from '../src/registry/wrappers.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { addHonest } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 const B = 'acc://p.acme/id';
@@ -267,14 +268,14 @@ describe('changes to the wrapper itself', () => {
 });
 
 describe('the orchestrator checks the wrapper before asking the engine', () => {
-  const TX = 'ab'.repeat(32);
+  let TX = 'ab'.repeat(32); // set by addHonest: an honest node holds the transaction under the hash of its body (VR C11 T-10)
   const TS_PAGE = 'acc://a-ts.acme/book/1';
   const ORG = 'acc://o.acme/book/1';
 
   function setup(st: ReturnType<typeof VALID>, opts: { principal?: string; body?: { type: string; [k: string]: unknown } } = {}) {
     const acc = new WrapperChain();
     const principal = opts.principal ?? 'acc://o.acme/tokens';
-    acc.addPending(TX, { body: opts.body ?? { type: 'sendTokens', to: [] }, principal });
+    TX = addHonest(acc, { body: opts.body ?? { type: 'sendTokens', to: [] }, principal });
     acc.approvesThrough(TX, 'acc://p.acme/book/1', opts.principal === B1 ? [B1] : [B1, ORG]);
     const events: NotifyEvent[] = [];
     const notifier: Notifier = { emit: (e) => { events.push(e.event); } } as Notifier;
@@ -300,7 +301,7 @@ describe('the orchestrator checks the wrapper before asking the engine', () => {
 
   it('no wrapper check wired: refused, never assumed fine', async () => {
     const acc = new WrapperChain();
-    acc.addPending(TX, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
+    TX = addHonest(acc, { body: { type: 'sendTokens', to: [] }, principal: 'acc://o.acme/tokens' });
     acc.approvesThrough(TX, 'acc://p.acme/book/1', [B1, ORG]);
     const o = new Orchestrator({ pauses: NO_PAUSES,
       accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(9)), TS_PAGE), policy: new MockPolicyClient({ decision: 'approve' }),

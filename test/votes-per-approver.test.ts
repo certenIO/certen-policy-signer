@@ -23,9 +23,11 @@ import { LocalSigner } from '../src/signer/signer.js';
 import { MapKeyring, bookOf, type SigningScope } from '../src/signer/keyring.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { NO_PAUSES } from './support/no-pauses.js';
+import { hashOf } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
-const TX = 'ab'.repeat(32);
+/** The node is honest: the transaction is held under the hash of its body (VR C11 T-10). */
+const TX = hashOf({ header: { principal: 'acc://alice.acme/tokens' }, body: { type: 'sendTokens', to: [{ url: 'acc://alice.acme/tokens', amount: '5000' }] } });
 const PAGE = 'acc://bank.acme/roles/treasury/1';
 const ALICE = 'alice@bank.example';
 const BOB = 'bob@bank.example';

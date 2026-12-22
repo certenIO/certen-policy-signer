@@ -13,7 +13,7 @@ import { extractTxHeader } from '../src/accumulate/header.js';
 import { normalizeTxRecord } from '../src/accumulate/raw-client.js';
 import { legOrderRefusal } from '../src/binding/leg-order.js';
 import { buildDisplay } from '../src/display.js';
-import { approveOnce, unorderedCases } from './support/order-rig.js';
+import { ORDER_TX, approveOnce, orderTxOf, unorderedCases } from './support/order-rig.js';
 import { KERNEL_ACCOUNT, KERNEL_FIXTURES, NOW_S, kernelItems, writeOf, type LegSpec, type RawTx } from './support/kernel-entry.js';
 
 const hex = (s: string): string => Buffer.from(s, 'latin1').toString('hex');
@@ -137,9 +137,29 @@ describe('C06-A8: without metadata, byte for byte as before', () => {
     expect(golden.base).toBe('d948e1d');
     expect(Object.keys(golden.cases)).toEqual(unorderedCases().map(([n]) => n));
   });
+  // VR C11 T-10: the golden was written by asking the node for ORDER_TX, which none of these bodies hashes to. Asked the same way, the engine is asked the
+  // same request byte for byte and no vote is cast (transaction_hash_mismatch). Asked honestly (by the body's own hash), the vote envelope and the request
+  // are the golden's byte for byte, once the hash and the signature it changes are put back. The empty metadata member is not what a node writes (the
+  // encoder drops it), so even asked honestly it is refused by name (transaction_body_not_canonical), with the same request asked.
+  const scrub = (v: unknown, hash: string): unknown =>
+    JSON.parse(JSON.stringify(v).split(hash).join(ORDER_TX), (k, x) => (k === 'signature' && typeof x === 'string' ? '(signature)' : x));
   for (const [name, tx, nowS] of unorderedCases()) {
-    it(`${name}: the same vote envelope, policy request, display and summary hash`, async () => {
-      expect(JSON.stringify(await approveOnce(tx, nowS))).toBe(JSON.stringify(golden.cases[name]));
+    it(`${name}, asked under the golden's hash: the same policy request, display and summary hash, and no vote`, async () => {
+      const g = golden.cases[name] as { asked: unknown };
+      const out = await approveOnce(tx, nowS, 'approve', false, ORDER_TX);
+      expect({ status: out.status, lastError: out.lastError, votes: out.votes }).toEqual({ status: 'rejected', lastError: 'transaction_hash_mismatch', votes: [] });
+      expect(JSON.stringify(out.asked)).toBe(JSON.stringify(g.asked));
+    });
+    it(`${name}, asked honestly: the same vote envelope, policy request, display and summary hash`, async () => {
+      const g = golden.cases[name] as { asked: unknown };
+      const hash = orderTxOf(tx);
+      const out = await approveOnce(tx, nowS);
+      if (name === 'a kernel intent with an empty metadata member') {
+        expect({ status: out.status, lastError: out.lastError, votes: out.votes }).toEqual({ status: 'rejected', lastError: 'transaction_body_not_canonical', votes: [] });
+        expect(JSON.stringify(scrub(out.asked, hash))).toBe(JSON.stringify(g.asked));
+      } else {
+        expect(JSON.stringify(scrub(out, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
+      }
     });
   }
 });

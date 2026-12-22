@@ -68,7 +68,7 @@ describe('DAX-F191: a submission that signed nothing releases the decision', () 
     expect(r.nonces.list()).toEqual([]);
     const rel = released(r.dir);
     expect(rel).toHaveLength(1);
-    expect(rel[0]!.payload).toMatchObject({ nonce: NONCE, txHash: TX, chain: 'not_signed' });
+    expect(rel[0]!.payload).toMatchObject({ nonce: NONCE, txHash: r.tx, chain: 'not_signed' });
     expect(String(rel[0]!.payload['error'])).toMatch(/no key "tomas\.reyes"/);
 
     named = false; // the Console no longer names a key on a mode (a) seat
