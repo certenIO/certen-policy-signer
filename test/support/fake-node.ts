@@ -19,6 +19,8 @@ export interface FakeRecord {
   block?: number;
   /** the delivery status the node reports; a real main chain holds `delivered` */
   status?: string;
+  /** the status number the node reports (201 when omitted; null = the record carries none) */
+  statusNo?: number | null;
   /** a record the node serves with the body missing (an unreadable record) */
   noBody?: boolean;
 }
@@ -116,7 +118,7 @@ export class FakeNode {
    * `time` is the block's chain time in Unix seconds (omitted: a distinct, increasing time); `null` = the record carries no `received`
    * (nothing to ask the node a time for). `opts.block` puts the entry in a block that already exists (two entries, one block).
    */
-  write(url: string, elements: Uint8Array[], time?: number | null, opts: { block?: number; status?: string } = {}): FakeEntry {
+  write(url: string, elements: Uint8Array[], time?: number | null, opts: { block?: number; status?: string; statusNo?: number | null } = {}): FakeEntry {
     const a = this.accounts.get(url);
     if (a === undefined) throw new Error('no account ' + url);
     const block = time === null ? undefined : opts.block ?? this.newBlock(time);
@@ -127,7 +129,7 @@ export class FakeNode {
       ...(time === null || time === undefined ? {} : { time }),
     };
     a.entries.push(e);
-    a.chain.push({ type: 'writeData', entry: e, ...(block === undefined ? {} : { block }), ...(opts.status === undefined ? {} : { status: opts.status }) });
+    a.chain.push({ type: 'writeData', entry: e, ...(block === undefined ? {} : { block }), ...(opts.status === undefined ? {} : { status: opts.status }), ...(opts.statusNo === undefined ? {} : { statusNo: opts.statusNo }) });
     return e;
   }
 
@@ -150,7 +152,7 @@ export class FakeNode {
       recordType: 'chainEntry', name: 'main', type: 'transaction', index, entry: id.replace(/^acc:\/\//, '').split('@')[0],
       value: {
         recordType: 'message', id, message: { type: 'transaction', transaction: { header: { principal: scope }, ...(body === undefined ? {} : { body }) } },
-        status: r.status ?? 'delivered', statusNo: 201, ...(r.block === undefined ? {} : { received: r.block }),
+        status: r.status ?? 'delivered', ...(r.statusNo === null ? {} : { statusNo: r.statusNo ?? 201 }), ...(r.block === undefined ? {} : { received: r.block }),
       },
     };
   }
