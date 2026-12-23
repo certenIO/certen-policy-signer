@@ -96,6 +96,32 @@ describe('the entries are the main-chain WriteData transactions, each with the t
   });
 });
 
+describe('an entry is read as delivered only by the status the transaction executed with: the number decides, as on every other status read', () => {
+  const read = async (opts: { status?: string; statusNo?: number | null }) => {
+    const { node, src, total } = world();
+    node.write(A, accept, 1_800_000_000, opts);
+    return src.entries(A, await total(), meter());
+  };
+
+  it('a record named delivered whose number is a failure (412 badTimestamp) or a pending (202) is not an entry: the account cannot be read exactly', async () => {
+    expect(await read({ status: 'delivered', statusNo: 412 })).toBeNull();
+    expect(await read({ status: 'delivered', statusNo: 202 })).toBeNull();
+    expect(await read({ status: 'delivered', statusNo: 999 })).toBeNull();
+  });
+
+  it('a delivered number (201) with the name delivered is an entry; the name alone decides only when the number is absent', async () => {
+    expect(await read({ status: 'delivered', statusNo: 201 })).toHaveLength(1);
+    expect(await read({ status: 'delivered', statusNo: null })).toHaveLength(1);
+    expect(await read({ status: 'pending', statusNo: null })).toBeNull();
+    expect(await read({ status: 'executed', statusNo: null })).toBeNull();
+  });
+
+  it('any other spelling of the name stays unreadable even with 201: the shared core reads only the exact name (GR-67), so both must agree', async () => {
+    expect(await read({ status: 'Delivered', statusNo: 201 })).toBeNull();
+    expect(await read({ status: 'DELIVERED', statusNo: null })).toBeNull();
+  });
+});
+
 describe('an entry gets a time only from the block that executed it, and never a guessed one', () => {
   const timeOf = async (override: (scope: string, minor: number, honest: unknown) => unknown): Promise<number | undefined | 'unreadable'> => {
     const { node, src, total } = world();
