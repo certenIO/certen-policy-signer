@@ -132,6 +132,7 @@ describe('T-54: the history is what was done to the account: a transaction that 
 
   it('a failed (403), rejected (406) or expired (407) authority change changed nothing and is not counted', async () => {
     for (const statusNo of [403, 406, 407, 412]) expect((await history({ status: 'failed', statusNo }))?.types, String(statusNo)).toEqual(['createDataAccount', 'writeData']);
+    for (const status of ['unauthorized', 'rejected', 'expired']) expect((await history({ status, statusNo: null }))?.types, status).toEqual(['createDataAccount', 'writeData']);   // by name, no number
   });
 
   it('a delivered one is counted, by its number, or by its name when the number is absent', async () => {
