@@ -197,6 +197,7 @@ POST <policy.url>    content-type: application/json
   "assets":        [{ "legIndex": 0, "chain": "base-sepolia", "chainId": 84532, "token": "0x2d9e…", "symbol": "FDBUSD", "decimals": 2 }],
   "selfCall":      false,             // true when a leg's target equals its `from` (the V7 calling itself)
   "targetKnown":   true,              // true only when EVERY contract-call leg's (chainId, target) is pinned
+  "unknownTargets": { "list": [{ "address": "0x7a10…", "chainId": "84532", "leg": 1, "role": "payee" }], "total": 1 },  // kernel payment with targetKnown false only
   "bodyType":      "writeData",       // Accumulate body type
   "configVersion": "sha256:5b1e…",    // this signer's effective config, secrets removed (also on every Receipt)
   "governance": {                     // updateKeyPage / updateAccountAuth bodies only
