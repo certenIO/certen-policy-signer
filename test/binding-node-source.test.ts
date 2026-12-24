@@ -122,6 +122,32 @@ describe('an entry is read as delivered only by the status the transaction execu
   });
 });
 
+describe('T-54: the history is what was done to the account: a transaction that did not succeed is not in it, one whose end is unknown leaves it unknown', () => {
+  const history = async (opts: { status?: string; statusNo?: number | null }) => {
+    const { node, src, total } = world();
+    node.write(A, accept, 1_800_000_000);
+    node.updateAuth(A, ['acc://other.acme/book'], opts);
+    return src.history(A, await total(), meter());
+  };
+
+  it('a failed (403), rejected (406) or expired (407) authority change changed nothing and is not counted', async () => {
+    for (const statusNo of [403, 406, 407, 412]) expect((await history({ status: 'failed', statusNo }))?.types, String(statusNo)).toEqual(['createDataAccount', 'writeData']);
+    for (const status of ['unauthorized', 'rejected', 'expired']) expect((await history({ status, statusNo: null }))?.types, status).toEqual(['createDataAccount', 'writeData']);   // by name, no number
+  });
+
+  it('a delivered one is counted, by its number, or by its name when the number is absent', async () => {
+    expect((await history({ status: 'delivered', statusNo: 201 }))?.types).toEqual(['createDataAccount', 'writeData', 'updateAccountAuth']);
+    expect((await history({ status: 'delivered', statusNo: null }))?.types).toEqual(['createDataAccount', 'writeData', 'updateAccountAuth']);
+  });
+
+  it('one that is not final, or whose status cannot be read, leaves the history unreadable', async () => {
+    expect(await history({ status: 'pending', statusNo: 202 })).toBeNull();
+    expect(await history({ status: 'delivered', statusNo: 999 })).toBeNull();
+    expect(await history({ status: 'pending', statusNo: null })).toBeNull();
+    expect(await history({ status: 'executed', statusNo: null })).toBeNull();
+  });
+});
+
 describe('an entry gets a time only from the block that executed it, and never a guessed one', () => {
   const timeOf = async (override: (scope: string, minor: number, honest: unknown) => unknown): Promise<number | undefined | 'unreadable'> => {
     const { node, src, total } = world();
