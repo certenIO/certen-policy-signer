@@ -82,6 +82,7 @@ export function undecodable(): Array<[name: string, rule: string, tx: RawTx]> {
     ['a payload whose checkReturn is 2', 'payload', withPayload(patch(payPayload(), 7, word(2)))],
     ['a payload whose target has high bits', 'payload', withPayload(patch(payPayload(), 3, 'ff'.repeat(32)))],
     ['a CONTROL payload that is a payment', 'payload', kernelTx([{ ...open, kind: 2, payload: payPayload() }])],
+    ['a CONTROL operation no kernel knows', 'control_op', kernelTx([{ ...open, kind: 2, payload: patch(controlPayload(), 3, word(4)) }])],
     ['an item that is not hex', 'item_hex', writeOf([index, 'zz'])],
     ['an index of odd hex length', 'item_hex', writeOf([index + '0', payload])],
     ['an item of exactly 64 bytes', 'item_64_bytes', writeOf([index, 'ab'.repeat(64)])],

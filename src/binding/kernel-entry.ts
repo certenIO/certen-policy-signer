@@ -21,7 +21,7 @@ export interface KernelLeg { chainId: bigint; kernel: string; kind: 'execute' | 
 
 export type KernelRule =
   | 'body_type' | 'body_field' | 'header_field' | 'principal' | 'entry_type' | 'item_hex' | 'item_64_bytes' | 'item_count' | 'payload_hash' | 'payload'
-  | 'length' | 'magic' | 'version' | 'count' | 'chain_id_zero' | 'kernel_zero' | 'kernel_high_bits' | 'kind' | 'not_after_u64' | 'window_order'
+  | 'control_op' | 'length' | 'magic' | 'version' | 'count' | 'chain_id_zero' | 'kernel_zero' | 'kernel_high_bits' | 'kind' | 'not_after_u64' | 'window_order'
   | 'window_too_long' | 'duplicate_pair' | 'control_not_alone';
 
 type Refused = { ok: false; rule: KernelRule; detail: string };
@@ -117,6 +117,12 @@ export function kernelPayloadProblem(kind: KernelLeg['kind'], hex: string): stri
   return at === words ? undefined : 'the last call does not end where the payload ends';
 }
 
+/** The first operation kind of a canonical CONTROL payload that is not 1 (add a verifier), 2 (remove one) or 3 (set the helper): the kernel reverts on it. */
+function unknownOp(hex: string): bigint | undefined {
+  const kinds = Array.from({ length: Number(num(wordAt(hex, 2))) }, (_, i) => num(wordAt(hex, 3 + 3 * i)));
+  return kinds.find((k) => k < 1n || k > 3n);
+}
+
 /** The kernel's URL grammar (K-1.1, CertenKernel._checkUrl): acc:// host with non-empty labels, then one or more segments that are not only dots. */
 function isKernelUrl(url: unknown): url is string {
   if (typeof url !== 'string' || url.length < 9 || url.length > 255) return false;
@@ -159,6 +165,8 @@ export function readKernelIntent(rawTransaction: unknown): KernelReading | undef
     if (Buffer.from(keccak256(Buffer.from(payload, 'hex'))).toString('hex') !== leg.payloadHash) return refuse('payload_hash', `item ${i + 1} is not the payload leg ${i} names (D-11)`);
     const problem = kernelPayloadProblem(leg.kind, payload);
     if (problem !== undefined) return refuse('payload', `leg ${i}: ${problem}`);
+    const op = leg.kind === 'control' ? unknownOp(payload) : undefined;
+    if (op !== undefined) return refuse('control_op', `leg ${i}: operation kind ${op} is not one a kernel knows`);
   }
   return index;
 }
