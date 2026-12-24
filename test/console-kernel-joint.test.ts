@@ -198,8 +198,12 @@ describe('both refuse the same', () => {
     expect(r.transactionNotSent?.reason).toBe('transaction_too_large');
     expect(readKernelRequest(r)).toMatchObject({ code: 'kernel_transaction_not_sent' });
   });
-  it('Midnight: the Console reads it; the signer refuses the approval by name, as before', async () => {
-    const r = await decide(FORMS[9]![1]);
+  it('Midnight: the Console reads it and the signer signs the approval; one changed word and both refuse', async () => {
+    for (const i of [9, 10]) expect((await decide(FORMS[i]![1])).out.status).toBe('signed');
+    const bad = structuredClone(MIDNIGHT(false));
+    bad.payload[32 * 7 + 31] = 1; // a contract as the recipient
+    const r = await decide(tx([bad], MEMO));
     expect([r.out.status, r.out.lastError]).toEqual(['rejected', 'kernel_intent_undecodable']);
+    expect(readKernelRequest(await asked(tx([bad], MEMO))).state).toBe('unreadable');
   });
 });

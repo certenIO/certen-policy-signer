@@ -1,0 +1,88 @@
+/** VR C11 review 1, D1: what the display says of a kernel intent. */
+import { describe, expect, it } from 'vitest';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
+import { showsKernelIntent, tclSummaryV1, withDisplay } from '../src/display.js';
+import type { PolicyRequest } from '../src/types.js';
+import { encodeKernelCalls, encodeKernelControl, kernelKeccak } from './support/console/kernel/kernel/sdk/kernel/wire.js';
+import { tclSummaryV1 as consoleSummary } from './support/console/main/handoff/summary.js';
+import { decide } from './support/decision-rig.js';
+import { KERNEL_A, NOW_S, kernelTx, undecodable, writeOf } from './support/kernel-entry.js';
+
+const a = (b: string) => '0x' + b.repeat(20);
+const h = (b: string) => '0x' + b.repeat(32);
+const w = (x: bigint) => x.toString(16).padStart(64, '0');
+const pad = (x: string) => x.slice(2).padStart(64, '0');
+const call = (target: string, data = '0x', value = 0n, minGas = 0n, checkReturn = false) => ({ target, value, data, minGas, checkReturn });
+const pay = (...calls: Array<ReturnType<typeof call>>) => kernelTx([{ notAfter: NOW_S + 3600, epoch: 'e7'.repeat(32), payload: Buffer.from(encodeKernelCalls(calls)).toString('hex') }]);
+const rows = (tx: unknown) => Object.fromEntries(kernelDisplay(tx)!);
+const long = '0xdeadbeef' + 'ab'.repeat(300);
+
+describe('kernelDisplay', () => {
+  it('a payment: network, account, window, epoch, the sum, and each call with everything it holds', () => {
+    const r = rows(pay(
+      call(a('20'), '0xa9059cbb' + pad(a('30')) + w(1_500_000n), 77n, 54_321n, true),
+      call(a('21'), '0x095ea7b3' + pad(a('31')) + 'f'.repeat(64)),
+      call(a('22'), '0x095ea7b3' + pad(a('32')) + w(9n)),
+      call(a('23'), '0x23b872dd' + pad(a('33')) + pad(a('34')) + w(8n)),
+      call(a('24'), '0x', 5n),
+      call(a('25'), '0x12345678'),
+      call(a('26'), long),
+      call(KERNEL_A, '0xa9059cbb' + pad(a('30')) + w(1n)),
+    ));
+    expect(r['Kernel intent']).toBe('payment in 1 leg');
+    expect(r['Leg 1 network']).toBe('chain id 11155111');
+    expect(r['Leg 1 paid from (kernel)']).toBe(KERNEL_A);
+    for (const v of [`(${NOW_S + 3600})`, `(${NOW_S + 3600 - 86_400})`, h('e7')]) expect(r['Leg 1 can run']).toContain(v);
+    expect(r['Leg 1 sends in all']).toContain('82 base units');
+    const n = (i: number) => r[`Leg 1 call ${i} of 8`]!;
+    expect(n(1)).toBe(`transfer 1500000 base units of token ${a('20')} to ${a('30')}; sends 77 base units of the network's own currency; at least 54321 gas; undone when the call answers false`);
+    expect(n(2)).toContain(`ALLOWANCE: ${a('31')} may take WITHOUT LIMIT of token ${a('21')}`);
+    expect(n(3)).toContain('up to 9 base units');
+    expect(n(4)).toContain(`move 8 base units of token ${a('23')} from ${a('33')} to ${a('34')}`);
+    expect(n(5)).toBe(`no function, on ${a('24')}; sends 5 base units of the network's own currency`);
+    expect(n(6)).toContain(`NOT KNOWN to this signer, on ${a('25')}: data 0x12345678`);
+    for (const v of ['304 bytes', long.slice(0, 130), kernelKeccak(Buffer.from(long.slice(2), 'hex'))]) expect(n(7)).toContain(v);
+    expect(n(8)).toContain('NOT KNOWN to this signer, on ' + KERNEL_A + ' (THIS ACCOUNT ITSELF)');
+  });
+  it('an ERC-20 call with a dirty address or a wrong length is not read as one', () => {
+    const r = rows(pay(call(a('20'), '0xa9059cbb' + '01' + pad(a('30')).slice(2) + w(1n)), call(a('20'), '0xa9059cbb' + pad(a('30')) + w(1n) + '00'), call(a('20'), '0x23b872dd' + pad(a('30')) + '01' + pad(a('30')).slice(2) + w(1n))));
+    for (const i of [1, 2, 3]) expect(r[`Leg 1 call ${i} of 3`]).toContain('NOT KNOWN');
+  });
+  it('a change of control: every operation, loudly', () => {
+    const ops = [{ kind: 1, addr: a('41'), codeHash: h('42') }, { kind: 2, addr: a('43'), codeHash: h('44') }, { kind: 3, addr: a('45'), codeHash: h('46') }, { kind: 3, addr: a('00'), codeHash: h('00') }];
+    const r = rows(kernelTx([{ kind: 2, notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelControl(ops as never, h('5a') as never)).toString('hex') }]));
+    expect(r['Kernel intent']).toContain('THIS CHANGES WHO CONTROLS THE MONEY');
+    for (const [i, word] of ['ADDS A VERIFIER', 'REMOVES A VERIFIER', 'SETS THE HELPER', 'REMOVES THE HELPER'].entries()) {
+      expect(r[`Leg 1 change ${i + 1} of 4`]).toContain(word);
+      expect(r[`Leg 1 change ${i + 1} of 4`]).toContain(ops[i]!.codeHash);
+      if (i < 3) expect(r[`Leg 1 change ${i + 1} of 4`]).toContain(ops[i]!.addr);
+    }
+    expect(r['Leg 1 salt']).toBe(h('5a'));
+  });
+  it('one that cannot be read says so; another data write has no such pair', () => {
+    for (const [, rule, tx] of undecodable()) expect(kernelDisplay(tx)?.[0]?.[1]).toContain(rule);
+    expect(kernelDisplay(writeOf(['7b7d']))).toBeUndefined();
+  });
+});
+
+describe('the question and the summary', () => {
+  it('the decision service is sent the pairs, and the Console computes the same summary hash', async () => {
+    const tx = pay(call(a('20'), '0x', 3n));
+    const { request } = await decide(tx, { decision: 'pending' });
+    expect(request.display!.slice(-kernelDisplay(tx)!.length)).toEqual(kernelDisplay(tx));
+    expect(request.summaryHash).toBe(consoleSummary(request.display!));
+  });
+  it('the most calls that an entry holds still fit in the question', async () => {
+    const tx = pay(...Array.from({ length: 60 }, (_, i) => call(a('20'), '0xa9059cbb' + pad(a('30')) + w(BigInt(i) + (1n << 255n)), 1n << 200n, 54_321n, true)));
+    expect((await decide(tx, { decision: 'pending' })).request.transactionNotSent).toBeUndefined();
+  });
+  it('showsKernelIntent: only the whole of this intent, with a summary that differs', () => {
+    const [one, two] = [pay(call(a('20'), '0x', 3n)), pay(call(a('20'), '0x', 4n))];
+    const pr = { requestId: 'r', txHash: 't', account: 'acc://a.acme/k', actionSummary: 's', expiresAt: 'e', bodyType: 'writeData' } as PolicyRequest;
+    const [bare, full] = [withDisplay(pr), withDisplay(pr, {}, one)];
+    expect([showsKernelIntent(full.display!, one), showsKernelIntent(full.display!, two), showsKernelIntent(bare.display!, one), showsKernelIntent(full.display!.slice(0, -1), one)]).toEqual([true, false, false, false]);
+    expect(showsKernelIntent(bare.display!, writeOf(['7b7d']))).toBe(true);
+    expect(full.summaryHash).toBe(tclSummaryV1(full.display!));
+    expect(full.summaryHash).not.toBe(bare.summaryHash);
+  });
+});

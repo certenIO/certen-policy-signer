@@ -10,6 +10,7 @@
  * type or a list of transactions is seen. From there it is an intent this file decodes completely, or it is refused by the rule it breaks. Pure.
  */
 import { keccak256 } from '../core/calldata-keccak.js';
+import { isMidnightChain, readMidnightPayload } from './kernel-midnight.js';
 
 const MAGIC_HEX = Buffer.from('CERTEN-KERNEL-INDEX', 'ascii').toString('hex');
 const MAGIC_WORD = MAGIC_HEX.padEnd(64, '0');
@@ -17,7 +18,7 @@ const MAX_LEGS = 16;
 const MAX_WINDOW_S = 7n * 24n * 3600n;
 const ZERO_WORD = '0'.repeat(64);
 
-export interface KernelLeg { chainId: bigint; kernel: string; kind: 'execute' | 'control'; payloadHash: string; notBefore: bigint; notAfter: bigint }
+export interface KernelLeg { chainId: bigint; kernel: string; kind: 'execute' | 'control'; payloadHash: string; notBefore: bigint; notAfter: bigint; epoch: string; afterTx: string }
 
 export type KernelRule =
   | 'body_type' | 'body_field' | 'header_field' | 'principal' | 'entry_type' | 'item_hex' | 'item_64_bytes' | 'item_count' | 'payload_hash' | 'payload'
@@ -76,7 +77,7 @@ export function readKernelIndex(hex: string): KernelReading {
     const kernel = '0x' + w(1).slice(24);
     if (seen.has(`${chainId}:${kernel}`)) return refuse('duplicate_pair', `leg ${i}: a second leg for chain ${chainId} and kernel ${kernel}`);
     seen.add(`${chainId}:${kernel}`);
-    legs.push({ chainId, kernel, kind: kind === 2n ? 'control' : 'execute', payloadHash: w(3), notBefore, notAfter });
+    legs.push({ chainId, kernel, kind: kind === 2n ? 'control' : 'execute', payloadHash: w(3), notBefore, notAfter, epoch: w(4), afterTx: w(7) });
   }
   if (legs.length > 1 && legs.some((g) => g.kind === 'control')) return refuse('control_not_alone', 'a CONTROL leg must be the only leg');
   return { ok: true, legs };
@@ -163,6 +164,11 @@ export function readKernelIntent(rawTransaction: unknown): KernelReading | undef
   for (const [i, leg] of index.legs.entries()) {
     const payload = items[i + 1]!;
     if (Buffer.from(keccak256(Buffer.from(payload, 'hex'))).toString('hex') !== leg.payloadHash) return refuse('payload_hash', `item ${i + 1} is not the payload leg ${i} names (D-11)`);
+    if (isMidnightChain(leg.chainId)) {
+      const read = readMidnightPayload(payload, leg);
+      if (typeof read === 'string') return refuse('payload', `leg ${i}: ${read}`);
+      continue;
+    }
     const problem = kernelPayloadProblem(leg.kind, payload);
     if (problem !== undefined) return refuse('payload', `leg ${i}: ${problem}`);
     const op = leg.kind === 'control' ? unknownOp(payload) : undefined;

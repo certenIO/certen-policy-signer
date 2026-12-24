@@ -837,7 +837,7 @@ export class Orchestrator {
       ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
       // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
       expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
-    }, { labels: this.d.displayLabels }), tx.rawTransaction);
+    }, { labels: this.d.displayLabels }, tx.rawTransaction), tx.rawTransaction);
     await store.update(key, { policyRequestId: policyReq.requestId });
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the

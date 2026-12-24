@@ -153,11 +153,12 @@ describe('where the request goes', () => {
       expect(hashOf((got as PolicyRequest).transaction)).toBe(r.txHash);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  it('in no hash: the display and its hash are those of the request without it', async () => {
-    const r = await decide(kernelTx([OPEN]), { decision: 'pending' });
+  it('in no hash: the display and its hash do not depend on the member; a kernel intent is in the display by its own pairs', async () => {
+    const tx = kernelTx([OPEN]);
+    const r = await decide(tx, { decision: 'pending' });
     const { transaction: _t, display, summaryHash, ...rest } = r.request;
-    expect(withDisplay(rest)).toMatchObject({ display, summaryHash });
-    expect(withDisplay(r.request)).toMatchObject({ display, summaryHash });
+    expect(withDisplay(rest, {}, tx)).toMatchObject({ display, summaryHash });
+    expect(withDisplay(r.request, {}, tx)).toMatchObject({ display, summaryHash });
   });
   it('the same on every poll and for every page, but for the members that always change', async () => {
     for (const tx of [kernelTx([OPEN]), { ...plain(), header: { ...plain().header, memo: '\u0001'.repeat(9_000) } }]) {

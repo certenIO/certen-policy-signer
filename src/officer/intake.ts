@@ -30,7 +30,7 @@ import type { Logger } from '../logger.js';
 import type { Store } from '../store/store.js';
 import type { IntakeSubmission, LandedOfficerSignature } from './landed.js';
 import { ACC_URL, DOT_SEGMENT, readCapped, send } from '../relay.js';
-import { buildDisplay, buildProposalDisplay, proposalOperations, tclSummaryV1, withDisplay, DisplayPair } from '../display.js';
+import { buildDisplay, buildProposalDisplay, proposalOperations, tclSummaryV1, showsKernelIntent, withDisplay, DisplayPair } from '../display.js';
 import { extractAcceptance, extractGovernance } from '../decode/facts.js';
 import type { ActionSummary } from '../types.js';
 import { checkKeyPageChange, KeyPageRefusal, operationsFromKeyPageOps } from '../ops/keypage-guard.js';
@@ -374,7 +374,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       ...(governance ? { governance } : {}), ...(acceptance ? { acceptance } : {}),
       ...(p.header?.header ? { header: p.header.header } : {}),
       expiresAt: new Date(now()).toISOString(),
-    }, { labels: d.labels }), p.rawTransaction);
+    }, { labels: d.labels }, p.rawTransaction), p.rawTransaction);
   }
 
   async function txStatus(hash: string, principal: string): Promise<string> {
@@ -627,6 +627,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (unshown) {
         d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: unshown }, `officer prepare refused: ${unshown.lastError}`);
         return send(res, 409, { error: unshown.lastError, reason: unshown.reason, ...unshown.evidence });
+      }
+      // VR C11 D1: the officer signs what `display` says and nothing else, so a kernel intent is approved only when all of it is in there. A request
+      // that an older signer stored is refused by name until the next poll stores it again.
+      if (vote === 'approve' && !showsKernelIntent(pr.display, live.rawTransaction, { labels: d.labels })) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: 'kernel_display_incomplete' }, 'officer prepare refused: the stored display does not show the kernel intent');
+        return send(res, 409, { error: 'kernel_display_incomplete', reason: 'refusing to approve: this is a kernel intent and the request that was shown does not say what it does; load it again in a minute' });
       }
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
     }

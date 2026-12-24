@@ -39,6 +39,7 @@ import { NO_PAUSES } from './support/no-pauses.js';
 import { DecoderRegistry } from '../src/decode/registry.js';
 import { sendTokensDecoder } from '../src/decode/decoders/send-tokens.js';
 import type { TxBody } from '../src/decode/types.js';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
 
 const silent = pino({ level: 'silent' });
 const subtle = webcrypto.subtle;
@@ -180,7 +181,7 @@ async function putTx(body: { type: string; [k: string]: unknown }, header: Recor
   // a transaction no encoder can hash cannot be held by an honest node: it is put under a hash of its own, and refused by name when signed
   try { TX = hashOf({ header: { principal: PRINCIPAL, ...header }, body }); } catch { TX = 'f1'.repeat(32); }
   chain.pending.set(TX, { principal: PRINCIPAL, body, header });
-  await store.savePolicyRequest(withDisplay({ requestId: `r-${TX.slice(0, 8)}`, txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+  await store.savePolicyRequest(withDisplay({ requestId: `r-${TX.slice(0, 8)}`, txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }, {}, { header: { principal: PRINCIPAL }, body }));
   return TX;
 }
 
@@ -1656,7 +1657,7 @@ describe('T-10: officer intake checks the body hash before the officer signs and
   /** The node holds `body` under `hash`, and the console has a request for `hash`. */
   const put = async (hash: string, body: { type: string; [k: string]: unknown }) => {
     chain.pending.set(hash, { principal: PRINCIPAL, body });
-    await store.savePolicyRequest(withDisplay({ requestId: `r-${hash.slice(0, 8)}`, txHash: hash, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+    await store.savePolicyRequest(withDisplay({ requestId: `r-${hash.slice(0, 8)}`, txHash: hash, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }, {}, { header: { principal: PRINCIPAL }, body }));
   };
   const intakeOf = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
 
@@ -1821,9 +1822,22 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
       srv!.close();
     }
   });
+  it('D1: a stored request that does not show the kernel intent is not approved, payment or change of control; a reject is prepared', async () => {
+    for (const b of [body, kernelTx([{ ...open, kind: 2 }]).body]) {
+      const { tx, hash } = put(b);
+      const o = await boot(row(hash, { transaction: tx }));
+      const r = await o.prep(hash, 'approve');
+      expect([r.status, r.json.error]).toEqual([409, 'kernel_display_incomplete']);
+      expect((await o.prep(hash, 'reject')).status).toBe(200);
+      srv!.close();
+    }
+  });
   it('near miss: a kernel intent that fits, and another data write of that size, are prepared', async () => {
     const o = await boot(undefined);
-    expect((await o.prep(put(body).hash, 'approve')).status).toBe(200);
+    const { tx, hash } = put(body);
+    const r = await o.prep(hash, 'approve');
+    expect(r.status).toBe(200);
+    expect(r.json.display.slice(-kernelDisplay(tx)!.length)).toEqual(kernelDisplay(tx));
     expect((await o.prep(put({ type: 'writeData', entry: { type: 'doubleHash', data: ['7b7d'] } }, huge).hash, 'approve')).status).toBe(200);
   });
 });

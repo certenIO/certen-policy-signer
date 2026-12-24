@@ -10,9 +10,10 @@
  *     `approve(spender, amount)` calls, read strictly (exact length, address words with 12 zero bytes, nothing after);
  * and each of those sums is one amount the ceiling sees. A call with any other data cannot be priced: the whole payment is `unpriced`, by name, with
  * the leg, its chain and the call. It is never read as zero. A CONTROL leg changes the kernel's verifiers and moves no value: it has no amounts.
- * Pure.
+ * A Midnight leg pays one amount: NIGHT (token type zero) is its native value, any other token its one token amount. Pure.
  */
 import { readKernelIntent } from './kernel-entry.js';
+import { isMidnightChain, readMidnightPayload } from './kernel-midnight.js';
 
 export interface KernelLegAmounts {
   leg: number;
@@ -72,6 +73,14 @@ export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
     legs.push(out);
     if (leg.kind === 'control') continue;
     const payload = String(data[i + 1] ?? '').replace(/^0x/i, '').toLowerCase();
+    if (isMidnightChain(leg.chainId)) {
+      const p = readMidnightPayload(payload, leg);
+      if (typeof p === 'string' || p.kind !== 'execute') return { kind: 'undecodable', rule: 'payload' };
+      if (/^0+$/.test(p.token)) out.native = p.amount.toString();
+      else out.tokens = [{ token: '0x' + p.token, amount: p.amount.toString() }];
+      values.push(out.native, ...out.tokens.map((t) => t.amount));
+      continue;
+    }
     const n = Number(num(wordAt(payload, 1)));
     let native = 0n;
     const tokens = new Map<string, bigint>();

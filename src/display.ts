@@ -11,6 +11,7 @@
  * hash, and the vote is carried separately.
  */
 import { createHash } from 'node:crypto';
+import { kernelDisplay } from './binding/kernel-display.js';
 import { formatUnits } from './decode/decoders/certen-intent.js';
 import type { KeyPageOp } from './ops/keypage.js';
 import type { AcceptanceFact, GovernanceFact, LegAsset, LegCall, PolicyRequest } from './types.js';
@@ -129,6 +130,12 @@ export function buildDisplay(pr: PolicyRequest, opts: DisplayOptions = {}): Disp
   return out;
 }
 
+/** Does this display end with the whole kernel intent of `rawTransaction`? True for a transaction that is none. One stored by an older signer does not. */
+export function showsKernelIntent(display: readonly DisplayPair[], rawTransaction: unknown, opts: DisplayOptions = {}): boolean {
+  const pairs = kernelDisplay(rawTransaction, labeller(opts));
+  return pairs === undefined || JSON.stringify(display.slice(-pairs.length)) === JSON.stringify(pairs);
+}
+
 /** The typed `updateKeyPage` operations a proposal's KeyPageOps build into (the same wire shape keypage.ts uses). */
 export function proposalOperations(ops: KeyPageOp[]): Array<Record<string, unknown>> {
   return ops.map((o) => {
@@ -158,9 +165,12 @@ export function buildProposalDisplay(page: string, ops: KeyPageOp[], opts: Displ
   ];
 }
 
-/** Attach `display` and `summaryHash` to a request (returns a new object). */
-export function withDisplay(pr: PolicyRequest, opts: DisplayOptions = {}): PolicyRequest {
-  const display = buildDisplay(pr, opts);
+/**
+ * Attach `display` and `summaryHash` to a request (returns a new object). `rawTransaction`: the transaction whose hash is signed; a kernel intent in it is
+ * shown whole (VR C11 D1).
+ */
+export function withDisplay(pr: PolicyRequest, opts: DisplayOptions = {}, rawTransaction?: unknown): PolicyRequest {
+  const display = [...buildDisplay(pr, opts), ...(kernelDisplay(rawTransaction, labeller(opts)) ?? [])];
   return { ...pr, display, summaryHash: tclSummaryV1(display) };
 }
 
