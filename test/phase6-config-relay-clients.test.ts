@@ -147,11 +147,18 @@ const gw = http.createServer((req, res) => {
   res.end(JSON.stringify({ path: req.url }));
 });
 let rpcError: Record<string, unknown> | undefined;
+/** VR C11, G2: what the node answers by method, or `method tag`; null is a JSON-RPC error. */
+let rpcSays: Record<string, unknown> | undefined;
 const rpc = http.createServer((req, res) => {
   let t = ''; req.on('data', (c) => (t += c)); req.on('end', () => {
     upstreamCalls.push(`rpc ${t}`);
     res.writeHead(200, { 'content-type': 'application/json' });
     if (rpcError) return res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: rpcError }));
+    if (rpcSays) {
+      const q = JSON.parse(t) as { method: string; params: unknown[] };
+      const said = rpcSays[`${q.method} ${String(q.params[1])}`] ?? rpcSays[q.method] ?? null;
+      return res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, ...(said === null ? { error: { code: -32000, message: 'header not found' } } : { result: said }) }));
+    }
     // AGT scene-verify-9: the execution route's three methods; every other method (eth_call) keeps the fixed answer
     const m = (() => { try { return JSON.parse(t).method; } catch { return ''; } })();
     const result = m === 'eth_blockNumber' ? '0x5dc'
@@ -314,6 +321,22 @@ describe('relay clients: routes', () => {
       const r = await call(port, 'POST', '/relay/evm/84532/call', C, JSON.stringify({ to: '0x2d9e724dE974A81E97ee553B3482cAFA6d5Fe46b', data: '0x12345678' }));
       expect(r).toEqual({ status: 502, json: { error: 'eth_call failed', code: error.code, ...(reverted ? { reverted: true } : {}) } });
     } finally { rpcError = undefined; }
+  });
+
+  // VR C11, G2: an empty answer says "no such function" only of a contract, so the same node says at one block whether there is one
+  const HEAD = { number: '0x5dc', timestamp: '0x676a0000' };
+  const at = (code: boolean) => ({ at: { block: 1500, time: 0x676a0000, code } });
+  it.each<[string, Record<string, unknown>, unknown]>([
+    ['a contract', { 'eth_call': '0x', eth_getBlockByNumber: HEAD, 'eth_getCode 0x5dc': '0x6080' }, { result: '0x', ...at(true) }],
+    ['no contract at that block', { 'eth_call': '0x', eth_getBlockByNumber: HEAD, 'eth_getCode 0x5dc': '0x' }, { result: '0x', ...at(false) }],
+    ['an answer at the block after all', { 'eth_call latest': '0x', 'eth_call 0x5dc': '0x01', eth_getBlockByNumber: HEAD, 'eth_getCode 0x5dc': '0x6080' }, { result: '0x' }],
+    ['a node that does not have the block it named', { 'eth_call latest': '0x', eth_getBlockByNumber: HEAD, 'eth_getCode 0x5dc': '0x6080' }, { result: '0x' }],
+    ['a node that gives no code', { 'eth_call': '0x', eth_getBlockByNumber: HEAD }, { result: '0x' }],
+    ['a node that gives no block', { 'eth_call': '0x', 'eth_getCode': '0x6080' }, { result: '0x' }],
+  ])('evm call, an empty answer: %s', async (_n, says, json) => {
+    rpcSays = says;
+    try { expect(await call(port, 'POST', '/relay/evm/84532/call', C, JSON.stringify({ to: '0x2d9e724dE974A81E97ee553B3482cAFA6d5Fe46b', data: '0x12345678' }))).toEqual({ status: 200, json }); }
+    finally { rpcSays = undefined; }
   });
 
   it('evm call: eth_call only, validated, unknown chain 404', async () => {

@@ -139,6 +139,22 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
   const byName = new Map(d.clients.map((c) => [c.name, c]));
   const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
+  /**
+   * VR C11 (review 5, G2). An empty answer to a call is what a contract without that function gives, and also what a node gives that has no contract there, or
+   * not yet. So the same node is asked at one block, the newest it has: the call again, and whether there is code. `at` names that block and its time, for the
+   * asker to judge its age; nothing is added when the node does not answer all three alike.
+   */
+  const emptyAt = async (rpcUrl: string, tx: { to: string; data: string }): Promise<{ at?: { block: number; time: number; code: boolean } }> => {
+    const ask = rpcOver((body) => upstream(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
+    try {
+      const head = await ask('eth_getBlockByNumber', ['latest', false]) as { number?: unknown; timestamp?: unknown } | null;
+      const [block, time] = [Number(head?.number), Number(head?.timestamp)];
+      if (typeof head?.number !== 'string' || typeof head.timestamp !== 'string' || !Number.isSafeInteger(block) || !Number.isSafeInteger(time)) return {};
+      const [again, code] = [await ask('eth_call', [tx, head.number]), await ask('eth_getCode', [tx.to, head.number])];
+      if (again !== '0x' || typeof code !== 'string' || !/^0x[0-9a-fA-F]*$/.test(code)) return {};
+      return { at: { block, time, code: code !== '0x' } };
+    } catch { return {}; }
+  };
   const DUMMY = 'x'.repeat(32);
 
   async function gatewayGet(res: http.ServerResponse, path: string) {
@@ -254,7 +270,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!pr) return send(res, 404, { error: 'not found' });
       return send(res, 200, pr);
     }
-    // POST /relay/evm/:chainId/call  { to, data }
+    // POST /relay/evm/:chainId/call  { to, data } -> { result }, and with an empty result `at` (emptyAt below)
     if ((m = /^\/relay\/evm\/([^/]+)\/call$/.exec(path))) {
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
@@ -277,7 +293,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       const reverted = rpc?.error?.code === 3 || (typeof rpc?.error?.data === 'string' && /^0x[0-9a-fA-F]*$/.test(rpc.error.data));
       if (rpc?.error) return send(res, 502, { error: 'eth_call failed', code: rpc.error.code ?? null, ...(reverted ? { reverted: true } : {}) });
       if (typeof rpc?.result !== 'string') return send(res, 502, { error: 'eth_call returned no result' });
-      return send(res, 200, { result: rpc.result });
+      return send(res, 200, { result: rpc.result, ...(rpc.result === '0x' ? await emptyAt(rpcUrl, { to: b.to, data: b.data }) : {}) });
     }
     // POST /relay/evm/:chainId/execution  { account, operationId, fromBlock | fromTime } - read only (AGT scene-verify-9, EVIDENCE-AGT section 1): the ONE
     // transaction in which the account emitted LeafConsumed for this operation id, and whose receipt succeeded (src/binding/evm-execution.ts)

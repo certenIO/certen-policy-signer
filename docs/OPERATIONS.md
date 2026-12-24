@@ -438,7 +438,7 @@ admin key does not open these routes and a client key does not open the admin ro
 | `GET /relay/proof/:id/bundle` | proof | gateway `/v1/proof/:id/bundle` |
 | `GET /relay/tx/:hash/signatures?principal=<acc url>` | tx | `{ txid, status, header, bodyType, signatures:[{signer, book, vote, keyHash?, delegators}] }` |
 | `GET /relay/tx/:hash/receipt` | tx | gateway `/v1/proof/tx/:hash/receipt` |
-| `POST /relay/evm/:chainId/call` `{to, data}` | tx | `{ result }` of `eth_call` on a `relay.evm` chain; 502 with `reverted: true` when the contract refused the call |
+| `POST /relay/evm/:chainId/call` `{to, data}` | tx | `{ result }` of `eth_call` on a `relay.evm` chain; with an empty `result` also `at: { block, time, code }`: the newest block of that node, where the call was empty again, and whether the contract has code there (left out when the node could not say); 502 with `reverted: true` when the contract refused the call |
 | `GET /relay/pending/:hash` | pending | the PolicyRequest this signer built for the tx, or 404 |
 | `POST /relay/governance` `{page, operations}` | governance + `x-governance-key` | `{ txid, status, txids }`; `status: refused` + `refusal` (400, or 503 `page_unreadable`) when the key-page guard refuses |
 | `GET /relay/data/:account` | chain | `{ entries:[{ txId, time, elements:[hex] }] }` main-chain WriteData entries in chain order; `time` = block time, Unix seconds (omitted only when the node gave none: the Console then reads the account as unreadable) |

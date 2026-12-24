@@ -202,6 +202,8 @@ resolver:
 
 # ABI pins (docs/INTEGRATION.md "Pinned contracts"). A contract-call leg whose (chain_id, address) is pinned is
 # decoded with that ABI and counts as a KNOWN target; any other target is reported `targetKnown: false`.
+# In a CERTEN kernel payment a parameter wide enough to hold an address must say what it is, by its name or an extra `role` key
+# (docs/INTEGRATION.md, "Pinned contracts"); the ERC-20 calls need nothing.
 # `abi_file` is a JSON ABI (or build artifact) relative to this file; `abi` may be given inline instead.
 # decoders:
 #   evm_abi:

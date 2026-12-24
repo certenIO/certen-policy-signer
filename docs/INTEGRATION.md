@@ -287,6 +287,25 @@ Of a CERTEN kernel payment `targetKnown` speaks of every payee too, not only of 
 spender of a token call, every address another pinned call names, and the contract a change of control puts into the kernel. `unknownTargets` names the
 first three that are not pinned (`{ address, chainId, leg, role }`) and gives the `total`. Pin a payee by its address; `abi: []` is enough.
 
+An address also fits into `bytes32`, `bytes20` and up, `uint160`/`int160` and up, `bytes` and `string`. When a pinned contract takes such a parameter,
+`targetKnown` is true only if the pin says what the parameter is. `transfer`, `approve` and `transferFrom` need nothing. For any other function:
+
+- The parameter's name in the ABI says it, by its last word: an amount (`amount`, `value`, `wad`, `assets`, `shares`, `quantity`, `fee`, `price`, also with
+  `min`, `max`, `in`, `out`), a time (`time`, `deadline`, `expiry`) or an id (`id`, `nonce`, `ref`, `reference`, `salt`); amounts and times only for integers.
+- A name that ends in a word for a receiver (`to`, `recipient`, `receiver`, `payee`, `beneficiary`, `spender`, `account`, `owner`, ...) makes it a payee: the
+  address in it is looked up on the chain of the call, like any other.
+- For every other name write the role yourself, as one more key of that input in your ABI file: `recipient`, `amount`, `time`, `id` or `note` (`note`: any
+  other content that pays nobody). It goes before the name. A word that is not one of these stops the start.
+
+```json
+{ "type": "function", "name": "depositForBurn", "inputs": [
+  { "name": "amount", "type": "uint256" }, { "name": "destinationDomain", "type": "uint32" },
+  { "name": "mintRecipient", "type": "bytes32" }, { "name": "burnToken", "type": "address" },
+  { "name": "hookData", "type": "bytes", "role": "note" } ] }
+```
+
+Without it `targetKnown` is left out, and an engine must take the stricter outcome. Read the contract before you write a role: the signer believes it.
+
 Before the officer intake submits a person's approve of a kernel payment, it sends the stored request again (a new `requestId`). `approve` lets it through,
 and so does `pending` with `evidence.deviceSignature.accepted: true`. Everything else stops it by name, and `deny` also drops what was prepared.
 
