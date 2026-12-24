@@ -27,7 +27,7 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import type { PolicyClient } from '../src/policy/policy.js';
 import type { Decision, PolicyRequest, Receipt } from '../src/types.js';
 import { NO_PAUSES } from './support/no-pauses.js';
-import { addHonest } from './support/honest-tx.js';
+import { addHonest, hashOf } from './support/honest-tx.js';
 
 const silent = pino({ level: 'silent' });
 /** The transaction the test put on the node: an honest node holds it under the hash of its body (VR C11 T-10), so each addHonest sets it. */
@@ -128,7 +128,9 @@ describe('the decision request says who the transaction is about', () => {
     const without = await askAbout(undefined);
     const strip = (r: PolicyRequest) => {
       // txHash too: with and without a subject they are two bodies, so two transactions, each under the hash of its own body (VR C11 T-10)
-      const { requestId, expiresAt, subject, txHash, ...rest } = r;
+      // and so is the transaction itself (VR C11 WP2): each request holds its own, the one its txHash names
+      const { requestId, expiresAt, subject, txHash, transaction, ...rest } = r;
+      expect(hashOf(transaction)).toBe(txHash);
       return rest;
     };
     expect(strip(withSubject.req)).toEqual(strip(without.req));
