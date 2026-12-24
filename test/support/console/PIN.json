@@ -12,7 +12,7 @@
     }
   },
   "kernel": {
-    "commit": "995fa026f8ceba76ae3f38bcfebdc39da47cf15e",
+    "commit": "dde9af1db23e7af2924300e1ffe512a5384a582b",
     "files": {
       "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
       "kernel/fact.ts": "4e3214aff65bfeebb0d2a71338e37f9047eee2d376b75a5b02e4c03b2cf0d0e0",
