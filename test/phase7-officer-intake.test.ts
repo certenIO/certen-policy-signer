@@ -1771,3 +1771,59 @@ describe('T-10: with no stored request, what the officer is shown is the one rea
     expect(chain.submitted).toHaveLength(1);
   });
 });
+
+describe('VR C11 WP2: the officer view holds the transaction of a data write, and no kernel intent is approved whose transaction could not be sent', () => {
+  let srv: http.Server | undefined;
+  afterEach(() => { srv?.close(); srv = undefined; });
+  const open = { notAfter: Math.floor(Date.now() / 1000) + 3600 };
+  const body = kernelTx([open]).body;
+  const PREP = '/relay/officer-signature/prepare';
+  const huge = { memo: String.fromCharCode(1).repeat(11_000) };
+  const put = (b: { type: string; [k: string]: unknown }, header: Record<string, unknown> = {}) => {
+    const tx = { header: { principal: PRINCIPAL, ...header }, body: b };
+    chain.pending.set(hashOf(tx), { principal: PRINCIPAL, body: b, header });
+    return { tx, hash: hashOf(tx) };
+  };
+  /** what a signer without a policy engine runs: it decodes what it reads */
+  async function boot(stored: PolicyRequest | undefined) {
+    const registry = new DecoderRegistry([sendTokensDecoder]);
+    const it = createOfficerIntake({
+      humanPages: [HARBOR_P1], chain, readPage: chain.readPage, getPolicyRequest: async () => stored, decode: (b, principal) => registry.decode(b as TxBody, { principal }),
+      landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
+    });
+    srv = createServer({ officerIntake: it.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+    const p = await listen(srv);
+    return {
+      view: async (hash: string) => { const path = `/relay/officer/pending/${hash}?principal=${encodeURIComponent(PRINCIPAL)}`; return call(p, 'GET', path, { 'x-officer-auth': await authHeader(alice, 'GET', path) }); },
+      prep: async (hash: string, vote: string) => call(p, 'POST', PREP, { 'x-officer-auth': await authHeader(alice, 'POST', PREP) }, { ref: hash, page: HARBOR_P1, vote, principal: PRINCIPAL }),
+    };
+  }
+  const row = (hash: string, more: Partial<PolicyRequest> = {}): PolicyRequest => withDisplay({ requestId: 'r', txHash: hash, account: PRINCIPAL, actionSummary: 's', expiresAt: '2026-09-20T00:00:00Z', bodyType: 'writeData', ...more });
+
+  it('read from the node: whole, and it hashes to the ref', async () => {
+    const { tx, hash } = put(body, { memo: 'CERTEN_KERNEL_V1' });
+    const v = await (await boot(undefined)).view(hash);
+    expect([v.status, v.json.transaction]).toEqual([200, tx]);
+    expect(hashOf(v.json.transaction)).toBe(hash);
+  });
+  it('from the stored request: whole', async () => {
+    const { tx, hash } = put(body);
+    expect((await (await boot(row(hash, { transaction: tx }))).view(hash)).json.transaction).toEqual(tx);
+  });
+  it('one that is too large is named, and a kernel approve is refused by name, with or without a stored request; a reject is prepared', async () => {
+    const { hash } = put(body, huge);
+    for (const stored of [undefined, row(hash)]) {
+      const o = await boot(stored);
+      if (!stored) expect((await o.view(hash)).json).toMatchObject({ transactionNotSent: { reason: 'transaction_too_large' } });
+      const r = await o.prep(hash, 'approve');
+      expect({ status: r.status, error: r.json.error, notSent: r.json.notSent }).toEqual({ status: 409, error: 'kernel_transaction_not_sent', notSent: 'transaction_too_large' });
+      expect((await o.prep(hash, 'reject')).status).toBe(200);
+      srv!.close();
+    }
+  });
+  it('near miss: a kernel intent that fits, and another data write of that size, are prepared', async () => {
+    const o = await boot(undefined);
+    expect((await o.prep(put(body).hash, 'approve')).status).toBe(200);
+    expect((await o.prep(put({ type: 'writeData', entry: { type: 'doubleHash', data: ['7b7d'] } }, huge).hash, 'approve')).status).toBe(200);
+  });
+});

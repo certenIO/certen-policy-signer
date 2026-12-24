@@ -411,10 +411,26 @@ export interface PolicyRequest {
    */
   execution?: PolicyExecution;
   /**
+   * The transaction itself (`writeData` and `writeDataTo` only), exactly as the node returned it for `txHash`: `{ header, body }`, nothing else. The signer has
+   * hashed this very copy and got `txHash`; hash it again before you rely on it. It is what a kernel payment can be read from (VR C11 WP2). In no hash of
+   * this contract (`summaryHash`, `binding`).
+   */
+  transaction?: { header: Record<string, unknown>; body: Record<string, unknown> };
+  /** Present exactly when a `writeData` or `writeDataTo` goes without `transaction`, and says why. The signer approves no kernel intent sent this way. */
+  transactionNotSent?: TransactionNotSent;
+  /**
    * How long THIS DECISION REQUEST is valid (policy TTL, default 15 min) — NOT the tx's on-chain
    * deadline. The on-chain deadline is `header.expiresAt`.
    */
   expiresAt: string;              // ISO
+}
+
+/** Why a request has no `transaction`: it could not be shown to be the one `txHash` names (the names of src/binding/body-hash.ts), or it does not fit. */
+export interface TransactionNotSent {
+  reason: 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_hash_unverifiable' | 'transaction_hash_mismatch' | 'transaction_body_not_canonical' | 'transaction_too_large';
+  /** `transaction_too_large` only: the size of the transaction as JSON, and the limit, which is on the whole request */
+  transactionBytes?: number;
+  limitBytes?: number;
 }
 
 /**

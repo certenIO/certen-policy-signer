@@ -165,7 +165,10 @@ describe('C06-A8: without metadata, byte for byte as before', () => {
         expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'discovered', lastError: 'transaction_body_not_canonical', votes: [], asked: [] });
         expect(hash).not.toBe(ORDER_TX);
       } else {
-        expect(JSON.stringify(scrub(out, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
+        // VR C11 WP2: the request also carries the transaction itself, exactly; everything else is the golden's, byte for byte
+        const [{ transaction, ...rest }] = out.asked as [Record<string, unknown>];
+        expect([out.asked.length, transaction]).toEqual([1, tx]);
+        expect(JSON.stringify(scrub({ ...out, asked: [rest] }, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
       }
     });
   }

@@ -28,6 +28,7 @@ import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
+import { unshownKernelRefusal, withDecisionTransaction } from './binding/decision-transaction.js';
 import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
@@ -788,7 +789,7 @@ export class Orchestrator {
     // the signer cannot read as an intent at all (no binding built) carries none, and its decision is refused later by name.
     const seat = this.seatOf(ref.signerUrl);
     const presentedBinding = seat.binding ? buildPresentedRequest(tx, presentOptionsOf(seat.binding)) : undefined;
-    const policyReq: PolicyRequest = withDisplay({
+    const policyReq: PolicyRequest = withDecisionTransaction(withDisplay({
       requestId: randomUUID(),
       txHash: tx.txHash,
       operationId: tx.operationId,
@@ -836,7 +837,7 @@ export class Orchestrator {
       ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
       // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
       expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
-    }, { labels: this.d.displayLabels });
+    }, { labels: this.d.displayLabels }), tx.rawTransaction);
     await store.update(key, { policyRequestId: policyReq.requestId });
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the
@@ -1031,7 +1032,8 @@ export class Orchestrator {
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
     // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
+    // VR C11 WP2: and a kernel intent whose transaction was not in the question is not approved: nobody can have been shown what it does.
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? unshownKernelRefusal(policyReq, tx.rawTransaction);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,

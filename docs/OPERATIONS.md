@@ -477,7 +477,7 @@ and cached ≤ 30 s). Any failure is `401 {"error":"officer_auth_failed"}`.
 
 | Route | Auth | Result |
 |---|---|---|
-| `GET /relay/officer/pending/:ref[?principal=]` | officer | `{ref, kind, principal, page?, bodyType, display, summaryHash, expiresAt?, status}` |
+| `GET /relay/officer/pending/:ref[?principal=]` | officer | `{ref, kind, principal, page?, bodyType, display, summaryHash, expiresAt?, status, transaction?, transactionNotSent?}` (the last two for a data write, as in INTEGRATION.md) |
 | `POST /relay/officer-signature/prepare` `{ref, page, delegators?, vote, principal?}` | officer | `{prepareId, txHash, sigMdHash, signerVersion, timestamp, principal, display, summaryHash, expiresAt}` |
 | `POST /relay/officer-signature` `{prepareId, signature}` | the signature | `{txHash, status: landed\|submitted, page, keyHash}` |
 | `POST /relay/governance/proposal` `{page, operations, proposer}` | relay client `governance` + `x-governance-key` | `{proposalId, display, summaryHash}` |

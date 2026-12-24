@@ -44,6 +44,7 @@ import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } f
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
 import { legOrderRefusal } from '../binding/leg-order.js';
 import { bodyHashRefusal } from '../binding/body-hash.js';
+import { unshownKernelRefusal, withDecisionTransaction } from '../binding/decision-transaction.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
 export const PROPOSAL_TTL_MS = 24 * 60 * 60_000;
@@ -365,7 +366,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     const { summary, operationId } = d.decode(body, acct);
     const governance = extractGovernance(body, acct);
     const acceptance = extractAcceptance(body, acct);
-    return withDisplay({
+    return withDecisionTransaction(withDisplay({
       requestId: randomUUID(), txHash: hash, ...(operationId ? { operationId } : {}), account: acct,
       chain: summary.chain, actionSummary: summary.action, target: summary.target, value: summary.value, values: summary.values,
       unpricedLegs: summary.unpricedLegs, calldataDecoded: summary.calldataDecoded, bodyType: body.type,
@@ -373,7 +374,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       ...(governance ? { governance } : {}), ...(acceptance ? { acceptance } : {}),
       ...(p.header?.header ? { header: p.header.header } : {}),
       expiresAt: new Date(now()).toISOString(),
-    }, { labels: d.labels });
+    }, { labels: d.labels }), p.rawTransaction);
   }
 
   async function txStatus(hash: string, principal: string): Promise<string> {
@@ -521,6 +522,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     return send(res, 200, {
       ref: ref.hash, kind: 'transaction', principal: pr.account, bodyType: pr.bodyType ?? 'unknown',
       display: pr.display, summaryHash: pr.summaryHash,
+      ...(pr.transaction ? { transaction: pr.transaction } : {}), ...(pr.transactionNotSent ? { transactionNotSent: pr.transactionNotSent } : {}),
       ...(pr.header?.expiresAt ? { expiresAt: pr.header.expiresAt } : {}),
       status: await txStatus(ref.hash, pr.account),
     });
@@ -620,6 +622,12 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       // with no stored request, the officer is shown exactly the read just checked
       const pr = stored ?? await txView(ref.hash, asked, live);
       if (!pr || 'refusal' in pr || !pr.display || !pr.summaryHash) return send(res, 404, { error: 'not found' });
+      // VR C11 WP2: judged on the read just checked, so a request stored before the transaction was sent is held to it too
+      const unshown = vote === 'approve' ? unshownKernelRefusal(withDecisionTransaction(pr, live.rawTransaction), live.rawTransaction) : undefined;
+      if (unshown) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: unshown }, `officer prepare refused: ${unshown.lastError}`);
+        return send(res, 409, { error: unshown.lastError, reason: unshown.reason, ...unshown.evidence });
+      }
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
     }
 

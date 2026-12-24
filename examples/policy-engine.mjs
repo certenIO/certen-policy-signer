@@ -39,6 +39,8 @@
  *         "expiresAt":   "2026-…Z",              //   the ON-CHAIN deadline (header.expire.atTime), if any
  *         "memo":        "…"                     //   submitter free text — display only
  *       },
+ *       "transaction":   { "header": {…}, "body": {…} },   // data writes only: the transaction itself; it hashes to txHash.
+ *                                          //   Absent with "transactionNotSent": { "reason": "…" } when it could not be sent
  *       "expiresAt":     "2026-…Z"         // how long THIS REQUEST is valid, NOT the tx's on-chain deadline
  *     }
  *

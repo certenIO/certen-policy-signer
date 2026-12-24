@@ -231,11 +231,27 @@ POST <policy.url>    content-type: application/json
   "execution": {                      // DAX-4S round 5: what actually executes, a SIBLING of `binding` (never inside it); ONE mapped leg only, else omitted
     "chainId": 84532, "source": "0x…", "target": "0x…", "value": "0", "calldata": "0x…"   // value: decimal string in wei; calldata: 0x + lower-case hex
   },
+  "transaction": {                    // writeData and writeDataTo only: the transaction itself, exactly as Accumulate holds it under txHash (below)
+    "header": { "principal": "acc://acme.acme/orders", "memo": "PO-1043" },
+    "body":   { "type": "writeData", "entry": { "type": "doubleHash", "data": ["7b22…"] } }
+  },
+  "transactionNotSent": { "reason": "transaction_too_large", "transactionBytes": 70211, "limitBytes": 65536 },   // in its place when it cannot be sent
   "display":       [["Principal", "acc://acme.acme/orders"], ["Body type", "writeData"], ["Payer", "acc://acme.acme"]],  // Phase 7: what a human is shown
   "summaryHash":   "77533e7e…",       // tcl-summary/v1 of `display` (lowercase hex); tx hash and vote are NOT inside
   "expiresAt":     "2026-07-26T12:00:00Z"         // THIS REQUEST's validity (policy TTL) — not the on-chain deadline
 }
 ```
+
+### The transaction: `transaction` and `transactionNotSent`
+
+A `writeData` or `writeDataTo` comes with the whole transaction, `{ header, body }`. The signer hashed the very copy it sends and got `txHash`. Hash it
+again yourself before you rely on it: then what you read is what a signature on `txHash` authorises. It is the only way to see what a CERTEN kernel
+payment does. It is in neither `summaryHash` nor `binding`, and you may ignore it.
+
+When it cannot be sent, `transaction` is absent and `transactionNotSent.reason` says why: `transaction_too_large` (the whole request would be over
+65,536 bytes of JSON; `transactionBytes` and `limitBytes` are given), or the name of the hash check it failed (`transaction_hash_mismatch`,
+`transaction_body_not_canonical`, `transaction_hash_unverifiable`, `transaction_body_not_shown`, `transaction_body_missing`). The signer casts no
+approve vote on a kernel intent whose transaction was not sent (`kernel_transaction_not_sent`). Allow request bodies of at least 64 KiB.
 
 ### Wrapper mode: `wrapper` and `attachmentKind`
 
