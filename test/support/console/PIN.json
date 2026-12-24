@@ -12,10 +12,10 @@
     }
   },
   "kernel": {
-    "commit": "75b95d5b86a37021eab4fae1d72d85f7887d91c0",
+    "commit": "255819e06ddedf9c98a2ad8024cefbf246597085",
     "files": {
       "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
-      "kernel/fact.ts": "485912593bc4fe9123f5a8692005e3ea608b4f9a764547a1eb5e7cc1fb1718a4",
+      "kernel/fact.ts": "4e3214aff65bfeebb0d2a71338e37f9047eee2d376b75a5b02e4c03b2cf0d0e0",
       "kernel/gate.ts": "7da0f0f4a67f8935f403b67c642d29e604814b0a7519b972002d631d4108bf5e",
       "kernel/old-signer.ts": "03f490db8af9f1d8a4b267aab48a4c438fde3afe932cfd9a67c6333c24bbf018",
       "kernel/read.ts": "9572c5dd0faad479d778bdcde9a990be7eddafbf33b85273db7d065beacb0574",
@@ -36,7 +36,7 @@
       "kernel/tx-hash.ts": "691506186005ef499247d211d3a3f3eae1734e3f0406875e3a329082d886db9d",
       "kernel/view.ts": "7fab727e1bf4a6cee76276f804a5dcc189fd489f4a2a39835ed8cbcc666740db",
       "mac.ts": "266d9f1c5200d6423eb69cea303b41327422e0cbe55e4b89d1e9286a955c5f2a",
-      "policy/kernel-fact.ts": "c5b6f0976aec86fa527afdb74683426fc59329e4b2e2c125f9320ffdefbd883d",
+      "policy/kernel-fact.ts": "ae5a8f5174b106d7be6b03b868dc6c6fb38636b7191d3e228cb320855bfad2cd",
       "policy/request-shape.ts": "e54060d8a4d14673067d0d551dcff6539e35dd9ef0cbe9172a3f20cdd5000a94",
       "review/fingerprint.ts": "d1cd38565037c14256417baeb5a43a76e46191e58fe51e83124e65d64e238184",
       "review/parse.ts": "364d381685949c4235cbe74494cf2fc84ec54dfcca3c9791419d28ce09e5fa90",

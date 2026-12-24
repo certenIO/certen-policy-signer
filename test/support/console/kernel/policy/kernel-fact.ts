@@ -12,6 +12,8 @@ export interface KernelMove {
   readonly to: string | null;
 }
 export interface KernelCallFact {
+  /** which leg it is on: the index into `networks` and `deadlines` */
+  readonly leg: number;
   /** `chainId:address` of what is called, lower case */
   readonly target: string;
   readonly calldata: boolean;

@@ -13,7 +13,7 @@ import { chainInfo } from './sdk/chains.js';
 import type { KernelIntentLeg } from './sdk/kernel/build.js';
 import { KERNEL_ZERO_HASH, type KernelCall } from './sdk/kernel/wire.js';
 
-function callFact(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry): KernelCallFact {
+function callFact(leg: KernelIntentLeg, at: number, call: KernelCall, registry: TokenRegistry): KernelCallFact {
   const native = `${leg.chainId}:native`;
   const asset = `${leg.chainId}:${call.target}`;
   const moves: KernelMove[] = call.value > 0n ? [{ asset: native, amount: chainInfo(String(leg.chainId)) ? String(call.value) : null, to: call.target }] : [];
@@ -24,17 +24,17 @@ function callFact(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistr
     const transfer = r.ok && r.shape === 'erc20' && r.kind === 'erc20.transfer' ? r : null;
     moves.push({ asset, amount: known && transfer !== null ? transfer.amount : null, to: transfer === null ? null : transfer.address.toLowerCase() });
   }
-  return { target: `${leg.chainId}:${call.target}`, calldata: call.data !== '0x', self: call.target === leg.kernel, moves: moves.length === 0 ? [{ asset: native, amount: '0', to: call.target }] : moves };
+  return { leg: at, target: `${leg.chainId}:${call.target}`, calldata: call.data !== '0x', self: call.target === leg.kernel, moves: moves.length === 0 ? [{ asset: native, amount: '0', to: call.target }] : moves };
 }
 
-function legFacts(leg: KernelIntentLeg, registry: TokenRegistry): KernelCallFact[] {
+function legFacts(leg: KernelIntentLeg, at: number, registry: TokenRegistry): KernelCallFact[] {
   if (leg.midnight?.kind === 1) {
     const p = leg.midnight.payment;
     const night = p.kind === 'unshielded' && p.token === KERNEL_ZERO_HASH && chainInfo(String(leg.chainId)) !== undefined;
     const to = p.kind === 'shielded' ? p.coinKey : p.recipient;
-    return [{ target: `${leg.chainId}:${to}`, calldata: false, self: false, moves: [{ asset: `${leg.chainId}:${night ? 'native' : p.token}`, amount: night ? String(p.amount) : null, to }] }];
+    return [{ leg: at, target: `${leg.chainId}:${to}`, calldata: false, self: false, moves: [{ asset: `${leg.chainId}:${night ? 'native' : p.token}`, amount: night ? String(p.amount) : null, to }] }];
   }
-  return (leg.calls ?? []).map((c) => callFact(leg, c, registry));
+  return (leg.calls ?? []).map((c) => callFact(leg, at, c, registry));
 }
 
 /** `refusal` is what kernelRefusal answered for this reading now: with it, nothing about the request may be approved. */
@@ -46,5 +46,5 @@ export function kernelFactOf(reading: KernelReading, refusal: KernelRefusal | nu
   const networks = legs.map((l) => String(l.chainId));
   const deadlines = legs.map((l) => String(l.notAfter));
   if (kind === 'control') return { status: 'control', networks, deadlines };
-  return { status: 'payment', networks, deadlines, calls: legs.flatMap((l) => legFacts(l, registry)) };
+  return { status: 'payment', networks, deadlines, calls: legs.flatMap((l, i) => legFacts(l, i, registry)) };
 }
