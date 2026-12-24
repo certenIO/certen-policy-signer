@@ -28,7 +28,7 @@ export const payPayload = (target = RECIPIENT, value: bigint | number = 1n, minG
 /** abi.encode(Op[], bytes32): add one verifier. */
 export const controlPayload = (): string => word(0x40) + '01'.repeat(32) + word(1) + word(1) + addr('0x' + 'c2'.repeat(20)) + 'd2'.repeat(32);
 
-export interface LegSpec { chainId?: number; kernel?: string; kind?: number; notBefore?: bigint | number; notAfter: bigint | number; payload?: string; payloadHash?: string; epoch?: string }
+export interface LegSpec { chainId?: number; kernel?: string; kind?: number; notBefore?: bigint | number; notAfter: bigint | number; payload?: string; payloadHash?: string; epoch?: string; afterTx?: string }
 
 export function kernelItems(legs: LegSpec[]): string[] {
   const payloads = legs.map((g) => g.payload ?? (g.kind === 2 ? controlPayload() : payPayload()));
@@ -37,7 +37,7 @@ export function kernelItems(legs: LegSpec[]): string[] {
     const notBefore = g.notBefore === undefined ? (notAfter > 86_400n ? notAfter - 86_400n : 0n) : BigInt(g.notBefore);
     return word(g.chainId ?? 11155111 + i) + addr(g.kernel ?? KERNEL_A) + word(g.kind ?? 1)
       + (g.payloadHash ?? Buffer.from(keccak256(Buffer.from(payloads[i]!, 'hex'))).toString('hex')) + (g.epoch ?? '00'.repeat(32))
-      + word(notBefore) + word(notAfter) + '00'.repeat(32);
+      + word(notBefore) + word(notAfter) + (g.afterTx ?? '00'.repeat(32));
   }).join('');
   return [index, ...payloads];
 }

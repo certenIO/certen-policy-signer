@@ -11,7 +11,7 @@ const h = (b: string): `0x${string}` => `0x${b.repeat(32)}`;
 const CHAIN = 6436001n;
 const A = h('b7');
 const kernel = midnightKernelWord(A);
-const pay = (shielded: boolean, token = h('c2')): KernelMidnightPayload => ({ address: A, kind: 1, payment: { kind: shielded ? 'shielded' : 'unshielded', token, amount: 7n, recipient: h(shielded ? '00' : 'c1'), coinKey: h(shielded ? 'c3' : '00'), encKey: h(shielded ? 'c4' : '00') } });
+const pay = (shielded: boolean, token = h('c2'), amount = 7n): KernelMidnightPayload => ({ address: A, kind: 1, payment: { kind: shielded ? 'shielded' : 'unshielded', token, amount, recipient: h(shielded ? '00' : 'c1'), coinKey: h(shielded ? 'c3' : '00'), encKey: h(shielded ? 'c4' : '00') } });
 const added = { keys: Array.from({ length: 8 }, () => ({ x: 0n, y: 1n })), powers: [3, 0, 0, 0, 0, 0, 0, 0], threshold: 2 };
 const control = (withRecord: boolean): KernelMidnightPayload => ({ address: A, kind: 2, salt: h('5a'), ops: [...(withRecord ? [{ op: 'add' as const, id: midnightRecordId(CHAIN, added) }] : []), { op: 'remove', id: h('d1') }], ...(withRecord ? { added } : {}) });
 const FORMS: Array<[string, KernelMidnightPayload]> = [['unshielded', pay(false)], ['shielded', pay(true)], ['a removal', control(false)], ['an exchange of records', control(true)]];
@@ -42,6 +42,18 @@ describe('a Midnight payload', () => {
   });
 });
 
+it('an added record that fewer than two thirds of its votes could use is refused, whole and under its own id', () => {
+  const hexWith = (threshold: number): string => {
+    const [from, to] = [midnightRecordId(CHAIN, added), midnightRecordId(CHAIN, { ...added, threshold })].map((x) => x.replace(/^0x/, ''));
+    const hex = hexOf(control(true));
+    expect(hex.split(from!)).toHaveLength(2);
+    return hex.replace(from!, to!).slice(0, -64) + threshold.toString(16).padStart(64, '0');
+  };
+  const read = (threshold: number) => readMidnightPayload(hexWith(threshold), { chainId: CHAIN, kernel, kind: 'control' });
+  for (const t of [2, 3]) expect(read(t), String(t)).toMatchObject({ added: { threshold: t } });
+  for (const t of [1, 4]) expect(read(t), String(t)).toContain('threshold of the added record');
+});
+
 const tx = (p: KernelMidnightPayload) => kernelTx([{ chainId: Number(CHAIN), kernel, kind: p.kind, notAfter: NOW_S + 3600, payload: hexOf(p) }]);
 describe('a Midnight leg in the signer', () => {
   it('is approved when the decision says so, and its amount meets the ceiling', async () => {
@@ -49,6 +61,21 @@ describe('a Midnight leg in the signer', () => {
     expect(kernelPaymentAmounts(tx(pay(true)))).toMatchObject({ kind: 'priced', legs: [{ native: '0', tokens: [{ token: h('c2'), amount: '7' }] }], values: ['0', '7'] });
     expect(kernelPaymentAmounts(tx(pay(false, h('00'))))).toMatchObject({ kind: 'priced', legs: [{ native: '7', tokens: [] }], values: ['7'] });
     expect(kernelPaymentAmounts(tx(control(true)))).toMatchObject({ kind: 'priced', values: [] });
+  });
+  it('NIGHT is the name of the unshielded token zero only', () => {
+    const text = (shielded: boolean) => JSON.stringify(kernelDisplay(tx(pay(shielded, h('00')))));
+    expect(text(false)).toContain('7 base units of NIGHT, unshielded');
+    expect(text(true)).toContain(`7 base units of token ${h('00')}, shielded`);
+    expect(kernelPaymentAmounts(tx(pay(true, h('00'))))).toMatchObject({ kind: 'priced', legs: [{ native: '0', tokens: [{ token: h('00'), amount: '7' }] }], values: ['0', '7'] });
+  });
+  it('a shielded amount that no coin can hold never runs: it gets no approval', async () => {
+    const most = (1n << 64n) - 1n;
+    expect((await decide(tx(pay(true, h('c2'), most)))).out.status).toBe('signed');
+    expect((await decide(tx(pay(false, h('c2'), most + 1n)))).out.status).toBe('signed');
+    const { out } = await decide(tx(pay(true, h('c2'), most + 1n)));
+    expect(out.status).not.toBe('signed');
+    expect(out.lastError).toBe('kernel_intent_undecodable');
+    expect(JSON.stringify(kernelDisplay(tx(pay(true, h('c2'), most + 1n))))).toContain('payment_never_runs');
   });
   it('is shown whole', () => {
     const text = (p: KernelMidnightPayload) => JSON.stringify(kernelDisplay(tx(p)));

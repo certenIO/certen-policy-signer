@@ -44,6 +44,12 @@ describe('kernelDisplay', () => {
     for (const v of ['304 bytes', long.slice(0, 130), kernelKeccak(Buffer.from(long.slice(2), 'hex'))]) expect(n(7)).toContain(v);
     expect(n(8)).toContain('NOT KNOWN to this signer, on ' + KERNEL_A + ' (THIS ACCOUNT ITSELF)');
   });
+  it('when it can run, word for word, without and with an earlier transaction', () => {
+    const line = (afterTx?: string) => rows(kernelTx([{ notBefore: 1_800_000_000, notAfter: 1_800_003_600, epoch: 'e7'.repeat(32), ...(afterTx ? { afterTx } : {}) }]))['Leg 1 can run'];
+    const said = `from 2027-01-15T08:00:00Z (1800000000) until 2027-01-15T09:00:00Z (1800003600), in control epoch ${h('e7')}`;
+    expect(line()).toBe(said);
+    expect(line('a7'.repeat(32))).toBe(`${said}, and only after transaction ${h('a7')} has run from the same account`);
+  });
   it('an ERC-20 call with a dirty address or a wrong length is not read as one', () => {
     const r = rows(pay(call(a('20'), '0xa9059cbb' + '01' + pad(a('30')).slice(2) + w(1n)), call(a('20'), '0xa9059cbb' + pad(a('30')) + w(1n) + '00'), call(a('20'), '0x23b872dd' + pad(a('30')) + '01' + pad(a('30')).slice(2) + w(1n))));
     for (const i of [1, 2, 3]) expect(r[`Leg 1 call ${i} of 3`]).toContain('NOT KNOWN');

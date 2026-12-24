@@ -22,7 +22,7 @@ export interface KernelLeg { chainId: bigint; kernel: string; kind: 'execute' | 
 
 export type KernelRule =
   | 'body_type' | 'body_field' | 'header_field' | 'principal' | 'entry_type' | 'item_hex' | 'item_64_bytes' | 'item_count' | 'payload_hash' | 'payload'
-  | 'control_op' | 'length' | 'magic' | 'version' | 'count' | 'chain_id_zero' | 'kernel_zero' | 'kernel_high_bits' | 'kind' | 'not_after_u64' | 'window_order'
+  | 'control_op' | 'payment_never_runs' | 'length' | 'magic' | 'version' | 'count' | 'chain_id_zero' | 'kernel_zero' | 'kernel_high_bits' | 'kind' | 'not_after_u64' | 'window_order'
   | 'window_too_long' | 'duplicate_pair' | 'control_not_alone';
 
 type Refused = { ok: false; rule: KernelRule; detail: string };
@@ -167,6 +167,7 @@ export function readKernelIntent(rawTransaction: unknown): KernelReading | undef
     if (isMidnightChain(leg.chainId)) {
       const read = readMidnightPayload(payload, leg);
       if (typeof read === 'string') return refuse('payload', `leg ${i}: ${read}`);
+      if (read.kind === 'execute' && read.shielded && read.amount >= 1n << 64n) return refuse('payment_never_runs', `leg ${i} pays ${read.amount}, more than one shielded coin can hold`);
       continue;
     }
     const problem = kernelPayloadProblem(leg.kind, payload);

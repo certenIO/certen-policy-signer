@@ -73,7 +73,7 @@ function midnightPairs(leg: KernelLeg, name: string, hex: string, label: Label):
   if (typeof p === 'string') throw new Error(p);
   const out: DisplayPair[] = [[`${name} kernel address`, `0x${p.address}`]];
   if (p.kind === 'execute') {
-    out.push([`${name} pays`, `${p.amount} base units of ${p.token === ZERO ? 'NIGHT' : `token 0x${p.token}`}, ${p.shielded ? 'shielded' : 'unshielded'}`]);
+    out.push([`${name} pays`, `${p.amount} base units of ${p.token === ZERO && !p.shielded ? 'NIGHT' : `token 0x${p.token}`}, ${p.shielded ? 'shielded' : 'unshielded'}`]);
     out.push([`${name} to`, p.shielded ? `coin key 0x${p.coinKey}, encryption key 0x${p.encKey}` : label(`0x${p.recipient}`)]);
     return out;
   }
