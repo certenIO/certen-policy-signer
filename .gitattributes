@@ -1,3 +1,6 @@
 # The copied core is compared byte for byte with the canonical files (scripts/sync-core.mjs, test/core-drift.test.ts):
 # a checkout must never rewrite its line endings.
 src/core/** -text
+
+# Byte copies of the Console's sources, pinned by hash (test/support/console/PIN.json).
+test/support/console/** -text

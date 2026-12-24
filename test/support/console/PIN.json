@@ -1,0 +1,36 @@
+{
+  "repo": "certen-approval-console",
+  "main": {
+    "commit": "1189dabd433ff61b6b78fe1131db2a902167c0c3",
+    "files": {
+      "review/parse.ts": "364d381685949c4235cbe74494cf2fc84ec54dfcca3c9791419d28ce09e5fa90",
+      "review/fingerprint.ts": "27a9c7da006be4d0f0d7b027db1a27fbe4ebc1204664a106dd2fc4ab08b42b91",
+      "service/transport.ts": "95052a6db9aafd9cf27462df76f89c0c26759dd8cb63d142ae18db9339978f24",
+      "policy/request-shape.ts": "e54060d8a4d14673067d0d551dcff6539e35dd9ef0cbe9172a3f20cdd5000a94",
+      "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
+      "mac.ts": "266d9f1c5200d6423eb69cea303b41327422e0cbe55e4b89d1e9286a955c5f2a"
+    }
+  },
+  "kernel": {
+    "commit": "966ed74a669dee6fdf2b3bca96f5a654a27f83ec",
+    "files": {
+      "kernel/gate.ts": "a4ed390b8fdc635560da9efbd92e92151428b77190eed571caf8794e1fabe54d",
+      "kernel/read.ts": "d753a6def4d3d989b2e0db20ccc7750a750ed13fd10f3ed795cee86333494a5e",
+      "kernel/release.ts": "8be2ed7693f176d7ad6eee90aeef3b46dc5b1aecae845d5d78c6442cc0852b3e",
+      "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
+      "kernel/sdk/chains.ts": "26e1efec7f60d42c3470d99be38f9f61153004c3d8e16119870ca6b3dfe3b617",
+      "kernel/sdk/errors.ts": "a5c4899755db5add54879904f6e75d00426cad96108883a352613883fba5259a",
+      "kernel/sdk/execution-proof.ts": "735197d0ebb69c611f4e037e2d2cfc9acb9861a460263389c9ed2aa6f9c1187f",
+      "kernel/sdk/intent-states.ts": "b49b12887d6bffa620fef9274a071b394f3c79bc765fc9fcf4daee7b9fd6f3c9",
+      "kernel/sdk/kernel/build.ts": "42df5c1cf4bffd7ce5eef88dd5bf1877b59d30a8d3e38a8e5934f278f9e37508",
+      "kernel/sdk/kernel/midnight-state.ts": "4ce6f00804356584ab620c6b8d2de9bdb27734bf8edf27dc0191a0857a2c1313",
+      "kernel/sdk/kernel/midnight.ts": "f288baa16d3de3452d9f067a7924009abe5b4e40c0b0c520bb00b211909c7a65",
+      "kernel/sdk/kernel/order.ts": "7bf6715c961839fcd09b1a8822bc9f9a2e779edf27148485a44a0c4dd087b366",
+      "kernel/sdk/kernel/wire.ts": "b32cf5f6edefd77452bf0b71ac39effb9c62775618a190f8427ade2f4b63b408",
+      "kernel/sdk/midnight-address.ts": "bef9e85e751a5fed63ab41b3a90a3cf0426b414a2764c95ead8cfcf4ee81ad28",
+      "kernel/sdk/random.ts": "b887fd2eca56b60ab6e76a0ddb840b1d4aebeacdbb8c6c0ac9b4bf214a04d71a",
+      "kernel/sdk/sha256.ts": "24b11aef955710fbd68711829b7f85bf6c9475728145e1e7eb16aaaf681804af",
+      "kernel/view.ts": "98716370a0f0d5769cfe88497858bdce00fbdf8bd4817f29f0fe56bbf31ec2ec"
+    }
+  }
+}
