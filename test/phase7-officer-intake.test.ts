@@ -27,7 +27,7 @@ import { loadConfig, isIntakeOnly } from '../src/config.js';
 import { startIntakeOnly } from '../src/intake-only.js';
 import type { PageState } from '../src/ops/rotate.js';
 import type { KeyPageResult } from '../src/ops/keypage.js';
-import type { PolicyRequest } from '../src/types.js';
+import type { Decision, PolicyRequest } from '../src/types.js';
 import { advanceAwaitingHuman } from '../src/officer/landed.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { Resolver } from '../src/resolver.js';
@@ -1869,4 +1869,104 @@ describe('officer intake never signs an entry that could be another one with the
       expect(chain.submitted).toHaveLength(0);
     });
   }
+});
+
+/* ------------------------------------------------------------------ */
+/* VR C11: a device signature on a kernel payment is taken only after the policy engine was asked again */
+/* ------------------------------------------------------------------ */
+
+describe('VR C11: a kernel payment is judged again when its device signature comes in', () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+  let asked: PolicyRequest[];
+  let port2: number, server2: http.Server;
+  let reply: () => Decision;
+  const waiting = (deviceSignature?: unknown): Decision => ({ decision: 'pending', reason: 'awaiting_personal_signature', evidence: { reasonCode: 'awaiting_personal_signature', ...(deviceSignature ? { deviceSignature } : {}) } });
+  const accepted = () => waiting({ accepted: true });
+
+  beforeEach(async () => {
+    asked = []; reply = accepted;
+    const policy = new MockPolicyClient((r) => { asked.push(r); return reply(); });
+    const orch = new Orchestrator({ pauses: NO_PAUSES, accumulate: {} as never, keyring: noKeyKeyring('FICTIONAL: no key here'), policy, store, resolver: {} as never, logger: silent, humanOnlyPages: [TREASURY_P1] });
+    const judged = createOfficerIntake({
+      humanPages: [HARBOR_P1, TREASURY_P1], chain, readPage: chain.readPage, getPolicyRequest: (h) => store.getPolicyRequest(h), landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
+      decode: () => ({ summary: { action: 'FICTIONAL', raw: {} } }), judgeKernel: (h, authority, raw) => orch.judgeKernelAgain(h, authority, raw),
+    });
+    server2 = createServer({ officerIntake: judged.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+    port2 = await listen(server2);
+  });
+  afterEach(() => { server2.close(); });
+  const path = '/relay/officer-signature/prepare';
+  const prep = async (o: Officer, vote = 'approve', page = HARBOR_P1) => call(port2, 'POST', path, { 'x-officer-auth': await authHeader(o, 'POST', path) }, { ref: TX, page, vote, principal: PRINCIPAL });
+  const send = async (o: Officer, p: { json: any }) => call(port2, 'POST', '/relay/officer-signature', {}, { prepareId: p.json.prepareId, signature: await signPrepared(o, p.json) });
+  const put = () => putTx(kernelTx([{ notAfter: nowS() + 3600 }]).body);
+
+  it('a refusal of the rules at that moment: nothing is submitted, by name, and every approval prepared for it is dropped', async () => {
+    await put();
+    const [a, b, no] = [await prep(alice), await prep(bob), await prep(bob, 'reject')];
+    reply = () => ({ decision: 'deny', reason: 'Rule hit (FICTIONAL): the payee is on the list.' });
+    const r = await send(alice, a);
+    expect({ status: r.status, error: r.json.error, reason: r.json.reason }).toEqual({ status: 409, error: 'policy_refuses', reason: 'Rule hit (FICTIONAL): the payee is on the list.' });
+    reply = accepted;
+    expect((await send(bob, b)).status).toBe(404);
+    expect(chain.submitted).toHaveLength(0);
+    expect((await send(bob, no)).status).toBe(200); // a reject stays
+  });
+  for (const [name, answer, status, error] of [
+    ['a rule waits for its answer', () => waiting({ accepted: false, code: 'rule_waits', reason: 'the provider does not answer' }), 503, 'rule_waits'],
+    ['the hand-off was withdrawn', () => waiting({ accepted: false, code: 'handoff_withdrawn', reason: 'refused before' }), 409, 'handoff_withdrawn'],
+    ['the engine does not say that a device may sign', () => waiting(), 503, 'policy_not_decided'],
+    ['the engine cannot be reached', () => { throw new Error('down'); }, 503, 'policy_unreachable'],
+  ] as const) {
+    it(`${name}: nothing is submitted, ${error}`, async () => {
+      await put();
+      const p = await prep(alice);
+      reply = answer as () => Decision;
+      const r = await send(alice, p);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status, error });
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+  it('near miss: the rules let it through, and they were asked at the signature with a question of its own', async () => {
+    await put();
+    const p = await prep(alice);
+    expect(asked).toHaveLength(0);
+    expect((await send(alice, p)).json).toMatchObject({ status: 'landed' });
+    const stored = (await store.getPolicyRequest(TX))!;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ txHash: TX, account: PRINCIPAL });
+    expect(asked[0]!.requestId).not.toBe(stored.requestId);
+    expect(Date.parse(asked[0]!.expiresAt)).toBeGreaterThan(Date.now());
+  });
+  it('an engine that approves lets it through', async () => {
+    await put();
+    reply = () => ({ decision: 'approve', reason: 'ok' });
+    expect((await send(alice, await prep(alice))).status).toBe(200);
+  });
+  it('a kernel payment nobody asked the engine about yet is not signed', async () => {
+    await put();
+    store.getPolicyRequest = async () => undefined;
+    const p = await prep(alice);
+    expect(p.status).toBe(200);
+    expect((await send(alice, p)).json.error).toBe('kernel_payment_not_judged');
+    expect(chain.submitted).toHaveLength(0);
+  });
+  it('a reject is never held back', async () => {
+    await put();
+    reply = () => { throw new Error('down'); };
+    expect((await send(alice, await prep(alice, 'reject'))).status).toBe(200);
+    expect(asked).toHaveLength(0);
+  });
+  it('an ordinary transaction is not asked about again', async () => {
+    reply = () => ({ decision: 'deny', reason: 'no' });
+    expect((await send(alice, await prep(alice))).status).toBe(200);
+    expect(asked).toHaveLength(0);
+  });
+  it('a human-only seat is asked in the name of its own page', async () => {
+    await put();
+    const pr = (await store.getPolicyRequest(TX))!;
+    await store.savePolicyRequest({ ...pr, signerUrl: HARBOR_P1 });
+    await store.savePolicyRequest({ ...pr, signerUrl: TREASURY_P1 }, humanRecordId(TX, TREASURY_P1));
+    expect((await send(tess, await prep(tess, 'approve', TREASURY_P1))).status).toBe(200);
+    expect(asked.map((r) => r.signerUrl)).toEqual([TREASURY_P1]);
+  });
 });

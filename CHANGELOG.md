@@ -11,6 +11,13 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Added (VR C11, whom a kernel payment pays, and a last look before a device signs)
+
+- `targetKnown` is sent for a kernel intent too: true when every call target and every payee of every leg is pinned in `decoders.evm_abi` on its chain, false when one is not, absent when it could not be asked (a call its pin cannot read, or a Midnight leg). `unknownTargets` = `{ list, total }` names the first three. To make a payee known, pin its address; `abi: []` is enough.
+- `POST /relay/officer-signature` asks the policy engine about a kernel payment again before an approve is submitted. Refusals: `policy_refuses` and `handoff_withdrawn` (409, and every approve prepared for it is dropped), `rule_waits` and other names the engine gives, `policy_not_decided`, `policy_unreachable`, `kernel_payment_not_judged` (503, try again). A reject and an ordinary transaction are not asked about.
+- `POST /relay/evm/:chainId/call` adds `reverted: true` to its 502 when the contract refused the call (JSON-RPC error code 3, or an error with revert data). Any other failure is an outage.
+- Migration: an engine that answers `pending` while people sign on their own devices must say so for a kernel payment: `evidence.deviceSignature = { accepted: true }`. Upgrade the Console with this version; an older one gets no device approval of a kernel payment. The intake-only process has no policy engine and asks nobody.
+
 ### Added (VR C11 WP2, the transaction in the question)
 
 - `PolicyRequest.transaction` = `{ header, body }` for every `writeData` and `writeDataTo`: the transaction as Accumulate holds it under `txHash`, sent only when this signer has hashed the exact copy it sends. It is stored and relayed with the request (`GET /relay/pending/:hash`, `GET /relay/officer/pending/:ref`), is in no hash and no binding, and is not logged. When it cannot be sent, `transactionNotSent` = `{ reason, transactionBytes?, limitBytes? }` is there instead; a request with its transaction is at most 65,536 bytes of JSON.

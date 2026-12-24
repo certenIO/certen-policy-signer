@@ -12,7 +12,7 @@ import { Logger } from './logger.js';
 import { RawAccumulateClient } from './accumulate/raw-client.js';
 import { readPage } from './ops/rotate.js';
 import { readAuthorities } from './ops/keypage.js';
-import { createOfficerIntake, OfficerIntake } from './officer/intake.js';
+import { createOfficerIntake, type KernelJudge, OfficerIntake } from './officer/intake.js';
 import { officerLandedHandler } from './officer/landed.js';
 import { createRelayClientsHandler, RelayClientsHandler } from './relay-clients.js';
 import { createServer } from './server.js';
@@ -35,7 +35,7 @@ export async function buildDecoders(cfg: Config, logger: Logger): Promise<Decode
   });
 }
 
-export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger): OfficerIntake {
+export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger, judgeKernel: KernelJudge | 'no-policy-engine'): OfficerIntake {
   return createOfficerIntake({
     humanPages: cfg.officer_intake.human_pages,
     chain: accumulate,
@@ -46,6 +46,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     saveAwaiting: (pr) => store.savePolicyRequest(pr),
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
     labels: cfg.decoders.labels,
+    ...(judgeKernel === 'no-policy-engine' ? {} : { judgeKernel }),
     landedTimeoutMs: cfg.officer_intake.landed_timeout_ms,
     // G-69: a landed personal signature advances a human-only seat's request -- counted against the page's
     // thresholds from the chain, never ended on one signature alone.
@@ -78,7 +79,7 @@ export async function startIntakeOnly(cfg: Config, logger: Logger, opts: { accum
   const accumulate = opts.accumulate ?? new RawAccumulateClient(cfg.wallet.accumulate_endpoints[0], logger, undefined, { submitTimeoutMs: cfg.wallet.submit_timeout_ms });
   const store: Store = cfg.store.path ? new FileStore(cfg.store.path) : new MemoryStore();
   const decoders = await buildDecoders(cfg, logger);
-  const intake = buildOfficerIntake(cfg, accumulate, store, decoders, logger);
+  const intake = buildOfficerIntake(cfg, accumulate, store, decoders, logger, 'no-policy-engine');
   await intake.restore();
 
   let relayClients: RelayClientsHandler | undefined;

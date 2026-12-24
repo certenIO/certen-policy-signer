@@ -305,6 +305,9 @@ export interface ResolvedTx {
   delegators?: string[];
 }
 
+/** Somebody a kernel intent calls or pays, or puts into the kernel, whom `decoders.evm_abi` does not pin on that chain. `leg` counts from 1. */
+export interface UnknownTarget { address: string; chainId: string; leg: number; role: 'target' | 'payee' | 'verifier' }
+
 /** Request sent to the org's policy engine. */
 export interface PolicyRequest {
   requestId: string;
@@ -359,8 +362,10 @@ export interface PolicyRequest {
   assets?: LegAsset[];
   /** True when any leg's target equals its `from` (the V7 calling itself). */
   selfCall?: boolean;
-  /** True only when every contract-call leg's (chainId, target) is pinned. */
+  /** True only when every contract-call leg's (chainId, target) is pinned. Of a kernel intent: every payee and every call target (src/binding/kernel-targets.ts). */
   targetKnown?: boolean;
+  /** Of a kernel intent with `targetKnown: false`: the first of those that are not pinned, and how many there are. */
+  unknownTargets?: { list: UnknownTarget[]; total: number };
   /** Typed operations for governance bodies. See `GovernanceFact`. */
   governance?: GovernanceFact;
   /** Present for a canonical acceptance WriteData. See `AcceptanceFact`. */

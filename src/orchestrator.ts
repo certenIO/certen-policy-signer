@@ -30,6 +30,9 @@ import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
 import { unshownKernelRefusal, withDecisionTransaction } from './binding/decision-transaction.js';
 import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
+import { kernelTargets, type TargetPin } from './binding/kernel-targets.js';
+import { readKernelIntent } from './binding/kernel-entry.js';
+import type { KernelJudgement } from './officer/intake.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
@@ -117,6 +120,8 @@ export interface OrchestratorDeps {
    * every PolicyRequest and Receipt so a decision names the signer configuration it was taken under (A6).
    */
   configVersion?: string;
+  /** `decoders.evm_abi`: whom a kernel intent may name and be `targetKnown`. Absent: the question is not answered. */
+  pins?: readonly TargetPin[];
   /** `decoders.labels`, shown beside addresses in the Phase 7 display (`PolicyRequest.display`). */
   displayLabels?: Record<string, string>;
   /**
@@ -251,6 +256,35 @@ export class Orchestrator {
       guard: o?.guard !== undefined ? o.guard : this.opt.guard,
       submitRejectVote: o?.submitRejectVote ?? this.opt.submitRejectVote,
     };
+  }
+
+  /**
+   * VR C11: the policy engine is asked about a kernel payment again, with the facts of this moment, before a person's device signature approves it
+   * (officer intake). `authority` is the page the signature counts for. The answer must say yes: an approval, or a pending one that says that a device may
+   * sign (`evidence.deviceSignature`), because people decide on a page of their own. Everything else is no, by name.
+   */
+  async judgeKernelAgain(txHash: string, authority: string, rawTransaction: unknown): Promise<KernelJudgement> {
+    if (readKernelIntent(rawTransaction) === undefined) return { ok: true };
+    const stored = await this.d.store.getPolicyRequest(this.isHumanOnly(authority) ? humanRecordId(txHash, authority) : txHash);
+    if (!stored) return { ok: false, retry: true, error: 'kernel_payment_not_judged', reason: 'the policy engine was not asked about this kernel payment yet; try again in a minute' };
+    // the seat that asks: of the book the signature counts for, when this signer has one there
+    const ours = (page: string | undefined): page is string => page !== undefined && sameUrl(bookOf(page), bookOf(authority));
+    const signerUrl = this.isHumanOnly(authority) ? authority : ours(stored.signerUrl) ? stored.signerUrl : this.d.keyring.scopes().map((s) => s.page).find(ours) ?? stored.signerUrl;
+    const { targetKnown: _k, unknownTargets: _u, ...rest } = stored;
+    const request: PolicyRequest = {
+      ...rest, ...(signerUrl === undefined ? {} : { signerUrl }), requestId: randomUUID(),
+      ...(kernelTargets(rawTransaction, this.d.pins) ?? {}), ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
+      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
+    };
+    let decision;
+    try { decision = await this.rulesFor(signerUrl ?? '').policy.decide(request); }
+    catch (e) { return { ok: false, retry: true, error: 'policy_unreachable', reason: `the policy engine did not answer: ${e instanceof Error ? e.message : String(e)}` }; }
+    if (decision.decision === 'approve') return { ok: true };
+    if (decision.decision === 'deny') return { ok: false, retry: false, error: 'policy_refuses', reason: decision.reason ?? 'the policy engine refuses this payment' };
+    const device = decision.evidence?.['deviceSignature'] as { accepted?: unknown; code?: unknown; reason?: unknown } | undefined;
+    if (device?.accepted === true) return { ok: true };
+    const error = typeof device?.code === 'string' ? device.code : 'policy_not_decided';
+    return { ok: false, retry: error !== 'handoff_withdrawn', error, reason: typeof device?.reason === 'string' ? device.reason : decision.reason ?? 'the policy engine has not decided yet' };
   }
 
   /** The seat of a page: its configured one, or the one derived from the page URL. Every scope has one. */
@@ -824,7 +858,8 @@ export class Orchestrator {
       // A body that provably carries no contract call (an acceptance, a governance body, or any non-WriteData body)
       // has selfCall=false and targetKnown=true. An undecoded WriteData leaves both absent, so rules stay indeterminate.
       ...(tx.summary.selfCall !== undefined ? { selfCall: tx.summary.selfCall } : noContractCall(tx) ? { selfCall: false } : {}),
-      ...(tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {}),
+      ...(kernelTargets(tx.rawTransaction, this.d.pins)
+        ?? (tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {})),
       ...(tx.governance ? { governance: tx.governance } : {}),
       ...(tx.acceptance ? { acceptance: tx.acceptance } : {}),
       // Wrapper mode: which person's wrapper this vote is for. Each path is its own question to the engine.

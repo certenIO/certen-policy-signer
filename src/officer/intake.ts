@@ -65,6 +65,10 @@ export interface IntakeChain {
   submit(envelope: unknown): Promise<SubmitResult>;
 }
 
+/** VR C11: may a device signature approve this kernel payment now? `retry`: nothing was refused, the answer can still come. */
+export type KernelJudgement = { ok: true } | { ok: false; retry: boolean; error: string; reason: string };
+export type KernelJudge = (txHash: string, authority: string, rawTransaction: unknown) => Promise<KernelJudgement>;
+
 export interface OfficerIntakeDeps {
   humanPages: string[];
   chain: IntakeChain;
@@ -79,6 +83,11 @@ export interface OfficerIntakeDeps {
   /** Decode a body for a tx this signer never stored (intake-only). Absent => such refs are 404. */
   decode?: (body: { type: string; [k: string]: unknown }, principal: string) => { summary: ActionSummary; operationId?: string };
   labels?: Record<string, string>;
+  /**
+   * VR C11: asks the policy engine about a kernel payment again, right before a device signature that approves it is submitted (Orchestrator.judgeKernelAgain).
+   * Absent only in the intake-only process, which has no policy engine: nobody judged the payment there in the first place.
+   */
+  judgeKernel?: KernelJudge;
   landedTimeoutMs: number;
   /**
    * G-69: told when a person's signature on a TRANSACTION ref has landed on chain, so the request a
@@ -819,6 +828,19 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (unproven) {
         d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: unproven.lastError }, `officer signature REFUSED: ${unproven.lastError}; nothing submitted`);
         return send(res, 409, { error: unproven.lastError, reason: unproven.reason, ...unproven.evidence });
+      }
+    }
+
+    // 5d. VR C11: the rules are asked again, with the facts of this moment. A person's hand-off may be hours old, and a hit may have come since. A refusal
+    // takes back every approval that is prepared for this payment.
+    if (rec.kind === 'transaction' && rec.vote === 'approve' && d.judgeKernel) {
+      const judged = await d.judgeKernel(rec.txHash, rec.delegators.length ? rec.delegators[rec.delegators.length - 1]! : rec.page, rawTransaction);
+      if (!judged.ok) {
+        const open = judged.retry ? [] : [...prepares.values()].filter((r) => r.kind === 'transaction' && r.txHash === rec.txHash && r.vote === 'approve');
+        for (const r of open) prepares.delete(r.prepareId);
+        for (const r of open) await dropPrepare(r.prepareId).catch(logDrop('prepare', r.prepareId));
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: judged.error, detail: judged.reason, droppedPrepares: open.length }, `officer signature REFUSED: ${judged.error}; nothing submitted`);
+        return send(res, judged.retry ? 503 : 409, { error: judged.error, reason: judged.reason });
       }
     }
 

@@ -112,7 +112,7 @@ const noDecoders = { decode: () => { throw new Error('FICTIONAL: no decoder need
 
 /** A signer process: the store, the intake built by `buildOfficerIntake` (the full signer's wiring), and its HTTP server. */
 async function boot(acc: FakeAcc, store: Store) {
-  const intake = buildOfficerIntake(cfgFor(), acc as unknown as RawAccumulateClient, store, noDecoders, silent);
+  const intake = buildOfficerIntake(cfgFor(), acc as unknown as RawAccumulateClient, store, noDecoders, silent, 'no-policy-engine');
   await intake.restore();
   const server = createServer({ officerIntake: intake.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
   const port = await listen(server);

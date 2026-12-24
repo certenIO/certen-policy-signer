@@ -272,8 +272,10 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: b.to, data: b.data }, 'latest'] }),
       });
       if ('error' in out) return send(res, 502, { error: out.error });
-      const rpc = out.body as { result?: unknown; error?: { code?: unknown; message?: unknown } } | null;
-      if (rpc?.error) return send(res, 502, { error: 'eth_call failed', code: rpc.error.code ?? null });
+      const rpc = out.body as { result?: unknown; error?: { code?: unknown; message?: unknown; data?: unknown } } | null;
+      // VR C11: a contract that reverts has answered, a node that fails has not. Told apart by the error itself (code 3, or revert data), never by its text.
+      const reverted = rpc?.error?.code === 3 || (typeof rpc?.error?.data === 'string' && /^0x[0-9a-fA-F]*$/.test(rpc.error.data));
+      if (rpc?.error) return send(res, 502, { error: 'eth_call failed', code: rpc.error.code ?? null, ...(reverted ? { reverted: true } : {}) });
       if (typeof rpc?.result !== 'string') return send(res, 502, { error: 'eth_call returned no result' });
       return send(res, 200, { result: rpc.result });
     }

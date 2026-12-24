@@ -352,7 +352,7 @@ async function main() {
 
   const orchestrator = new Orchestrator({
     accumulate, keyring, policy, store, resolver, logger, votes,
-    notifier, orgId: cfg.wallet.org_id, scopeRules, configVersion: cfg.configVersion, displayLabels: cfg.decoders.labels,
+    notifier, orgId: cfg.wallet.org_id, scopeRules, configVersion: cfg.configVersion, displayLabels: cfg.decoders.labels, pins,
     // G-65: an updateKeyPage is approved only after its operations are checked against the page as it reads now.
     readPage: (page) => readPage(accumulate, page),
     humanOnlyPages: humanScopes.map((s) => s.page),
@@ -473,7 +473,7 @@ async function main() {
   }
 
   // --- officer intake (Phase 7): personal signatures verified and submitted here; no human key in process ---
-  const officerIntake = cfg.officer_intake.enabled ? buildOfficerIntake(cfg, accumulate, store, decoders, logger) : undefined;
+  const officerIntake = cfg.officer_intake.enabled ? buildOfficerIntake(cfg, accumulate, store, decoders, logger, (h, authority, raw) => orchestrator.judgeKernelAgain(h, authority, raw)) : undefined;
   await officerIntake?.restore();   // G-39: open prepares and proposals survive a restart
   if (officerIntake) logger.info({ humanPages: cfg.officer_intake.human_pages }, 'officer intake enabled on /relay/officer*');
 

@@ -146,10 +146,12 @@ const gw = http.createServer((req, res) => {
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ path: req.url }));
 });
+let rpcError: Record<string, unknown> | undefined;
 const rpc = http.createServer((req, res) => {
   let t = ''; req.on('data', (c) => (t += c)); req.on('end', () => {
     upstreamCalls.push(`rpc ${t}`);
     res.writeHead(200, { 'content-type': 'application/json' });
+    if (rpcError) return res.end(JSON.stringify({ jsonrpc: '2.0', id: 1, error: rpcError }));
     // AGT scene-verify-9: the execution route's three methods; every other method (eth_call) keeps the fixed answer
     const m = (() => { try { return JSON.parse(t).method; } catch { return ''; } })();
     const result = m === 'eth_blockNumber' ? '0x5dc'
@@ -297,6 +299,21 @@ describe('relay clients: routes', () => {
   it('pending: the stored PolicyRequest, or 404', async () => {
     expect(await call(port, 'GET', `/relay/pending/${HASH}`, C)).toEqual({ status: 200, json: PENDING });
     expect((await call(port, 'GET', `/relay/pending/${'b2'.repeat(32)}`, C)).status).toBe(404);
+  });
+
+  // VR C11: a contract that reverts has answered; a node that fails has not. Told apart by the JSON-RPC error, never by its text.
+  it.each([
+    ['code 3', { code: 3, message: 'x' }, true],
+    ['another code with revert data', { code: -32000, message: 'x', data: '0x08c379a0' }, true],
+    ['empty revert data', { code: -32015, message: 'x', data: '0x' }, true],
+    ['a failure whose text speaks of a revert', { code: -32000, message: 'execution reverted' }, false],
+    ['a failure with other data', { code: -32005, message: 'limit', data: { see: 'https://x.example' } }, false],
+  ])('evm call: %s', async (_n, error, reverted) => {
+    rpcError = error;
+    try {
+      const r = await call(port, 'POST', '/relay/evm/84532/call', C, JSON.stringify({ to: '0x2d9e724dE974A81E97ee553B3482cAFA6d5Fe46b', data: '0x12345678' }));
+      expect(r).toEqual({ status: 502, json: { error: 'eth_call failed', code: error.code, ...(reverted ? { reverted: true } : {}) } });
+    } finally { rpcError = undefined; }
   });
 
   it('evm call: eth_call only, validated, unknown chain 404', async () => {

@@ -56,15 +56,31 @@ function tokenAmount(data: string): { ok: true; amount: bigint } | { ok: false; 
   return { ok: true, amount: num(wordAt(args, shape - 1)) };
 }
 
+/** The payload of leg `i` of a transaction that `readKernelIntent` accepted: whole bytes of lower-case hex, no prefix. */
+export function kernelPayload(rawTransaction: unknown, i: number): string {
+  const body = isObj(rawTransaction) ? rawTransaction['body'] : undefined;
+  const entry = isObj(body) ? body['entry'] : undefined;
+  const data = isObj(entry) && Array.isArray(entry['data']) ? (entry['data'] as string[]) : [];
+  return String(data[i + 1] ?? '').replace(/^0x/i, '').toLowerCase();
+}
+
+/** The calls of the payload of an EXECUTE leg on an EVM chain that `readKernelIntent` accepted. */
+export function* kernelCalls(payload: string): Generator<{ target: string; value: bigint; data: string }> {
+  const n = Number(num(wordAt(payload, 1)));
+  let at = 2 + n;
+  for (let c = 0; c < n; c++) {
+    const size = Number(num(wordAt(payload, at + 5)));
+    yield { target: '0x' + wordAt(payload, at).slice(24), value: num(wordAt(payload, at + 1)), data: payload.slice((at + 6) * 64, (at + 6) * 64 + size * 2) };
+    at += 6 + Math.ceil(size / 32);
+  }
+}
+
 /** The amounts of the kernel payment in `rawTransaction`. Call it on the transaction whose hash is signed (src/binding/body-hash.ts). */
 export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
   const reading = readKernelIntent(rawTransaction);
   if (reading === undefined) return { kind: 'not_kernel' };
   if (!reading.ok) return { kind: 'undecodable', rule: reading.rule };
   // readKernelIntent accepted the entry, so every item is whole bytes of hex and every EXECUTE payload is the canonical encoding of its calls.
-  const body = isObj(rawTransaction) ? rawTransaction['body'] : undefined;
-  const entry = isObj(body) ? body['entry'] : undefined;
-  const data = isObj(entry) && Array.isArray(entry['data']) ? (entry['data'] as string[]) : [];
   const legs: KernelLegAmounts[] = [];
   const values: string[] = [];
   for (const [i, leg] of reading.legs.entries()) {
@@ -72,7 +88,7 @@ export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
     const out: KernelLegAmounts = { leg: i, chainId, kernel: leg.kernel, kind: leg.kind, native: '0', tokens: [] };
     legs.push(out);
     if (leg.kind === 'control') continue;
-    const payload = String(data[i + 1] ?? '').replace(/^0x/i, '').toLowerCase();
+    const payload = kernelPayload(rawTransaction, i);
     if (isMidnightChain(leg.chainId)) {
       const p = readMidnightPayload(payload, leg);
       if (typeof p === 'string' || p.kind !== 'execute') return { kind: 'undecodable', rule: 'payload' };
@@ -81,18 +97,12 @@ export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
       values.push(out.native, ...out.tokens.map((t) => t.amount));
       continue;
     }
-    const n = Number(num(wordAt(payload, 1)));
     let native = 0n;
     const tokens = new Map<string, bigint>();
-    let at = 2 + n;
-    for (let c = 0; c < n; c++) {
-      const target = '0x' + wordAt(payload, at).slice(24);
-      native += num(wordAt(payload, at + 1));
-      const size = Number(num(wordAt(payload, at + 5)));
-      const callData = payload.slice((at + 6) * 64, (at + 6) * 64 + size * 2);
-      at += 6 + Math.ceil(size / 32);
-      if (size === 0) continue;
-      const t = tokenAmount(callData);
+    for (const [c, { target, value, data }] of [...kernelCalls(payload)].entries()) {
+      native += value;
+      if (data === '') continue;
+      const t = tokenAmount(data);
       if (!t.ok) return { kind: 'unpriced', leg: i, chainId, call: c, target, reason: t.reason };
       tokens.set(target, (tokens.get(target) ?? 0n) + t.amount);
     }
