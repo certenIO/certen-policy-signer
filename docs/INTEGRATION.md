@@ -283,6 +283,9 @@ non-canonical encodings read as undecoded); any other target is read generically
 asset produces the business summary `Pay $42,500.00 FDBUSD to Delta Equipment — ref 0x9f1c2b3a…`
 (`decoders.labels` maps addresses to names). A decoded amount on a pinned call joins `values`.
 
+When a function has two inputs with one name, `args` has neither under the bare name: each is sent as `name#position`, counted from 0 (`to#0`, `to#2`). A rule about
+`to` must refuse such a call or hold for every one of them.
+
 Of a CERTEN kernel payment `targetKnown` speaks of every payee too, not only of the contracts that are called: the receiver of currency, the receiver or
 spender of a token call, every address another pinned call names, and the contract a change of control puts into the kernel. `unknownTargets` names the
 first three that are not pinned (`{ address, chainId, leg, role }`) and gives the `total`. Pin a payee by its address; `abi: []` is enough.

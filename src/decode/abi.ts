@@ -88,6 +88,24 @@ function canonicalType(t: unknown): string | undefined {
 }
 
 /**
+ * The keys the arguments are given under: the name of the input, `arg<i>` without one. A name that is there more than once names none of them: each gets its
+ * position too (`to#0`, `to#2`), so no value takes the place of another and nobody reads one of them as THE `to`.
+ */
+function keysOf(fn: string, inputs: readonly AbiParam[]): string[] {
+  const names = inputs.map((p, i) => (typeof p?.name === 'string' && p.name ? p.name : `arg${i}`));
+  const keys = names.map((n, i) => (names.indexOf(n) === names.lastIndexOf(n) ? n : `${n}#${i}`));
+  const twice = keys.find((k, i) => keys.indexOf(k) !== i);
+  if (twice !== undefined) throw new Error(`ABI function ${fn}: two inputs would both be called ${JSON.stringify(twice)}; rename one`);
+  return keys;
+}
+
+/** The arguments of this name: the one, or every one of a repeated name (`keysOf`). */
+export function argsNamed(args: Record<string, string>, name: string): Array<{ key: string; value: string }> {
+  if (Object.hasOwn(args, name)) return [{ key: name, value: args[name]! }];
+  return Object.entries(args).filter(([k]) => k.startsWith(`${name}#`) && /^\d+$/.test(k.slice(name.length + 1))).map(([key, value]) => ({ key, value }));
+}
+
+/**
  * Build the selector table for a JSON ABI. Accepts a bare ABI array or a build artifact with `.abi`.
  * Functions using an unsupported input type are skipped (their calldata reads as undecoded).
  */
@@ -104,15 +122,16 @@ export function buildSelectorTable(abi: unknown): Map<string, AbiFunction> {
     for (const p of raw) if (p.role !== undefined && !(PARAM_ROLES as readonly unknown[]).includes(p.role)) throw new Error(`ABI function ${e.name}: role ${JSON.stringify(p.role)} is not one of ${PARAM_ROLES.join(', ')}`);
     const signature = `${e.name}(${types.join(',')})`;
     const selector = keccak256Hex(signature).slice(0, 8);
+    const keys = keysOf(e.name, raw);
     out.set(selector, {
       name: e.name, signature, selector,
-      inputs: raw.map((p, i) => ({ name: typeof p?.name === 'string' && p.name ? p.name : `arg${i}`, type: types[i]!, ...(p.role === undefined ? {} : { role: p.role as ParamRole }) })),
+      inputs: raw.map((p, i) => ({ name: keys[i]!, type: types[i]!, ...(p.role === undefined ? {} : { role: p.role as ParamRole }) })),
     });
   }
   return out;
 }
 
-/** `values`: the arguments by position. `args` has them by name, and of two inputs with one name it keeps the last. */
+/** `values`: the arguments by position. `args` has them by name (`keysOf`), every one. */
 export interface DecodedCall { fn: AbiFunction; args: Record<string, string>; values: string[] }
 
 /**
@@ -131,11 +150,10 @@ export function decodeCalldata(table: Map<string, AbiFunction>, callData: unknow
   const word = (off: number) => body.subarray(off, off + 32);
   const zero = (b: Uint8Array) => b.every((x) => x === 0);
   let end = fn.inputs.length * 32;
-  const args: Record<string, string> = {};
   const values: string[] = [];
 
   for (let i = 0; i < fn.inputs.length; i++) {
-    const { name, type } = fn.inputs[i];
+    const { type } = fn.inputs[i];
     const w = word(i * 32);
     let v: string;
     if (type === 'address') {
@@ -179,10 +197,10 @@ export function decodeCalldata(table: Map<string, AbiFunction>, callData: unknow
       } else v = '0x' + Buffer.from(data).toString('hex');
       end = Math.max(end, off + 32 + padded);
     }
-    args[name] = v;
     values.push(v);
   }
   // Nothing may trail the encoding.
   if (end !== body.length) return undefined;
-  return { fn, args, values };
+  // fromEntries, not assignment: `__proto__` is a legal name of an input
+  return { fn, args: Object.fromEntries(fn.inputs.map((p, i) => [p.name, values[i]!])), values };
 }

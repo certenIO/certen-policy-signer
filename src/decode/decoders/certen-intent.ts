@@ -31,7 +31,7 @@
  */
 import { DecodeContext, DecodedAction, SummaryDecoder, TxBody } from '../types.js';
 import type { IntentGrant, LegAsset, LegCall } from '../../types.js';
-import { AbiFunction, decodeCalldata } from '../abi.js';
+import { AbiFunction, argsNamed, decodeCalldata } from '../abi.js';
 import { readCalldata } from '../../core/calldata.js';
 
 /**
@@ -244,7 +244,9 @@ export function createCertenIntentDecoder(opts: CertenIntentOptions = {}): Summa
           const to = dec.args['to'];
           const amount = AMOUNT_ARGS.map((k) => dec.args[k]).find((v) => v !== undefined);
           const ref = dec.args['paymentRef'] ?? dec.args['ref'];
-          if (pin.asset && to && amount !== undefined) {
+          // a repeated name leaves no single payee, amount or reference: then every argument is written out
+          const repeated = Object.keys(dec.args).some((k) => k.includes('#'));
+          if (pin.asset && to && amount !== undefined && !repeated) {
             const cur = /USD/i.test(pin.asset.symbol) ? '$' : '';
             pinnedPhrase0 = `Pay ${cur}${formatUnits(amount, pin.asset.decimals)} ${pin.asset.symbol} to ${label(to)}`
               + (ref && /^0x[0-9a-f]{64}$/.test(ref) ? ` — ref 0x${ref.slice(2, 10)}…` : '');
@@ -264,12 +266,12 @@ export function createCertenIntentDecoder(opts: CertenIntentOptions = {}): Summa
       erc20ByLeg.push(erc20);
       // A pinned call that decoded is not opaque; a token amount it names is priced like an ERC-20 amount.
       const pinned = calls.find((c) => c.legIndex === legIndex && c.abi && c.function);
-      const pinnedAmount = !erc20 && pinned ? AMOUNT_ARGS.map((k) => pinned.args[k]).find((v) => v !== undefined && /^\d+$/.test(v)) : undefined;
+      // of a repeated name every amount counts
+      const pinnedAmounts = !erc20 && pinned ? AMOUNT_ARGS.map((k) => argsNamed(pinned.args, k).map((a) => a.value).filter((v) => /^\d+$/.test(v))).find((v) => v.length > 0) ?? [] : [];
       if (!erc20 && !pinned && hasCalldata(l)) opaqueCallLegs++;
-      const token = erc20?.amount ?? pinnedAmount;
-      const legValues: string[] = [];
-      if (token !== undefined) legValues.push(token);
-      if (native != null && !(token !== undefined && (native === '0' || native === token))) legValues.push(native);
+      const tokens = erc20 ? [erc20.amount] : pinnedAmounts;
+      const legValues: string[] = [...tokens];
+      if (native != null && !(tokens.length > 0 && (native === '0' || tokens.includes(native)))) legValues.push(native);
       if (legValues.length === 0) continue;
       pricedLegs++;
       values.push(...legValues);

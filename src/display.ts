@@ -12,6 +12,7 @@
  */
 import { createHash } from 'node:crypto';
 import { kernelDisplay } from './binding/kernel-display.js';
+import { argsNamed } from './decode/abi.js';
 import { formatUnits } from './decode/decoders/certen-intent.js';
 import type { KeyPageOp } from './ops/keypage.js';
 import type { AcceptanceFact, GovernanceFact, LegAsset, LegCall, PolicyRequest } from './types.js';
@@ -59,16 +60,14 @@ const AMOUNT_ARGS = ['amount', 'value', 'wad'];
 /** Payment pairs for one decoded contract-call leg. `prefix` distinguishes legs after the first. */
 function paymentPairs(call: LegCall, asset: LegAsset | undefined, pr: PolicyRequest, label: (v: string) => string, prefix: string): DisplayPair[] {
   const out: DisplayPair[] = [];
-  const to = call.args['to'];
-  const amount = AMOUNT_ARGS.map((k) => call.args[k]).find((v) => v !== undefined);
-  const ref = call.args['paymentRef'] ?? call.args['ref'];
+  // one row for each value; of a repeated name the row says which argument it is
+  const first = (...names: string[]) => names.map((n) => argsNamed(call.args, n)).find((a) => a.length > 0) ?? [];
+  const row = (title: string, a: { key: string }, text: string): void => { out.push([`${prefix}${title}${a.key.includes('#') ? ` (${a.key})` : ''}`, text]); };
   // The payer is the account the intent was written under: the one field on a request nobody can forge.
   if (!prefix) out.push(['Payer', label(adiOf(pr.account))]);
-  if (to) out.push([`${prefix}Payee`, label(to)]);
-  if (amount !== undefined) {
-    out.push([`${prefix}Amount`, asset && /^\d+$/.test(amount) ? `${formatUnits(amount, asset.decimals)} ${asset.symbol}` : `${amount} (base units, asset unknown)`]);
-  }
-  if (ref !== undefined) out.push([`${prefix}Instruction hash`, ref]);
+  for (const a of first('to')) if (a.value) row('Payee', a, label(a.value));
+  for (const a of first(...AMOUNT_ARGS)) row('Amount', a, asset && /^\d+$/.test(a.value) ? `${formatUnits(a.value, asset.decimals)} ${asset.symbol}` : `${a.value} (base units, asset unknown)`);
+  for (const a of first('paymentRef', 'ref')) row('Instruction hash', a, a.value);
   const chain = asset?.chain ?? (call.chainId !== undefined ? String(call.chainId) : pr.chain);
   if (chain) out.push([`${prefix}Chain`, chain]);
   if (call.target) {
