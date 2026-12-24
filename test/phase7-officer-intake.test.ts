@@ -1827,3 +1827,32 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
     expect((await o.prep(put({ type: 'writeData', entry: { type: 'doubleHash', data: ['7b7d'] } }, huge).hash, 'approve')).status).toBe(200);
   });
 });
+
+/* VR C11 WP2 follow-up: a kernel payment shown in another shape that has the payment's own hash */
+describe('officer intake never signs an entry that could be another one with the same hash', () => {
+  const sha = (x: Uint8Array) => createHash('sha256').update(x).digest();
+  const real = () => kernelTx([{ notAfter: Math.floor(Date.now() / 1000) + 3600 }]).body as unknown as { type: string; entry: { type: string; data: string[] } };
+  const shapes: Array<[string, string, (leaves: Buffer) => { type: string; data: string[] }]> = [
+    ['one item of 64 bytes', 'item_64_bytes', (leaves) => ({ type: 'doubleHash', data: [leaves.toString('hex')] })],
+    ['one 32-byte item of an accumulate entry', 'item_32_bytes', (leaves) => ({ type: 'accumulate', data: [sha(leaves).toString('hex')] })],
+  ];
+  for (const [name, rule, shape] of shapes) {
+    it(`${name}: neither vote is prepared, and a node that shows it after the prepare gets nothing submitted`, async () => {
+      const body = real();
+      const twin = { ...body, entry: shape(Buffer.concat(body.entry.data.map((x) => sha(Buffer.from(x, 'hex'))))) };
+      const h = await putTx(twin);
+      expect(h).toBe(hashOf({ header: { principal: PRINCIPAL }, body }));
+      for (const vote of ['approve', 'reject']) {
+        const r = await prepare(alice, { ref: h, page: HARBOR_P1, vote });
+        expect({ vote, status: r.status, error: r.json.error, rule: r.json.rule }).toEqual({ vote, status: 409, error: 'transaction_body_not_canonical', rule });
+      }
+      await putTx(body);
+      const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
+      expect(prep.status).toBe(200);
+      chain.pending.set(h, { principal: PRINCIPAL, body: twin });
+      const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_body_not_canonical' });
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+});

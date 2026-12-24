@@ -13,6 +13,8 @@ import type { KernelReleaseList } from './release.js';
 import { kernelDigest, kernelView, type KernelView } from './view.js';
 
 export interface KernelContext {
+  /** this seat's signer is too old to send the transaction of a data write, and the deployment takes approvals of one all the same (old-signer.ts) */
+  uncheckedDataWrites?: boolean;
   /** the seat's token list: names and decimals of tokens */
   registry: TokenRegistry;
   /** the released verifiers; null when the seat has no list */
@@ -20,6 +22,10 @@ export interface KernelContext {
 }
 
 export interface KernelScreen {
+  /** what the card is about: a kernel intent, or a data write whose content was not, or could not be, checked */
+  about: 'kernel' | 'data_write';
+  /** the request holds a transaction that is not the one of the hash: nothing said about it may be shown as what would happen */
+  contradicted: boolean;
   /** what was read; null when nothing may be shown, because it could not be read */
   view: KernelView | null;
   /** why this cannot be approved now; null when it can */
@@ -28,13 +34,14 @@ export interface KernelScreen {
   digest: string | null;
 }
 
-/** The screen of a request that is about a kernel intent; undefined for every other request. */
+/** The screen of a kernel intent, or of a data write whose content is not known to be the content of its hash; undefined for every other request. */
 export function kernelScreen(request: PolicyRequest, ctx: KernelContext, nowMs: number): KernelScreen | undefined {
   const reading = readKernelRequest(request);
   if (reading.state === 'none') return undefined;
-  const refusal = kernelRefusal(reading, nowMs, ctx.release);
+  const refusal = kernelRefusal(reading, nowMs, ctx.release, ctx.uncheckedDataWrites);
   const view = reading.state === 'read' ? kernelView(reading, ctx.registry) : null;
-  return { view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view) };
+  const unread = reading.state === 'unreadable' ? reading : null;
+  return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view) };
 }
 
 export type KernelApprovalVerdict = { ok: true } | { ok: false; code: string; message: string };
@@ -43,7 +50,9 @@ export type KernelApprovalVerdict = { ok: true } | { ok: false; code: string; me
 export function judgeKernelApproval(request: PolicyRequest, digest: string | undefined, ctx: KernelContext, nowMs: number): KernelApprovalVerdict {
   const screen = kernelScreen(request, ctx, nowMs);
   if (screen === undefined) return { ok: true };
-  if (screen.refusal !== null) return { ok: false, code: screen.refusal.code, message: `This kernel intent cannot be approved: ${refusalText(screen.refusal)}` };
+  if (screen.refusal !== null) return { ok: false, code: screen.refusal.code, message: `This ${screen.about === 'kernel' ? 'kernel intent' : 'data write'} cannot be approved: ${refusalText(screen.refusal)}` };
+  // only an old signer's data write gets here with nothing read: the seat's setting takes it, and the page says that it was not checked
+  if (screen.view === null) return { ok: true };
   if (digest === undefined || digest === '') {
     return { ok: false, code: 'kernel_display_incomplete', message: 'This approval does not say what was shown. Approve a kernel intent from its review screen.' };
   }

@@ -1,14 +1,16 @@
 /**
- * Is this request about a kernel intent, and if so, which one exactly? (VR C11 WP1, C11-A1.)
+ * Is this request about a kernel intent, and if so, which one exactly? And is the content of every other data write the content of its hash?
+ * (VR C11 WP1, C11-A1; T-130.)
  *
- * WHAT THE CONSOLE NEEDS. A kernel intent is only readable from its transaction: `PolicyRequest.transaction`, the transaction's `{ header, body }` as
- * the node returned it for `txHash`. The signer's contract does not declare that member yet (src/contract/signer-types.ts is its byte copy), so it is
- * read here as an unknown member. Until a signer sends it, a request that says it is a kernel intent (its memo, or the order the signer read from the
- * header) is `unreadable` by name and cannot be approved.
+ * WHAT THE CONSOLE NEEDS. A data write is only readable from its transaction: `PolicyRequest.transaction`, the transaction's `{ header, body }` as
+ * the node returned it for `txHash`; or `transactionNotSent`, the signer's reason for not sending it. The signer's contract copied here
+ * (src/contract/signer-types.ts) does not declare the two members yet, so they are read as unknown members. A data write without its transaction is
+ * `unreadable` by name and cannot be approved: it can be a kernel payment, and nobody could be shown that it is.
  *
  * WHAT IS CHECKED, IN ORDER. The transaction is a doubleHash writeData and carries nothing its hash does not cover; the SDK's decoder (src/kernel/sdk,
  * byte copies) reads every item completely; the principal is the account of the request; and the transaction, hashed again from exactly the bytes that
  * were decoded, IS `txHash`. So everything shown is what a signature on that hash authorises, and other bytes under the same hash are refused.
+ * A transaction that is not a kernel intent is hashed again too (tx-hash.ts): one that is not `txHash` is refused, whatever it holds.
  *
  * The names are the signer's where it has one (VR C01-A9): `kernel_intent_undecodable` with the rule, `transaction_body_not_shown`,
  * `transaction_hash_mismatch`, `kernel_order_not_understood`, `header_metadata_unreadable`, `leaf_expiry_passed`. Pure; never throws.
@@ -18,10 +20,11 @@ import { isReleased, type KernelReleaseList } from './release.js';
 import { decodeKernelIntent, type KernelIntent } from './sdk/kernel/build.js';
 import { KERNEL_MIDNIGHT_MAX_SHIELDED } from './sdk/kernel/midnight.js';
 import { kernelOrderOf, kernelOrderProblem, type KernelLegOrder } from './sdk/kernel/order.js';
+import { dataWriteHash } from './tx-hash.js';
 import { KERNEL_INDEX_MAGIC, KERNEL_MEMO, encodeKernelHeader, kernelTxHash, kernelUrlProblem, readKernelIndex } from './sdk/kernel/wire.js';
 
 export type KernelRefusalCode =
-  | 'kernel_transaction_not_sent' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
+  | 'kernel_transaction_not_sent' | 'transaction_not_sent' | 'transaction_hash_unverifiable' | 'transaction_type_mismatch' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
   | 'transaction_account_mismatch' | 'kernel_intent_undecodable' | 'kernel_order_not_understood' | 'header_metadata_unreadable'
   | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'verifier_not_released';
 
@@ -34,7 +37,7 @@ export interface KernelRefusal {
 
 export type KernelReading =
   | { state: 'none' }
-  | ({ state: 'unreadable' } & KernelRefusal)
+  | ({ state: 'unreadable'; about: 'kernel' | 'data_write'; sent: boolean; oldSigner: boolean } & KernelRefusal)
   | { state: 'read'; txHash: string; intent: KernelIntent; order: KernelLegOrder | null };
 
 const MAGIC_HEX = Buffer.from(KERNEL_INDEX_MAGIC, 'ascii').toString('hex');
@@ -43,7 +46,8 @@ const EFFECTS_HEX = Buffer.from('certen-effects/', 'ascii').toString('hex');
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isPresent = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && v !== false && !(Array.isArray(v) && v.length === 0);
-const no = (code: KernelRefusalCode, detail: string, rule?: string): KernelReading => ({ state: 'unreadable', code, ...(rule === undefined ? {} : { rule }), detail });
+/** `sent`: the request holds a transaction, and it is not the one of the hash. `oldSigner`: it holds none and no reason, about a data write that nothing calls a kernel intent. */
+const no = (code: KernelRefusalCode, detail: string, rule?: string): KernelReading => ({ state: 'unreadable', about: 'kernel', sent: false, oldSigner: false, code, ...(rule === undefined ? {} : { rule }), detail });
 const undecodable = (rule: string, detail: string): KernelReading => no('kernel_intent_undecodable', detail, rule);
 
 /** Does any string of the transaction, its header apart, start with the index magic? As the signer looks (kernel-entry.ts); no recursion, so depth is harmless. */
@@ -68,16 +72,46 @@ function extraMember(o: Record<string, unknown>, known: readonly string[]): stri
   return Object.keys(o).find((k) => !known.includes(k) && isPresent(o[k]));
 }
 
+/** What the signer says about a transaction it did not send, as a sentence. A reason is a name; anything else is not repeated. */
+function whyNotSent(v: unknown): string {
+  const o = isObj(v) ? v : {};
+  const size = (k: string): string | undefined => (typeof o[k] === 'number' && Number.isSafeInteger(o[k]) && (o[k] as number) >= 0 ? String(o[k]) : undefined);
+  const reason = typeof o['reason'] === 'string' && /^[a-z][a-z0-9_]{0,63}$/.test(o['reason']) ? o['reason'] : undefined;
+  const [bytes, limit] = [size('transactionBytes'), size('limitBytes')];
+  return `${reason === undefined ? 'the signer gives a reason this console cannot read' : `the signer's reason: ${reason}`}${bytes === undefined ? '' : `; the transaction has ${bytes} bytes`}${limit === undefined ? '' : `; the limit for the whole question is ${limit} bytes`}`;
+}
+
+/** A data write that is not a kernel intent: is the transaction that was sent the one of the hash? */
+function checkDataWrite(request: PolicyRequest, tx: { header: Record<string, unknown>; body: Record<string, unknown> }): KernelReading {
+  const extra = extraMember(tx, ['header', 'body']);
+  if (extra !== undefined) return no('transaction_body_not_canonical', `the transaction carries ${extra}, which its hash does not cover`);
+  const got = dataWriteHash(tx);
+  if (!got.ok) return no(got.code, got.detail, got.rule);
+  const want = request.txHash.replace(/^0x/i, '').toLowerCase();
+  if (got.hash !== want) return no('transaction_hash_mismatch', `the transaction that was sent hashes to ${got.hash}, not to ${want}, which is what would be signed`);
+  if (request.bodyType !== undefined && request.bodyType !== tx.body['type']) return no('transaction_type_mismatch', `the request says ${request.bodyType} and the transaction is a ${String(tx.body['type'])}`);
+  if (request.account !== tx.header['principal']) return no('transaction_account_mismatch', `the request names the account ${request.account} and the transaction ${String(tx.header['principal'])}`);
+  return { state: 'none' };
+}
+
 function read(request: PolicyRequest): KernelReading {
-  const tx = (request as unknown as { transaction?: unknown }).transaction;
+  const { transaction: tx, transactionNotSent: notSent } = request as unknown as { transaction?: unknown; transactionNotSent?: unknown };
   const hinted = saysKernel(request);
   if (tx === undefined) {
-    return hinted ? no('kernel_transaction_not_sent', 'the signer says this is a kernel intent and did not send the transaction itself, so what it does cannot be shown') : { state: 'none' };
+    const why = notSent === undefined ? '' : ` (${whyNotSent(notSent)})`;
+    if (hinted) return no('kernel_transaction_not_sent', `the signer says this is a kernel intent and did not send the transaction itself${why}, so what it does cannot be shown`);
+    if (notSent === undefined && request.bodyType !== 'writeData' && request.bodyType !== 'writeDataTo') return { state: 'none' };
+    const refused = no('transaction_not_sent', `the signer did not send the transaction of this data write${why}, so what it writes cannot be checked, and it can be a payment`);
+    return { ...refused, about: 'data_write', oldSigner: notSent === undefined } as KernelReading;
   }
   if (!isObj(tx) || !isObj(tx['header']) || !isObj(tx['body'])) return no('transaction_body_missing', 'the signer sent no transaction with a header and a body');
   const { header, body } = tx as { header: Record<string, unknown>; body: Record<string, unknown> };
   if (body['type'] === 'remote') return no('transaction_body_not_shown', 'the node returned a hash without the contents of the transaction');
-  if (!carriesMagic(tx)) return hinted ? undecodable('magic', 'it is announced as a kernel intent and holds no kernel index') : { state: 'none' };
+  if (!carriesMagic(tx)) {
+    if (hinted) return undecodable('magic', 'it is announced as a kernel intent and holds no kernel index');
+    const checked = checkDataWrite(request, { ...tx, header, body });
+    return checked.state === 'unreadable' ? { ...checked, about: 'data_write' } : checked;
+  }
 
   if (body['type'] !== 'writeData') return undecodable('body_type', 'a kernel index inside something that is not a writeData');
   if (body['scratch']) return undecodable('body_field', 'a scratch write never reaches a kernel (D-1)');
@@ -150,20 +184,24 @@ function read(request: PolicyRequest): KernelReading {
 }
 
 export function readKernelRequest(request: PolicyRequest): KernelReading {
+  let r: KernelReading;
   try {
-    return read(request);
+    r = read(request);
   } catch (e) {
-    return undecodable('unreadable', e instanceof Error ? e.message : 'unreadable');
+    r = undecodable('unreadable', e instanceof Error ? e.message : 'unreadable');
   }
+  return r.state === 'unreadable' ? { ...r, sent: (request as unknown as { transaction?: unknown }).transaction !== undefined } : r;
 }
 
 /**
  * Why this kernel intent must not be approved at `nowMs`, or null. The deadline is the signer's rule (C01-A9, leg-deadline.ts): no approval at or after
  * the earliest `notAfter` of any leg. A change of control is held to the published list of verifiers, and without a list it is refused (kernel-spec
- * INTENT_WIRE section 5): whoever a new verifier obeys can move everything the account holds.
+ * INTENT_WIRE section 5): whoever a new verifier obeys can move everything the account holds. `uncheckedDataWrites` is the seat's setting for an old
+ * signer (old-signer.ts): it takes away one refusal, the one of a data write that came without its transaction and without a word about it.
  */
-export function kernelRefusal(reading: KernelReading, nowMs: number, release: KernelReleaseList | null): KernelRefusal | null {
+export function kernelRefusal(reading: KernelReading, nowMs: number, release: KernelReleaseList | null, uncheckedDataWrites = false): KernelRefusal | null {
   if (reading.state === 'none') return null;
+  if (reading.state === 'unreadable' && reading.oldSigner && uncheckedDataWrites) return null;
   if (reading.state === 'unreadable') return { code: reading.code, ...(reading.rule === undefined ? {} : { rule: reading.rule }), detail: reading.detail };
   const { legs, kind } = reading.intent;
   const end = legs.map((l) => l.notAfter).reduce((a, b) => (b < a ? b : a));

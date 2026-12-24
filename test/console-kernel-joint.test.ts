@@ -148,7 +148,7 @@ describe('both refuse the same', () => {
     let n = 0;
     const otherName: string[][] = [];
     for (const [name, rule, t] of undecodable()) {
-      // three of them no node can hold under a hash of their own (VR C11 T-10): the signer asks nothing about those
+      // three of them no node can hold under a hash of their own (VR C11 T-10), and one has an item of 64 bytes, a hash with two readings: the signer asks nothing about those
       const { request } = await decide(t, { decision: 'pending' }).catch(() => ({ request: undefined }));
       if (request === undefined) continue;
       const c = readKernelRequest(wire(request)) as { state: string; code: string; rule?: string };
@@ -156,9 +156,33 @@ describe('both refuse the same', () => {
       if (c.rule !== rule) otherName.push([name, rule, String(c.rule)]);
       n++;
     }
-    expect(n).toBe(undecodable().length - 3);
+    expect(n).toBe(undecodable().length - 4);
     // the one rule the two readers name differently: the signer looks for the magic before the size of item 0
     expect(otherName).toEqual([['the index in second place', 'magic', 'length']]);
+  });
+  it('a payment in another shape with the same hash: one name and one rule on both sides, and the signer asks nobody', async () => {
+    const sha = (x: Uint8Array) => createHash('sha256').update(x).digest();
+    const pay = tx([PAY], MEMO);
+    const leaves = Buffer.concat((pay.body['entry'] as { data: string[] }).data.map((x) => sha(Buffer.from(x, 'hex'))));
+    const real = await asked(pay);
+    for (const [rule, entry] of [
+      ['item_64_bytes', { type: 'doubleHash', data: [hex(leaves)] }],
+      ['item_32_bytes', { type: 'accumulate', data: [hex(sha(leaves))] }],
+    ] as const) {
+      const twin: RawTx = { ...pay, body: { ...pay.body, entry } };
+      const d = await decide(twin);
+      expect([d.txHash, d.out.lastError, d.asked.length]).toEqual([real.txHash, 'transaction_body_not_canonical', 0]);
+      expect(d.log.join('')).toContain(rule);
+      const { memo: _memo, ...header } = { ...real.header } as Record<string, unknown>; // what a node that hides the payment would leave out of the hints
+      expect(readKernelRequest({ ...real, header, transaction: twin } as unknown as PolicyRequest)).toMatchObject({ state: 'unreadable', about: 'data_write', code: 'transaction_body_not_canonical', rule });
+    }
+  });
+  it('a data write that is no kernel intent: the Console hashes it to txHash too, and has nothing against it', async () => {
+    for (const t of [
+      writeOf(['ab', '', 'cd']), writeOf(['ab'.repeat(32)]), writeOf(['ab'.repeat(63)], KERNEL_ACCOUNT, { authorities: ['acc://fic-other.acme/book'], expire: { atTime: '2027-03-01T00:00:00Z' } }),
+      { ...writeOf(['ab']), body: { type: 'writeData', entry: { type: 'accumulate', data: ['ab'.repeat(33)] } } },
+      { ...writeOf(['ab']), body: { type: 'writeDataTo', recipient: KERNEL_ACCOUNT, entry: { type: 'factom', accountId: '1c'.repeat(32), extIds: ['aabb'], data: 'dd' } } },
+    ]) expect(readKernelRequest(await asked(t)), JSON.stringify(t.body)).toEqual({ state: 'none' });
   });
   it('an unknown operation: the rule has one name', async () => {
     for (const kind of [0, 4, 255]) {

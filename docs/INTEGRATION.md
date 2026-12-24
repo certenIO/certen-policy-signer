@@ -253,6 +253,10 @@ When it cannot be sent, `transaction` is absent and `transactionNotSent.reason` 
 `transaction_body_not_canonical`, `transaction_hash_unverifiable`, `transaction_body_not_shown`, `transaction_body_missing`). The signer casts no
 approve vote on a kernel intent whose transaction was not sent (`kernel_transaction_not_sent`). Allow request bodies of at least 64 KiB.
 
+Some data writes get no question and no vote, approve or reject, because another write has the same hash: an entry with an item of exactly 64 bytes, and
+an `accumulate` entry whose only item is 32 bytes, or is SHA-512(x) followed by x. The refusal is `transaction_body_not_canonical` with the `rule`
+(`item_64_bytes`, `item_32_bytes`, `item_factom_entry`). If you make data writes that this signer votes on, do not write them in those shapes.
+
 ### Wrapper mode: `wrapper` and `attachmentKind`
 
 With `attachment_model: wrapper` the signer is a delegate on each subscriber's wrapper book, and every
