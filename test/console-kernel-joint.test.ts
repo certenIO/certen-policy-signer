@@ -18,7 +18,7 @@ import { decide, wire } from './support/decision-rig.js';
 import { K2_NOT_AFTER, KERNEL_ACCOUNT, KERNEL_FIXTURES, NOW_S, k2Tx, kernelTx, undecodable, writeOf, type RawTx } from './support/kernel-entry.js';
 
 const CONSOLE = join(import.meta.dirname, 'support', 'console');
-const PIN = JSON.parse(readFileSync(join(CONSOLE, 'PIN.json'), 'utf8')) as Record<'main' | 'kernel', { commit: string; files: Record<string, string> }>;
+const PIN = JSON.parse(readFileSync(join(CONSOLE, 'PIN.json'), 'utf8')) as Record<'main' | 'kernel' | 'types', { commit: string; files: Record<string, string> }>;
 const hex = (b: Uint8Array): string => Buffer.from(b).toString('hex');
 const h32 = (b: string): string => '0x' + b.repeat(32);
 const a20 = (b: string): string => '0x' + b.repeat(20);
@@ -55,6 +55,15 @@ const shown = (r: PolicyRequest, nowS = NOW_S): string => JSON.stringify(kernelS
 describe('the Console\'s files are the Console\'s', () => {
   for (const t of ['main', 'kernel'] as const) it.each(Object.entries(PIN[t].files))(`${t}: %s`, (f, sha) => {
     expect(createHash('sha256').update(readFileSync(join(CONSOLE, t, f))).digest('hex')).toBe(sha);
+  });
+  // The other direction: the Console copies this signer's types (its src/contract/PIN.json). `types` is what that pin held at the commit above, so a change
+  // of one of these files is red here until the Console has taken it (there: npm run sync:types) and the copy is pinned again.
+  it.each(Object.entries(PIN.types.files))('the Console has %s as it is here', (f, sha) => {
+    const own = readFileSync(join(import.meta.dirname, '..', f), 'utf8').replaceAll('\r\n', '\n');
+    expect(createHash('sha256').update(own).digest('hex')).toBe(sha);
+  });
+  it('the types the Console reads a request by are among them', () => {
+    expect(Object.keys(PIN.types.files)).toEqual(expect.arrayContaining(['src/types.ts', 'src/binding/leg-order.ts', 'src/binding/request.ts']));
   });
 });
 

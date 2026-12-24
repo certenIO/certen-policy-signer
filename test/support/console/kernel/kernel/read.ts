@@ -3,8 +3,8 @@
  * (VR C11 WP1, C11-A1; T-130.)
  *
  * WHAT THE CONSOLE NEEDS. A data write is only readable from its transaction: `PolicyRequest.transaction`, the transaction's `{ header, body }` as
- * the node returned it for `txHash`; or `transactionNotSent`, the signer's reason for not sending it. The signer's contract copied here
- * (src/contract/signer-types.ts) does not declare the two members yet, so they are read as unknown members. A data write without its transaction is
+ * the node returned it for `txHash`; or `transactionNotSent`, the signer's reason for not sending it. Both are
+ * declared by the copied contract, and read as unknown members all the same: what arrives is JSON, whatever the type says. A data write without its transaction is
  * `unreadable` by name and cannot be approved: it can be a kernel payment, and nobody could be shown that it is.
  *
  * WHAT IS CHECKED, IN ORDER. The transaction is a doubleHash writeData and carries nothing its hash does not cover; the SDK's decoder (src/kernel/sdk,
@@ -96,7 +96,7 @@ function checkDataWrite(request: PolicyRequest, tx: { header: Record<string, unk
 }
 
 function read(request: PolicyRequest): KernelReading {
-  const { transaction: tx, transactionNotSent: notSent } = request as unknown as { transaction?: unknown; transactionNotSent?: unknown };
+  const { transaction: tx, transactionNotSent: notSent } = request as { transaction?: unknown; transactionNotSent?: unknown };
   if ((request as unknown as Record<string, unknown>)[TEXT_REPLACED] !== undefined) {
     return { ...no('text_not_storable', 'a text in it holds a character this console cannot keep (NUL, or half of a character), so what is kept is not what was sent'), about: 'data_write' } as KernelReading;
   }
@@ -194,7 +194,7 @@ export function readKernelRequest(request: PolicyRequest): KernelReading {
   } catch (e) {
     r = undecodable('unreadable', e instanceof Error ? e.message : 'unreadable');
   }
-  return r.state === 'unreadable' ? { ...r, sent: (request as unknown as { transaction?: unknown }).transaction !== undefined } : r;
+  return r.state === 'unreadable' ? { ...r, sent: request.transaction !== undefined } : r;
 }
 
 /**
