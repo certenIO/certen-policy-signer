@@ -124,6 +124,9 @@ function entryHash(entry: unknown): Buffer {
     if (item.length === 64) notCanonical(`item ${i} is exactly 64 bytes, so the same hash can stand for other items, a payment included`, 'item_64_bytes');
   }
   if (type === 'accumulate' && items.length === 1 && items[0]!.length === 32) notCanonical('the only item is exactly 32 bytes, so the same hash can stand for another entry, a payment included', 'item_32_bytes');
+  if (type === 'accumulate' && items.length === 1 && items[0]!.length > 64 && createHash('sha512').update(items[0]!.subarray(64)).digest().equals(items[0]!.subarray(0, 64))) {
+    notCanonical('the only item is the hash preimage of a factom entry, so the same hash stands for that entry', 'item_factom_entry');
+  }
   const root = accumulateMerkleHash(items.map((x) => sha256(x)));
   return type === 'doubleHash' ? sha256(root) : Buffer.from(root);
 }

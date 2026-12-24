@@ -46,11 +46,21 @@ const SELF_CALLS = new Map([
   { signature: 'revokeHash(bytes32,address)', says: 'Withdraws the approval of a message', args: ['hash:Hash of the message', 'asker:Who could rely on it'] },
 ].map((c) => [selector(c.signature), c] as const));
 
+/** Control characters, marks that turn the direction of text, and ones nobody can see. */
+const UNSEEN: ReadonlyArray<readonly [number, number]> = [
+  [0x00, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x180e, 0x180e], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0xe0000, 0xe0fff],
+];
+/** What a sender wrote, with every such character as its code. */
+export const plainText = (s: string): string => [...s].map((c) => {
+  const n = c.codePointAt(0)!;
+  return UNSEEN.some(([a, b]) => n >= a && n <= b) ? `[U+${n.toString(16).toUpperCase().padStart(4, '0')}]` : c;
+}).join('');
+
 function amountRows(chainId: bigint, token: string, label: string, amount: bigint, registry: TokenRegistry): KernelRow[] {
   const entry = chainId <= BigInt(Number.MAX_SAFE_INTEGER) ? findToken(registry, Number(chainId), token) : null;
   const units = entry === null ? null : formatUnitsExact(amount.toString(), entry.decimals);
   return entry === null || units === null
-    ? [row(label, `${amount} base units of the token ${token}`), row('Token', 'not in this seat\'s token list, so its name and decimals are not known here')]
+    ? [row(label, `${amount} base units of the token ${token}`), loud('UNKNOWN TOKEN', `${token} is not in this seat's token list: its name and decimals are not known here, so the amount is the raw number ${amount}`)]
     : [row(label, `${units} ${entry.symbol} (${amount} base units of the token ${token})`)];
 }
 
@@ -224,7 +234,7 @@ export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, r
       row('Declared effects', 'No effect declared: nothing checks afterwards that this did what was meant'),
       row('Transaction signed', txHash),
       row('Signing began with (initiator)', initiator ?? 'none'),
-      row('Memo (written by the sender)', memo === '' ? 'none' : memo),
+      row('Memo (written by the sender)', memo === '' ? 'none' : plainText(memo)),
       row('Header metadata', metadata === undefined ? 'none' : metadata),
       row('Also kept as the account\'s state', intent.writeToState ? 'yes' : 'no'),
       row('Account id', intent.accountId),

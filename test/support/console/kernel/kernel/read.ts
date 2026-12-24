@@ -15,6 +15,7 @@
  * The names are the signer's where it has one (VR C01-A9): `kernel_intent_undecodable` with the rule, `transaction_body_not_shown`,
  * `transaction_hash_mismatch`, `kernel_order_not_understood`, `header_metadata_unreadable`, `leaf_expiry_passed`. Pure; never throws.
  */
+import { TEXT_REPLACED } from '../review/storable.js';
 import type { PolicyRequest } from '../contract/signer-types.js';
 import { isReleased, type KernelReleaseList } from './release.js';
 import { decodeKernelIntent, type KernelIntent } from './sdk/kernel/build.js';
@@ -24,7 +25,7 @@ import { dataWriteHash } from './tx-hash.js';
 import { KERNEL_INDEX_MAGIC, KERNEL_MEMO, encodeKernelHeader, kernelTxHash, kernelUrlProblem, readKernelIndex } from './sdk/kernel/wire.js';
 
 export type KernelRefusalCode =
-  | 'kernel_transaction_not_sent' | 'transaction_not_sent' | 'transaction_hash_unverifiable' | 'transaction_type_mismatch' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
+  | 'kernel_transaction_not_sent' | 'transaction_not_sent' | 'text_not_storable' | 'transaction_hash_unverifiable' | 'transaction_type_mismatch' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
   | 'transaction_account_mismatch' | 'kernel_intent_undecodable' | 'kernel_order_not_understood' | 'header_metadata_unreadable'
   | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'verifier_not_released';
 
@@ -96,6 +97,9 @@ function checkDataWrite(request: PolicyRequest, tx: { header: Record<string, unk
 
 function read(request: PolicyRequest): KernelReading {
   const { transaction: tx, transactionNotSent: notSent } = request as unknown as { transaction?: unknown; transactionNotSent?: unknown };
+  if ((request as unknown as Record<string, unknown>)[TEXT_REPLACED] !== undefined) {
+    return { ...no('text_not_storable', 'a text in it holds a character this console cannot keep (NUL, or half of a character), so what is kept is not what was sent'), about: 'data_write' } as KernelReading;
+  }
   const hinted = saysKernel(request);
   if (tx === undefined) {
     const why = notSent === undefined ? '' : ` (${whyNotSent(notSent)})`;

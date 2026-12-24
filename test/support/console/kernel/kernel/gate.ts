@@ -10,7 +10,8 @@ import type { PolicyRequest } from '../contract/signer-types.js';
 import type { TokenRegistry } from '../core/calldata-registry.js';
 import { kernelRefusal, readKernelRequest, type KernelRefusal } from './read.js';
 import type { KernelReleaseList } from './release.js';
-import { kernelDigest, kernelView, type KernelView } from './view.js';
+import { kernelDigest, kernelView, plainText, type KernelView } from './view.js';
+import { isDisplay, verifiedSummaryHash } from '../handoff/summary.js';
 
 export interface KernelContext {
   /** this seat's signer is too old to send the transaction of a data write, and the deployment takes approvals of one all the same (old-signer.ts) */
@@ -32,6 +33,14 @@ export interface KernelScreen {
   refusal: KernelRefusal | null;
   /** what an approval from this screen carries; null when nothing can be approved */
   digest: string | null;
+  /** the lines the signer sends to the officer's device, with whether its summary hash is the hash of them; null when it sent none */
+  signerLines: { pairs: ReadonlyArray<readonly [string, string]>; summary: 'verified' | string } | null;
+}
+
+function signerLines(request: PolicyRequest): KernelScreen['signerLines'] {
+  if (!isDisplay(request.display) || request.display.length === 0) return null;
+  const v = verifiedSummaryHash(request);
+  return { pairs: request.display.map(([l, x]) => [plainText(l), plainText(x)] as const), summary: v.ok ? 'verified' : v.refusal };
 }
 
 /** The screen of a kernel intent, or of a data write whose content is not known to be the content of its hash; undefined for every other request. */
@@ -41,7 +50,7 @@ export function kernelScreen(request: PolicyRequest, ctx: KernelContext, nowMs: 
   const refusal = kernelRefusal(reading, nowMs, ctx.release, ctx.uncheckedDataWrites);
   const view = reading.state === 'read' ? kernelView(reading, ctx.registry) : null;
   const unread = reading.state === 'unreadable' ? reading : null;
-  return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view) };
+  return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view), signerLines: signerLines(request) };
 }
 
 export type KernelApprovalVerdict = { ok: true } | { ok: false; code: string; message: string };

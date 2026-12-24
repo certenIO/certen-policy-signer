@@ -2,12 +2,22 @@
  * What the service read in the transaction of a request, for the rule set (VR C11, T-131). The reading itself is in src/kernel; this directory may not
  * import it, so the fact arrives in the context, like every other gathered fact. Absent means nobody looked: the `kernel` predicate is then unknown.
  */
+/** One thing a call moves. */
+export interface KernelMove {
+  /** `chainId:native`, or `chainId:token`: amounts of one asset are added up over the whole payment */
+  readonly asset: string;
+  /** base units; null: it cannot be told */
+  readonly amount: string | null;
+  /** who gets it, lower case; null: it cannot be told */
+  readonly to: string | null;
+}
 export interface KernelCallFact {
   /** `chainId:address` of what is called, lower case */
   readonly target: string;
   readonly calldata: boolean;
-  /** what this call moves, in base units; null: it cannot be told */
-  readonly amounts: readonly (string | null)[];
+  /** the call goes to the account itself */
+  readonly self: boolean;
+  readonly moves: readonly KernelMove[];
 }
 
 export type KernelFact =
@@ -17,8 +27,20 @@ export type KernelFact =
   | { readonly status: 'refused'; readonly code: string; readonly detail: string }
   /** a data write of an old signer, taken by the seat's setting: whether it is a kernel intent is not known */
   | { readonly status: 'unchecked' }
-  | { readonly status: 'control' }
-  | { readonly status: 'payment'; readonly calls: readonly KernelCallFact[] };
+  | { readonly status: 'control'; readonly networks: readonly string[]; readonly deadlines: readonly string[] }
+  /** `networks` and `deadlines`: the chain id, and the end of the window in Unix seconds, of every leg. */
+  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly calls: readonly KernelCallFact[] };
+
+/** The networks a rule can name, by the names of the chain list (src/kernel/sdk/chains.ts; a test holds the two equal) and `sepolia`, to their chain ids. */
+export const NETWORK_IDS: Readonly<Record<string, string>> = {
+  'ethereum-sepolia': '11155111', sepolia: '11155111', 'base-sepolia': '84532', 'arbitrum-sepolia': '421614', 'telcoin-adiri': '2017', 'optimism-sepolia': '11155420',
+  'polygon-amoy': '80002', 'midnight-preprod': '6436002', 'midnight-preview': '6436001', 'midnight-mainnet': '6436000', 'midnight-local': '6436099',
+};
+/** The chain id a name in a rule stands for; undefined when this console does not know the name. */
+export function networkId(name: string): string | undefined {
+  const n = name.trim().toLowerCase();
+  return /^[1-9][0-9]*$/.test(n) ? n : Object.hasOwn(NETWORK_IDS, n) ? NETWORK_IDS[n] : undefined;
+}
 
 /** What `when: { kernel: … }` can name. */
 export const KERNEL_RULE_KINDS = ['payment', 'control'] as const;

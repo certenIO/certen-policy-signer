@@ -13,6 +13,7 @@ import { decodeKernelIntent } from './support/console/kernel/kernel/sdk/kernel/b
 import { encodeKernelMidnightPayload, midnightKernelWord } from './support/console/kernel/kernel/sdk/kernel/midnight.js';
 import { kernelOrderMetadata } from './support/console/kernel/kernel/sdk/kernel/order.js';
 import { encodeKernelCalls, encodeKernelControl, encodeKernelIndex, kernelKeccak, type KernelOp } from './support/console/kernel/kernel/sdk/kernel/wire.js';
+import { storable } from './support/console/kernel/review/storable.js';
 import { decide, wire } from './support/decision-rig.js';
 import { K2_NOT_AFTER, KERNEL_ACCOUNT, KERNEL_FIXTURES, NOW_S, k2Tx, kernelTx, undecodable, writeOf, type RawTx } from './support/kernel-entry.js';
 
@@ -80,6 +81,9 @@ describe('the Console reads what the signer sends', () => {
     expect(screen.refusal).toBeNull();
     expect(judgeKernelApproval(r, screen.digest!, CTX, NOW_S * 1000)).toEqual({ ok: true });
     expect(shown(r)).toContain(r.txHash);
+    // the lines of the signing device reach the Console whole, and its own copy of the summary hash agrees
+    expect(screen.signerLines).toEqual({ pairs: r.display, summary: 'verified' });
+    expect(kernelScreen({ ...r, display: r.display!.slice(0, -1) }, CTX, NOW_S * 1000)!.signerLines!.summary).toBe('summary_hash_mismatch');
   });
   it('the real Kermit transaction 0e9c1ab5', async () => {
     const r = await asked(k2Tx(), K2_NOT_AFTER - 60);
@@ -176,6 +180,36 @@ describe('both refuse the same', () => {
       const { memo: _memo, ...header } = { ...real.header } as Record<string, unknown>; // what a node that hides the payment would leave out of the hints
       expect(readKernelRequest({ ...real, header, transaction: twin } as unknown as PolicyRequest)).toMatchObject({ state: 'unreadable', about: 'data_write', code: 'transaction_body_not_canonical', rule });
     }
+  });
+  it('a shielded amount: the largest one coin holds is signed and read, one more is refused by both; an unshielded one has no such limit', async () => {
+    const paying = (shielded: boolean, amount: bigint): RawTx => tx([{ ...MIDNIGHT(shielded), payload: encodeKernelMidnightPayload({ address: MN, kind: 1, payment: { kind: shielded ? 'shielded' : 'unshielded', token: h32('c2'), amount, recipient: h32(shielded ? '00' : 'c1'), coinKey: h32(shielded ? 'c3' : '00'), encKey: h32(shielded ? 'c4' : '00') } }, 6436001n) }], MEMO);
+    const top = (1n << 64n) - 1n;
+    for (const [shielded, amount] of [[true, top], [false, top + 1n]] as const) {
+      const r = await decide(paying(shielded, amount));
+      expect([r.out.status, readKernelRequest(wire(r.request)).state]).toEqual(['signed', 'read']);
+    }
+    const r = await decide(paying(true, top + 1n));
+    // two names for one refusal: the signer has it as a rule of kernel_intent_undecodable, the Console as a code of its own
+    expect([r.out.status, r.out.lastError]).toEqual(['rejected', 'kernel_intent_undecodable']);
+    expect((await r.store.getReceipt(r.txHash))!.reason).toContain('payment_never_runs');
+    expect(readKernelRequest(wire(r.request))).toMatchObject({ state: 'unreadable', code: 'kernel_payment_never_runs' });
+  });
+  it('one item that has the hash of a factom entry: one rule on both sides, and the signer asks nobody', async () => {
+    const factom = '00' + '1c'.repeat(32) + '0004' + '0002aabb' + 'dd'.repeat(20);
+    const item = createHash('sha512').update(Buffer.from(factom, 'hex')).digest('hex') + factom;
+    const one = writeOf([item]);
+    const t: RawTx = { ...one, body: { ...one.body, entry: { type: 'accumulate', data: [item] } } };
+    const d = await decide(t);
+    expect([d.out.lastError, d.asked.length]).toEqual(['transaction_body_not_canonical', 0]);
+    expect(d.log.join('')).toContain('item_factom_entry');
+    const plain = await asked(writeOf(['ab']));
+    expect(readKernelRequest({ ...plain, txHash: d.txHash, transaction: t } as unknown as PolicyRequest)).toMatchObject({ state: 'unreadable', code: 'transaction_body_not_canonical', rule: 'item_factom_entry' });
+  });
+  it('a memo with a NUL: the one request here that the Console refuses and the signer would sign', async () => {
+    const t = tx([PAY], { memo: 'rent\u0000' });
+    const r = await decide(t);
+    expect(r.out.status).toBe('signed');
+    expect(readKernelRequest(storable(wire(r.request) as never))).toMatchObject({ state: 'unreadable', code: 'text_not_storable' }); // as its decision service keeps it
   });
   it('a data write that is no kernel intent: the Console hashes it to txHash too, and has nothing against it', async () => {
     for (const t of [

@@ -7,28 +7,32 @@
  */
 import { readCalldata } from '../core/calldata.js';
 import { findToken, type TokenRegistry } from '../core/calldata-registry.js';
-import type { KernelCallFact, KernelFact } from '../policy/kernel-fact.js';
+import type { KernelCallFact, KernelFact, KernelMove } from '../policy/kernel-fact.js';
 import type { KernelReading, KernelRefusal } from './read.js';
 import { chainInfo } from './sdk/chains.js';
 import type { KernelIntentLeg } from './sdk/kernel/build.js';
 import { KERNEL_ZERO_HASH, type KernelCall } from './sdk/kernel/wire.js';
 
 function callFact(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry): KernelCallFact {
-  const amounts: (string | null)[] = call.value > 0n ? [chainInfo(String(leg.chainId)) ? String(call.value) : null] : [];
-  if (call.target === leg.kernel) amounts.push(null);
+  const native = `${leg.chainId}:native`;
+  const asset = `${leg.chainId}:${call.target}`;
+  const moves: KernelMove[] = call.value > 0n ? [{ asset: native, amount: chainInfo(String(leg.chainId)) ? String(call.value) : null, to: call.target }] : [];
+  if (call.target === leg.kernel) moves.push({ asset, amount: null, to: null });
   else if (call.data !== '0x') {
     const r = readCalldata(call.data);
     const known = leg.chainId <= BigInt(Number.MAX_SAFE_INTEGER) && findToken(registry, Number(leg.chainId), call.target) !== null;
-    amounts.push(known && r.ok && r.shape === 'erc20' && r.kind === 'erc20.transfer' ? r.amount : null);
+    const transfer = r.ok && r.shape === 'erc20' && r.kind === 'erc20.transfer' ? r : null;
+    moves.push({ asset, amount: known && transfer !== null ? transfer.amount : null, to: transfer === null ? null : transfer.address.toLowerCase() });
   }
-  return { target: `${leg.chainId}:${call.target}`, calldata: call.data !== '0x', amounts: amounts.length === 0 ? ['0'] : amounts };
+  return { target: `${leg.chainId}:${call.target}`, calldata: call.data !== '0x', self: call.target === leg.kernel, moves: moves.length === 0 ? [{ asset: native, amount: '0', to: call.target }] : moves };
 }
 
 function legFacts(leg: KernelIntentLeg, registry: TokenRegistry): KernelCallFact[] {
   if (leg.midnight?.kind === 1) {
     const p = leg.midnight.payment;
     const night = p.kind === 'unshielded' && p.token === KERNEL_ZERO_HASH && chainInfo(String(leg.chainId)) !== undefined;
-    return [{ target: `${leg.chainId}:${p.kind === 'shielded' ? p.coinKey : p.recipient}`, calldata: false, amounts: [night ? String(p.amount) : null] }];
+    const to = p.kind === 'shielded' ? p.coinKey : p.recipient;
+    return [{ target: `${leg.chainId}:${to}`, calldata: false, self: false, moves: [{ asset: `${leg.chainId}:${night ? 'native' : p.token}`, amount: night ? String(p.amount) : null, to }] }];
   }
   return (leg.calls ?? []).map((c) => callFact(leg, c, registry));
 }
@@ -38,6 +42,9 @@ export function kernelFactOf(reading: KernelReading, refusal: KernelRefusal | nu
   if (refusal !== null) return { status: 'refused', code: refusal.code, detail: refusal.detail };
   if (reading.state === 'none') return { status: 'none' };
   if (reading.state === 'unreadable') return { status: 'unchecked' };
-  if (reading.intent.kind === 'control') return { status: 'control' };
-  return { status: 'payment', calls: reading.intent.legs.flatMap((l) => legFacts(l, registry)) };
+  const { legs, kind } = reading.intent;
+  const networks = legs.map((l) => String(l.chainId));
+  const deadlines = legs.map((l) => String(l.notAfter));
+  if (kind === 'control') return { status: 'control', networks, deadlines };
+  return { status: 'payment', networks, deadlines, calls: legs.flatMap((l) => legFacts(l, registry)) };
 }
