@@ -138,7 +138,8 @@ export function parseEnvelopeText(text: string): ParseEnvelopeResult {
 
 // ---- verification --------------------------------------------------------------------------------------------
 
-function signatureValid(alg: string, publicKeyHex: string, signatureHex: string, digest: Uint8Array): boolean {
+/** EWA-F234b: exported so an exception approval envelope (certen:exception:v1) is verified by the same signature rule */
+export function signatureValid(alg: string, publicKeyHex: string, signatureHex: string, digest: Uint8Array): boolean {
   try {
     const pk = fromHex(publicKeyHex);
     const sig = fromHex(signatureHex);
