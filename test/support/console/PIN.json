@@ -12,7 +12,7 @@
     }
   },
   "kernel": {
-    "commit": "2101dfa715ef80816de3daea3779bd336f703ed4",
+    "commit": "995fa026f8ceba76ae3f38bcfebdc39da47cf15e",
     "files": {
       "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
       "kernel/fact.ts": "4e3214aff65bfeebb0d2a71338e37f9047eee2d376b75a5b02e4c03b2cf0d0e0",
@@ -37,7 +37,7 @@
       "kernel/view.ts": "7fab727e1bf4a6cee76276f804a5dcc189fd489f4a2a39835ed8cbcc666740db",
       "mac.ts": "266d9f1c5200d6423eb69cea303b41327422e0cbe55e4b89d1e9286a955c5f2a",
       "policy/kernel-fact.ts": "ae5a8f5174b106d7be6b03b868dc6c6fb38636b7191d3e228cb320855bfad2cd",
-      "policy/request-shape.ts": "e54060d8a4d14673067d0d551dcff6539e35dd9ef0cbe9172a3f20cdd5000a94",
+      "policy/request-shape.ts": "43603aebe483dc08a820fc5089126834a99002408ad2b9f86f90ed47058e93f7",
       "review/fingerprint.ts": "d1cd38565037c14256417baeb5a43a76e46191e58fe51e83124e65d64e238184",
       "review/parse.ts": "364d381685949c4235cbe74494cf2fc84ec54dfcca3c9791419d28ce09e5fa90",
       "review/storable.ts": "7fc5483072340c0373c023d73dc02dc6f6914b40a408f27de7c6aed1e78e26e9",

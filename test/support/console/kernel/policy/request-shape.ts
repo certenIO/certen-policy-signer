@@ -24,6 +24,11 @@ export function phase6Problems(o: Record<string, unknown>): string[] {
   for (const f of ['selfCall', 'targetKnown'] as const) {
     if (o[f] !== undefined && typeof o[f] !== 'boolean') problems.push(`${f} must be a boolean when present`);
   }
+  const u = o['unknownTargets'] as { list?: unknown; total?: unknown } | null | undefined;
+  if (u !== undefined && !(u !== null && Array.isArray(u.list) && Number.isSafeInteger(u.total) && u.list.every((x: Record<string, unknown> | null) =>
+    x !== null && typeof x['address'] === 'string' && typeof x['chainId'] === 'string' && Number.isSafeInteger(x['leg']) && typeof x['role'] === 'string'))) {
+    problems.push('unknownTargets must be { list: { address, chainId, leg, role }[], total } when present');
+  }
   const h = o['header'];
   if (h !== undefined) {
     if (h === null || typeof h !== 'object' || Array.isArray(h)) problems.push('header must be an object when present');
