@@ -378,7 +378,7 @@ admin:
 #   enabled: true
 #   token: "env:RELAY_TOKEN"            # required; its own secret, not the admin key
 #   bind: "127.0.0.1:8090"              # omit to share the health listener
-#   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }
+#   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }  # scope proof:read; transaction:read too for who approved a kernel payment
 #   evm:
 #     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL" }
 
