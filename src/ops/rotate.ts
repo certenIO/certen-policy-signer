@@ -5,12 +5,15 @@
  * Vault-held key (we only ever need `EdSigner.sign`, never the private key itself).
  *
  * Three modes. They differ in a way that MATTERS FOR COMPROMISE, not just in convenience — the page
- * version is the network's key-state guard, and only the UpdateKeyPage path advances it:
+ * version is the network's key-state guard, and until the network turns on KourouPatch1 only the
+ * UpdateKeyPage path advances it. From that patch on EVERY mode advances it: votes that a pending
+ * transaction already has on the page are void and must be given again. Nothing here tells which of the
+ * two rules the network has, so choose the mode as if it were the old one, and expect waiting votes to be lost:
  *
  *   'updateKey'       ONE transaction (`UpdateKey{newKeyHash}`), atomic. Replaces the key hash in place
- *                     and — per the executor, explicitly — does NOT change the page version. Nonces are
- *                     therefore not reset, and signatures already made at the current version remain
- *                     valid. Right for routine/scheduled rotation. WRONG for a compromised key.
+ *                     and, before KourouPatch1, does NOT change the page version: signatures already
+ *                     made at the current version remain valid. From the patch on the version advances and
+ *                     they do not. Right for routine/scheduled rotation. WRONG for a compromised key.
  *
  *   'update'          ONE `UpdateKeyPage{[{update, oldEntry, newEntry}]}` transaction. Atomic, AND it
  *                     bumps the page version, which resets the page's nonces and invalidates signatures
@@ -29,11 +32,11 @@
 import { createHash } from 'node:crypto';
 import { RawAccumulateClient } from '../accumulate/raw-client.js';
 import { EdSigner } from '../signer/signer.js';
-import { core } from '../accumulate/sdk.js';
 import {
   buildPreimage, buildSigMetaHash, buildSignatureObject, buildSubmitEnvelope, bytesToHex, computeTimestamp, hexToBytes,
 } from '../accumulate/signing.js';
 import { Logger } from '../logger.js';
+import { sizedTransaction } from '../accumulate/sized-transaction.js';
 import { KeyPageGuardError, simPageFrom, validateKeyPageChange } from './keypage-guard.js';
 import { awaitOwnSignature } from '../accumulate/submit-outcome.js';
 
@@ -174,7 +177,7 @@ export async function signAndSubmit(d: RotateDeps, page: string, body: unknown, 
     signatureType: signer.signatureType,
   };
   const initiator = buildSigMetaHash(params);
-  const tx = new core.Transaction({ header: { principal: page, initiator }, body });
+  const tx = sizedTransaction({ principal: page, initiator }, body);
   const txHash = tx.hash();
 
   const pre = buildPreimage(txHash, params);   // recomputes the identical sigMdHash == initiator
@@ -270,19 +273,21 @@ export async function rotateKey(d: RotateDeps, o: RotateOptions): Promise<Rotate
     // version, but ONLY where the protocol actually bumps it. The two executors differ deliberately:
     //
     //   UpdateKey     (internal/core/execute/v2/chain/update_key.go)
-    //                 "Store the update, but do not change the page version" — version is untouched, so
-    //                 nonces are NOT reset and signatures made at the old version stay valid.
+    //                 Before KourouPatch1: "do not change the page version", so signatures made at the old
+    //                 version stay valid. From it on: `page.Version += 1`. Nonces are never reset.
     //   UpdateKeyPage (update_key_page.go -> didUpdateKeyPage) — `page.Version += 1` and
     //                 "We're changing the height of the key page, so reset all the nonces".
     //
     // Requiring a version bump after UpdateKey would report a *successful* rotation as a failure and tell
     // the operator to keep trusting a key that no longer has authority — the worst lie this tool could tell.
     if (mode === 'updateKey') {
-      // Atomic: the key that signs this transaction is the key that gets replaced. Version unchanged.
+      // Atomic: the key that signs this transaction is the key that gets replaced. The version stays, or advances by one from KourouPatch1 on.
       submitted.push(await signAndSubmit(d, o.page, { type: 'updateKey', newKeyHash: hexToBytes(newKeyHash) }, 'updateKey'));
       after = await confirmPage(accumulate, o.page, { present: [newKeyHash], absent: [oldKeyHash] }, logger, timeout, poll);
-      if (after.version !== before.version) {
-        logger.warn({ before: before.version, after: after.version }, 'updateKey changed the page version — protocol behaviour differs from the executor we verified against');
+      if (after.version === before.version + 1) {
+        logger.warn({ before: before.version, after: after.version }, 'the rotation advanced the page version (KourouPatch1): votes this page gave to transactions that still wait are void and must be given again');
+      } else if (after.version !== before.version) {
+        logger.warn({ before: before.version, after: after.version }, 'the page version moved by more than this rotation: another change of the page took place as well');
       }
     } else if (mode === 'update') {
       // UpdateKeyPage: the version MUST advance (didUpdateKeyPage), which also resets the page's nonces

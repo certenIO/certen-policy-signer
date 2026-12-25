@@ -16,7 +16,7 @@
  */
 import type http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import { core } from '../accumulate/sdk.js';
+import { sizedTransaction } from '../accumulate/sized-transaction.js';
 import {
   buildDelegatedSignatureObject, buildPreimage, buildSigMetaHash, buildSignatureObject, buildSubmitEnvelope,
   bytesToHex, computeTimestamp, concatBytes, hexToBytes, PreimageParams,
@@ -551,13 +551,13 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   }
 
   function proposalTx(p: Proposal, initiator: Uint8Array) {
-    if (p.scope === 'account-authority') return new core.Transaction({ header: { principal: p.page, initiator }, body: accountAuthBody(p.authorityOps ?? []) });
+    if (p.scope === 'account-authority') return sizedTransaction({ principal: p.page, initiator }, accountAuthBody(p.authorityOps ?? []));
     const operation = proposalOperations(p.operations).map((o) => {
       const entry = o.entry as Record<string, string> | undefined;
       if (entry?.keyHash) return { ...o, entry: { keyHash: hexToBytes(entry.keyHash) } };
       return o;
     });
-    return new core.Transaction({ header: { principal: p.page, initiator }, body: { type: 'updateKeyPage', operation } });
+    return sizedTransaction({ principal: p.page, initiator }, { type: 'updateKeyPage', operation });
   }
 
   async function readJson(req: http.IncomingMessage): Promise<Record<string, unknown> | undefined> {

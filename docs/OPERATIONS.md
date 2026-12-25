@@ -88,13 +88,17 @@ The key page's **version** is the network's key-state guard. A signature carries
 bumping the version resets the page's nonces, invalidating signatures made at the old version. Accumulate's
 two rotation transaction types treat it differently, deliberately:
 
-- **`UpdateKey`** — stores the update but does **not** change the page version. The key hash is swapped in
-  place, nonces are not reset, and **signatures already made at the current version remain valid.**
+- **`UpdateKey`** — swaps the key hash in place; nonces are not reset. Until the network turns on
+  KourouPatch1 it does **not** change the page version, and **signatures already made at the current version
+  remain valid.** From that patch on it advances the version by one, and they do not: **every transaction that
+  still waits for signatures of this page has to be signed again.** Let waiting payments finish before a
+  routine rotation.
 - **`UpdateKeyPage`** — advances the version and resets all nonces, so **old-version signatures become
   invalid.**
 
 **Consequence: for a compromised key, use `update` — not the default `updateKey`.** `updateKey` removes the
-attacker's key from the page but does nothing about whatever they already signed at the current version.
+attacker's key from the page but, before KourouPatch1, does nothing about whatever they already signed at the
+current version.
 
 ### Choosing a mode
 
