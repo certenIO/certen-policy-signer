@@ -396,9 +396,10 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   async function oldApprovals(r: Pick<PrepareRecord, 'txHash' | 'principal' | 'keyHash' | 'page' | 'delegators' | 'summaryHash'>): Promise<{ status: number; body: Record<string, unknown> } | undefined> {
     const authority = (x: { page: string; delegators: string[] }) => x.delegators.at(-1) ?? x.page;
     const seat = (x: { keyHash: string; page: string; delegators: string[] }) => [x.keyHash, x.page, ...x.delegators].map((u) => u.toLowerCase().replace(/\/+$/, '')).join(' ');
-    const given = submissionsFor(r.txHash).filter((s) => s.vote === 'approve' && sameUrl(authority(s), authority(r)));
-    const onThis = new Set(given.filter((s) => s.summaryHash === r.summaryHash).map(seat));
-    const open = given.filter((s) => !onThis.has(seat(s)));
+    // the last vote of a key is the one the chain counts (it keeps the earlier ones in its history)
+    const last = new Map<string, IntakeSubmission>();
+    for (const s of submissionsFor(r.txHash).filter((x) => sameUrl(authority(x), authority(r)))) if ((last.get(seat(s))?.submittedAt ?? 0) <= s.submittedAt) last.set(seat(s), s);
+    const open = [...last.values()].filter((s) => s.vote === 'approve' && s.summaryHash !== r.summaryHash);
     if (open.length === 0 || open.some((s) => seat(s) === seat(r))) return undefined;
     const changedAt = (await d.displayChangedAt?.(r.txHash)) ?? [];
     const old = open.filter((s) => s.summaryHash !== undefined || changedAt.some((at) => at >= s.submittedAt));
