@@ -21,14 +21,14 @@ import {
   buildDelegatedSignatureObject, buildPreimage, buildSigMetaHash, buildSignatureObject, buildSubmitEnvelope,
   bytesToHex, computeTimestamp, concatBytes, hexToBytes, PreimageParams,
 } from '../accumulate/signing.js';
-import type { PendingTxResult, SignerInfo, SubmitResult, TxSignatures } from '../accumulate/client.js';
+import type { ChainSignature, PendingTxResult, SignerInfo, SubmitResult, TxSignatures } from '../accumulate/client.js';
 import type { AccountAuthOp, AccountAuthority, AccountAuthRefusal, KeyPageOp } from '../ops/keypage.js';
 import { accountAuthBody, checkAccountAuthChange, fictionalKeyRefusal } from '../ops/keypage.js';
 import type { PageState } from '../ops/rotate.js';
 import type { PolicyRequest, ProposalWithdrawal } from '../types.js';
 import type { Logger } from '../logger.js';
 import type { Store } from '../store/store.js';
-import type { IntakeSubmission, LandedOfficerSignature } from './landed.js';
+import { submissionsOf, tallyPage, type IntakeSubmission, type LandedOfficerSignature } from './landed.js';
 import { ACC_URL, DOT_SEGMENT, readCapped, send } from '../relay.js';
 import { buildDisplay, buildProposalDisplay, proposalOperations, tclSummaryV1, showsKernelIntent, withDisplay, DisplayPair } from '../display.js';
 import { extractAcceptance, extractGovernance } from '../decode/facts.js';
@@ -76,6 +76,8 @@ export interface OfficerIntakeDeps {
   /** The stored PolicyRequest for a tx hash (the Console was asked about it). */
   getPolicyRequest: (txHash: string) => Promise<PolicyRequest | undefined>;
   /** VR C11: when the stored display of a transaction was made again (`SigningRequest.displayChanges`), in ms. Absent => it never is (no poll runs). */
+  /** VR C11: make the stored display of a transaction again, as the poll does (Orchestrator.refreshStoredDisplay). Absent => no engine and no poll here. */
+  refreshDisplay?(txHash: string): Promise<void>;
   displayChangedAt?: (txHash: string) => Promise<number[]>;
   /**
    * Store a request for a transaction this signer submitted that still awaits signatures (a proposal on a page
@@ -390,25 +392,48 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
 
   /**
    * VR C11: why this approve must wait because what is shown for the payment changed. An approval that an officer gave through this intake on another
-   * display than `summaryHash`, and that is on the chain for the same authority, would count together with this one. That officer approves again first
-   * (their own new approve is let through); the chain keeps one signature for a key, so theirs still counts once.
+   * display than `summaryHash`, for this or another authority of the payment, would count together with this one. That officer approves again first; the
+   * chain keeps one vote for a key, so theirs still counts once. Judged by what stands on the chain (`tallyPage`), never by what was only sent: a later vote
+   * that was lost replaces nothing, and an old approval that was lost holds nobody.
    */
   async function oldApprovals(r: Pick<PrepareRecord, 'txHash' | 'principal' | 'keyHash' | 'page' | 'delegators' | 'summaryHash'>): Promise<{ status: number; body: Record<string, unknown> } | undefined> {
-    const authority = (x: { page: string; delegators: string[] }) => x.delegators.at(-1) ?? x.page;
-    const seat = (x: { keyHash: string; page: string; delegators: string[] }) => [x.keyHash, x.page, ...x.delegators].map((u) => u.toLowerCase().replace(/\/+$/, '')).join(' ');
-    // the last vote of a key is the one the chain counts (it keeps the earlier ones in its history)
-    const last = new Map<string, IntakeSubmission>();
-    for (const s of submissionsFor(r.txHash).filter((x) => sameUrl(authority(x), authority(r)))) if ((last.get(seat(s))?.submittedAt ?? 0) <= s.submittedAt) last.set(seat(s), s);
-    const open = [...last.values()].filter((s) => s.vote === 'approve' && s.summaryHash !== r.summaryHash);
-    if (open.length === 0 || open.some((s) => seat(s) === seat(r))) return undefined;
+    const sent = submissionsFor(r.txHash).filter((s) => s.vote === 'approve');
     const changedAt = (await d.displayChangedAt?.(r.txHash)) ?? [];
-    const old = open.filter((s) => s.summaryHash !== undefined || changedAt.some((at) => at >= s.submittedAt));
-    if (old.length === 0) return undefined;
+    const isOld = (s: IntakeSubmission) => (s.summaryHash === undefined ? changedAt.some((at) => at >= s.submittedAt) : s.summaryHash !== r.summaryHash);
+    const authorities = new Map(sent.filter(isOld).map((s) => { const a = s.delegators.at(-1) ?? s.page; return [a.toLowerCase().replace(/\/+$/, ''), a]; }));
+    if (authorities.size === 0) return undefined;
+    const unreadable = { status: 503, body: { error: 'signatures_unreadable', reason: 'what is shown for this payment has changed, and whether an earlier approval counts cannot be read now; try again in a minute' } };
     const chain = await d.chain.getTxSignatures?.(r.txHash, r.principal).catch(() => undefined);
-    if (!chain || chain.unavailable) return { status: 503, body: { error: 'signatures_unreadable', reason: 'what is shown for this payment has changed, and whether an earlier approval counts cannot be read now; try again in a minute' } };
-    const approveAgain = [...new Set(old.filter((s) => chain.signatures.some((c) => (c.vote ?? 'approve') === 'approve' && c.publicKeyHash.toLowerCase() === s.keyHash.toLowerCase())).map((s) => s.keyHash))];
-    if (approveAgain.length === 0) return undefined;
-    return { status: 409, body: { error: 'approval_asked_again', reason: 'what is shown for this payment has changed since it was first approved; whoever approved it before must look at it and approve again first', approveAgain } };
+    if (!chain || chain.unavailable) return unreadable;
+    const again: ChainSignature[] = [];
+    for (const page of authorities.values()) {
+      const unread: string[] = [];
+      const st = await d.readPage(page).catch(() => undefined);
+      const tally = st && await tallyPage(chain, page, st, d.readPage, unread);
+      if (!tally || unread.length) {
+        d.logger.warn({ tx: r.txHash, authority: page, unread }, 'officer intake: whether an earlier approval counts cannot be read');
+        return unreadable;
+      }
+      const old = tally.approvals.filter((c) => submissionsOf(c, sent).some(isOld));
+      // the network takes one vote of a book on a transaction: once it is given, nobody can approve again
+      if (old.length && tally.cast) return { status: 409, body: { error: 'earlier_approval_final', reason: `what is shown for this payment has changed since ${page} approved it, and that vote is final on the network; this payment has to be refused and sent again` } };
+      again.push(...old);
+    }
+    const own = (c: ChainSignature) => c.publicKeyHash.toLowerCase() === r.keyHash.toLowerCase() && sameUrl(c.signer ?? '', r.page)
+      && [...c.delegators].reverse().join(' ').toLowerCase() === r.delegators.join(' ').toLowerCase();
+    if (again.length === 0 || again.some(own)) return undefined;
+    return { status: 409, body: { error: 'approval_asked_again', reason: 'what is shown for this payment has changed since it was first approved; whoever approved it before must look at it and approve again first', approveAgain: [...new Set(again.map((c) => c.publicKeyHash.toLowerCase()))] } };
+  }
+
+  /**
+   * VR C11: the stored view, made again first when it does not show all of the kernel intent that the node holds (an older signer stored it). The poll does
+   * this for a request that waits; a seat that has voted is polled no more, so it is done here, when an officer looks.
+   */
+  async function currentView(hash: string, principal: string | undefined, live: PendingTxResult): Promise<PolicyRequest | undefined | null> {
+    const stored = await storedView(hash, principal);
+    if (!stored?.display || !d.refreshDisplay || !live.rawTransaction || bodyHashRefusal(hash, live.rawTransaction) || showsKernelIntent(stored.display, live.rawTransaction, { labels: d.labels })) return stored;
+    await d.refreshDisplay(hash).catch((e) => d.logger.error({ tx: hash, err: (e as Error).message }, 'officer intake: the stored display could not be made again'));
+    return storedView(hash, principal);
   }
 
   async function txStatus(hash: string, principal: string): Promise<string> {
@@ -550,6 +575,9 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     }
     const principal = url.searchParams.get('principal') ?? undefined;
     if (principal !== undefined && !accUrlOk(principal)) return send(res, 400, { error: 'principal must be an acc:// account URL' });
+    const kept = await storedView(ref.hash, principal);
+    const live = kept ? await d.chain.getPendingTx(ref.hash, kept.account).catch(() => ({ found: false, unavailable: true } as PendingTxResult)) : undefined;
+    if (live) await currentView(ref.hash, principal, live);
     const pr = await txView(ref.hash, principal);
     if (!pr) return send(res, 404, { error: 'not found' });
     if ('refusal' in pr) return send(res, 409, { error: pr.refusal.lastError, reason: pr.refusal.reason, ...pr.refusal.evidence });
@@ -558,7 +586,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       display: pr.display, summaryHash: pr.summaryHash,
       ...(pr.transaction ? { transaction: pr.transaction } : {}), ...(pr.transactionNotSent ? { transactionNotSent: pr.transactionNotSent } : {}),
       ...(pr.header?.expiresAt ? { expiresAt: pr.header.expiresAt } : {}),
-      status: await txStatus(ref.hash, pr.account),
+      status: live ? statusOf(live) : await txStatus(ref.hash, pr.account),
     });
   }
 
@@ -621,7 +649,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       txHash = bytesToHex(tx.hash()); display = p.display; summaryHash = p.summaryHash;
     } else {
       const asked = b.principal as string | undefined;
-      const stored = await storedView(ref.hash, asked);
+      let stored = await storedView(ref.hash, asked);
       if (stored === undefined || (stored === null && (!asked || !d.decode))) return send(res, 404, { error: 'not found' });
       const account = stored ? stored.account : asked!;
       // ONE chain read for the status, the body every check judges, the hash check and (with no stored request) what the officer is shown
@@ -630,6 +658,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       if (!stored && !live.found && !live.unavailable) return send(res, 404, { error: 'not found' });
       const st = statusOf(live);
       if (st !== 'pending') return send(res, 409, { error: `transaction is ${st}` });
+      if (stored) stored = (await currentView(ref.hash, asked, live)) ?? stored;
       if (vote === 'approve') {
         // EWA-F168: no approve on a CERTEN intent at or after its earliest declared leg deadline (read from the transaction the chain holds)
         // VR C06-A8: and no approve on an order this signer does not understand (read from the same transaction)
@@ -925,7 +954,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     if (rec.kind === 'transaction') {
       // AGT-F130: kept per prepare, and persisted, so the time survives a restart before the threshold is met. A failed write is
       // logged and does not change the answer: the signature is already on the network.
-      const s: IntakeSubmission = { prepareId: rec.prepareId, txHash: rec.txHash, keyHash: rec.keyHash, page: rec.page, delegators: [...rec.delegators], vote: rec.vote, submittedAt: sentAt, summaryHash: rec.summaryHash };
+      const s: IntakeSubmission = { prepareId: rec.prepareId, txHash: rec.txHash, keyHash: rec.keyHash, page: rec.page, delegators: [...rec.delegators], vote: rec.vote, submittedAt: sentAt, timestamp: rec.timestamp, summaryHash: rec.summaryHash };
       submissions.set(s.prepareId, s);
       await (d.state?.saveIntakeRecord('submission', s.prepareId, { ...s }) ?? Promise.resolve())
         .catch((e) => d.logger.error({ prepareId: s.prepareId, txHash: s.txHash, err: (e as Error).message }, 'officer intake: could not persist the submission time; it is kept in memory only'));
@@ -987,7 +1016,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   function ownSignature(rec: PrepareRecord): Promise<SubmitOutcome> {
     return awaitOwnSignature({
       ...(d.chain.getTxSignatures ? { getTxSignatures: d.chain.getTxSignatures.bind(d.chain) } : {}),
-      txHash: rec.txHash, principal: rec.principal, keyHash: rec.keyHash, delegators: rec.delegators, vote: rec.vote,
+      txHash: rec.txHash, principal: rec.principal, keyHash: rec.keyHash, delegators: rec.delegators, vote: rec.vote, timestamp: rec.timestamp,
       timeoutMs: d.landedTimeoutMs, pollMs, now,
     });
   }

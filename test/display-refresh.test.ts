@@ -19,7 +19,7 @@ import type { DecoderRegistry } from '../src/decode/registry.js';
 import { tclSummaryV1, type DisplayPair } from '../src/display.js';
 import { buildOfficerIntake } from '../src/intake-only.js';
 import { officerAuthMessage } from '../src/officer/auth.js';
-import { countedSignatures } from '../src/officer/landed.js';
+import { countedSignatures, tallyPage } from '../src/officer/landed.js';
 import { readPage } from '../src/ops/rotate.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { MockPolicyClient } from '../src/policy/policy.js';
@@ -64,6 +64,8 @@ class Node {
   }
   async getPendingTx() { return { found: true, principal: String(this.tx.header['principal']), body: this.tx.body, rawTransaction: structuredClone(this.tx) }; }
   async getSignerInfo() { return { version: 1, lastUsedOn: Math.max(0, ...this.lastUsed.values()) }; }
+  /** the node says yes to the next signature and it never comes on the chain */
+  lose = false;
   take(keyHash: string, vote: string, timestamp: number) {
     this.lastUsed.set(keyHash, timestamp); this.active.set(keyHash, vote);
     this.delivered = [...this.active.values()].filter((v) => v === 'approve').length >= 2;
@@ -77,14 +79,15 @@ class Node {
     const [publicKeyHash, vote, timestamp] = [bytesToHex(sha(hexToBytes(s.publicKey))), s.vote === 'reject' || s.vote === 1 ? 'reject' as const : 'approve' as const, Number(s.timestamp)];
     const last = this.lastUsed.get(publicKeyHash) ?? 0;
     if (last >= timestamp) return { ok: false, code: 'badTimestamp', error: `invalid timestamp: have ${last}, got ${timestamp}` };
+    if (this.lose) { this.lose = false; return { ok: true }; }
     this.take(publicKeyHash, vote, timestamp);
-    this.sigs.push({ type: s.type, publicKeyHash, delegators: [], hops: [], signer: String(s.signer), vote });
+    this.sigs.push({ type: s.type, publicKeyHash, delegators: [], hops: [], signer: String(s.signer), vote, timestamp, signerVersion: Number(s.signerVersion) });
     return { ok: true };
   }
 }
 
-const call = (port: number, path: string, headers: Record<string, string>, body: unknown) => new Promise<{ status: number; json: any }>((resolve, reject) => {
-  const r = http.request({ host: '127.0.0.1', port, method: 'POST', path, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
+const call = (port: number, path: string, headers: Record<string, string>, body: unknown, method = 'POST') => new Promise<{ status: number; json: any }>((resolve, reject) => {
+  const r = http.request({ host: '127.0.0.1', port, method, path, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
     let t = ''; res.on('data', (c) => (t += c)); res.on('end', () => resolve({ status: res.statusCode!, json: t ? JSON.parse(t) : null }));
   });
   r.on('error', reject); r.end(JSON.stringify(body));
@@ -111,7 +114,7 @@ async function signer(node: Node, store: Store, o: { human?: boolean; keyed?: bo
     ...(o.human ? { humanOnlyPages: [PEOPLE] } : {}),
   });
   const cfg = { officer_intake: { enabled: true, human_pages: [PEOPLE], landed_timeout_ms: 300 }, decoders: { labels: {}, evm_abi: [] } } as unknown as Config;
-  const intake = buildOfficerIntake(cfg, node as unknown as RawAccumulateClient, store, {} as DecoderRegistry, logger, (h, a, raw) => orch.judgeKernelAgain(h, a, raw));
+  const intake = buildOfficerIntake(cfg, node as unknown as RawAccumulateClient, store, {} as DecoderRegistry, logger, (h, a, raw) => orch.judgeKernelAgain(h, a, raw), (h) => orch.refreshStoredDisplay(h));
   await intake.restore();
   const server = createServer({ officerIntake: intake.handle, orchestrator: orch, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger });
   servers.push(server);
@@ -124,6 +127,10 @@ async function signer(node: Node, store: Store, o: { human?: boolean; keyed?: bo
   const send = (who: Officer, p: { json: any }) => call(port, '/relay/officer-signature', {}, { prepareId: p.json.prepareId, signature: bytesToHex(signed(who, sha(concatBytes(hexToBytes(p.json.sigMdHash), hexToBytes(p.json.txHash))))) });
   return {
     asked, logs, prepare, send,
+    view: (who: Officer) => {
+      const [ts, path] = [String(Date.now()), `/relay/officer/pending/${node.hash}`];
+      return call(port, path, { 'x-officer-auth': `v1 key=${bytesToHex(who.raw)},ts=${ts},sig=${bytesToHex(signed(who, officerAuthMessage('GET', path, ts)))}` }, undefined, 'GET');
+    },
     poll: (page = PEOPLE) => orch.handle({ txHash: node.hash, signerUrl: page }),
     sign: async (who: Officer, vote = 'approve') => { const p = await prepare(who, vote); return p.status === 200 ? send(who, p) : p; },
   };
@@ -140,8 +147,9 @@ async function asOldSigner(store: Store, key: string): Promise<PolicyRequest> {
 }
 /** An approve that the older signer sent for `who`: on the chain, and in the intake's state without the digest it was given on. */
 async function approvedOnOld(node: Node, store: Store, who: Officer): Promise<void> {
-  node.take(who.keyHash, 'approve', (Date.now() + 5_000) * 1000); // a clock ahead of ours: the next signature of this key must still be later
-  node.sigs.push({ type: 'ed25519', publicKeyHash: who.keyHash, delegators: [], hops: [], signer: PEOPLE, vote: 'approve' });
+  const timestamp = (Date.now() + 5_000) * 1000;
+  node.take(who.keyHash, 'approve', timestamp); // a clock ahead of ours: the next signature of this key must still be later
+  node.sigs.push({ type: 'ed25519', publicKeyHash: who.keyHash, delegators: [], hops: [], signer: PEOPLE, vote: 'approve', timestamp, signerVersion: 1 });
   await store.saveIntakeRecord('submission', `old-${who.keyHash.slice(0, 6)}`, { prepareId: `old-${who.keyHash.slice(0, 6)}`, txHash: node.hash, keyHash: who.keyHash, page: PEOPLE, delegators: [], vote: 'approve', submittedAt: Date.now() - 60_000 });
 }
 const outcome = (r: { status: number; json: any }) => [r.status, r.json.error ?? r.json.status];
@@ -230,6 +238,73 @@ describe('a request that an older signer stored, waiting for a person', () => {
     expect(w.node.delivered).toBe(false);
   });
 
+  it('a later vote that was sent and lost replaces nothing: the old approval still holds the others, and nobody is told that it landed', async () => {
+    for (const vote of ['reject', 'approve']) {
+      const w = await waiting();
+      await approvedOnOld(w.node, w.store, ann);
+      const s = await signer(w.node, w.store);
+      await s.poll();
+      w.node.lose = true;
+      expect(outcome(await s.sign(ann, vote))).toEqual([200, 'submitted']);
+      const refused = await s.sign(ben);
+      expect([outcome(refused), refused.json.approveAgain, w.node.delivered]).toEqual([[409, 'approval_asked_again'], [ann.keyHash], false]);
+      expect(outcome(await s.sign(ann, vote))).toEqual([200, 'landed']); // and when it lands, it counts
+      expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
+      expect(w.node.delivered).toBe(vote === 'approve');
+    }
+  });
+
+  it('an officer whose own old approval was lost is held by another one that is on the chain', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ben);
+    w.node.sigs = []; w.node.active.clear(); w.node.lastUsed.clear();
+    await approvedOnOld(w.node, w.store, ann);
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    const refused = await s.sign(ben);
+    expect([outcome(refused), refused.json.approveAgain, w.node.delivered]).toEqual([[409, 'approval_asked_again'], [ann.keyHash], false]);
+  });
+
+  it('an old approval for another authority of the payment holds too; one that is final there cannot be asked for again, and is named so', async () => {
+    const other = 'acc://fict-other.acme/book/1';
+    for (const threshold of [2, 1]) {
+      const w = await waiting();
+      await approvedOnOld(w.node, w.store, ann);
+      w.node.sigs[0]!.signer = other; w.node.active.clear();
+      const [rec] = await w.store.listIntakeRecords('submission');
+      await w.store.saveIntakeRecord('submission', String(rec!.prepareId), { ...rec, page: other });
+      const query = w.node.query.bind(w.node);
+      w.node.query = async (url) => (url === other ? { account: { type: 'keyPage', url, version: 1, acceptThreshold: threshold, keys: [ann, cem].map((o) => ({ publicKeyHash: o.keyHash })) } } : query(url));
+      const s = await signer(w.node, w.store);
+      await s.poll();
+      expect(outcome(await s.prepare(ben))).toEqual([409, threshold === 2 ? 'approval_asked_again' : 'earlier_approval_final']);
+      expect((await s.prepare(ben, 'reject')).status).toBe(200);
+      w.node.query = async (url) => { if (url === other) throw new Error('FICTIONAL node down'); return query(url); };
+      expect(outcome(await s.prepare(ben))).toEqual([503, 'signatures_unreadable']);
+    }
+  });
+
+  it('a changed name in the display alone is a change: an approve prepared before it is not submitted', async () => {
+    const w = await waiting();
+    await w.store.savePolicyRequest(w.full, w.key);
+    const s = await signer(w.node, w.store);
+    const p = await s.prepare(ann);
+    const display = [...w.full.display!, ['Payee name', 'another'] as DisplayPair];
+    await w.store.savePolicyRequest({ ...w.full, display, summaryHash: tclSummaryV1(display) }, w.key);
+    expect([p.status, outcome(await s.send(ann, p)), w.node.submitted]).toEqual([200, [409, 'display_changed'], 0]);
+  });
+
+  it('a store that fails between the note and the display: the change is noted once', async () => {
+    const w = await waiting();
+    const save = w.store.savePolicyRequest.bind(w.store);
+    w.store.savePolicyRequest = async () => { throw new Error('FICTIONAL disk'); };
+    await expect((await signer(w.node, w.store)).poll()).rejects.toThrow('FICTIONAL disk');
+    w.store.savePolicyRequest = save;
+    await (await signer(w.node, w.store)).poll();
+    expect((await w.store.get(w.key))?.displayChanges).toHaveLength(1);
+    expect(await w.store.getPolicyRequest(w.key)).toEqual(w.full);
+  });
+
   it('a real node: one key voted three times on one pending transaction, all three are in the answer, and its seat is counted once', async () => {
     const { result } = JSON.parse(readFileSync(new URL('./fixtures/kermit-80e3bb92-one-key-three-votes.json', import.meta.url), 'utf8'));
     const page = 'acc://fdb-compliance-tcl98.acme/book/2';
@@ -240,7 +315,18 @@ describe('a request that an older signer stored, waiting for a person', () => {
     expect(all.delivered).toBe(true);
     expect(all.signatures.filter((x) => x.publicKeyHash === key).map((x) => x.vote)).toEqual(['approve', 'reject', 'approve']);
     const st = { version: 2, threshold: 1, keyHashes: [key], entries: [{ keyHash: key, delegate: null }] };
-    expect((await countedSignatures(all, page, st)).map((x) => x.seat)).toEqual([`key:${key}`]);
+    expect((await countedSignatures(all, page, st)).map((x) => [x.seat, x.vote])).toEqual([[`key:${key}`, 'approve']]);
+    // the page needs one: its first approve was the book's vote (the principal has exactly one vote of that book, an accept), so the reject changed nothing
+    const upTo = (n: number) => ({ ...all, signatures: all.signatures.filter((x) => x.publicKeyHash === key).slice(0, n) });
+    expect(await tallyPage(upTo(2), page, st)).toMatchObject({ cast: 'approve', counted: [{ vote: 'approve' }] });
+    const votes = await client.getAuthoritySignatures('80e3bb9252f297d157b16936fb1b3731b1d09dfdb26bbfd8a1f0d2e53d231209', 'acc://fdb-registry-tcl98.acme/data');
+    expect(votes.votes.filter((v) => v.authority === 'acc://fdb-compliance-tcl98.acme/book' && !v.delegators.length).map((v) => v.vote)).toEqual(['accept']);
+    // had the page needed two, each later vote of the key would have replaced the one before
+    const two = { ...st, threshold: 2, entries: [...st.entries, { keyHash: 'ee'.repeat(32), delegate: null }] };
+    for (const [n, vote] of [[1, 'approve'], [2, 'reject']] as const) {
+      const t = await tallyPage(upTo(n), page, two);
+      expect([t.cast, t.counted.map((x) => x.vote)]).toEqual([undefined, [vote]]);
+    }
   });
 
   it('when the signatures cannot be read, nobody can say whether an old approval counts: refused, and to be tried again', async () => {
@@ -315,6 +401,41 @@ describe('a seat with a policy and people', () => {
     expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
     expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
     expect((await store.get(node.hash))?.status).toBe('signed');
+  });
+
+  it('a policy page that has voted, people on a page that no poll asks about: the display is made again when an officer looks, once, and is noted', async () => {
+    for (const look of ['prepare', 'view']) {
+      const [node, store] = [new Node(), new MemoryStore()];
+      const o = { keyed: true, seat: (): Decision => ({ decision: 'approve', reason: 'FICTIONAL' }) };
+      expect((await (await signer(node, store, o)).poll(SEAT)).status).toBe('signed');
+      const full = (await store.getPolicyRequest(node.hash))!;
+      const old = await asOldSigner(store, node.hash);
+      const s = await signer(node, store, o);
+      await s.poll(SEAT);
+      expect(await store.getPolicyRequest(node.hash)).toEqual(old);
+      if (look === 'view') {
+        const v = await s.view(ann);
+        expect([v.status, v.json.summaryHash, v.json.status]).toEqual([200, full.summaryHash, 'pending']);
+      }
+      const p = await s.prepare(ann);
+      expect([p.status, p.json.summaryHash]).toEqual([200, full.summaryHash]);
+      expect(await store.getPolicyRequest(node.hash)).toEqual(full);
+      expect((await store.get(node.hash))?.displayChanges).toEqual([expect.objectContaining({ from: old.summaryHash, to: full.summaryHash })]);
+      expect([(await store.get(node.hash))?.status, s.asked.length]).toEqual(['signed', 0]);
+    }
+  });
+
+  it('two stored requests with different old displays: both changes stay in the audit trail', async () => {
+    const [node, store] = [new Node(), new MemoryStore()];
+    const o = { keyed: true, human: true, seat: (): Decision => ({ decision: 'approve', reason: 'FICTIONAL' }) };
+    const first = await signer(node, store, o);
+    await first.poll(SEAT); await first.poll();
+    const key = humanRecordId(node.hash, PEOPLE);
+    const a = await asOldSigner(store, key);
+    const b = { ...a, display: a.display!.slice(0, -1), summaryHash: tclSummaryV1(a.display!.slice(0, -1)) };
+    await store.savePolicyRequest(b, node.hash);
+    await (await signer(node, store, o)).poll();
+    expect((await store.get(key))?.displayChanges?.map((c) => c.from)).toEqual([a.summaryHash, b.summaryHash]);
   });
 
   it('a policy page that has voted and a human-only page: the poll of the human page also refreshes the request the intake reads', async () => {

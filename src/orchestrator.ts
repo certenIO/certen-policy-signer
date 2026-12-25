@@ -743,7 +743,7 @@ export class Orchestrator {
       const getTxSignatures = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
       const row = (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
         ?? (await store.get(key))!;
-      return row.status === 'awaiting_human' ? this.refreshDisplay(tx, ref, key, row) : row;
+      return row.status === 'awaiting_human' ? this.refreshDisplay(tx, ref, key) : row;
     }
     await store.update(key, {
       status: 'awaiting_policy', account: tx.account, signerVersion: tx.signerVersion,
@@ -823,7 +823,7 @@ export class Orchestrator {
     const before = await store.get(key);
     if (before?.policyRequestId !== undefined) {
       const prior = await store.getPolicyRequest(key);
-      if (prior?.requestId === before.policyRequestId) await this.noteDisplayChange(key, before, prior, policyReq);
+      if (prior?.requestId === before.policyRequestId) await this.noteDisplayChange(key, prior, policyReq);
     }
     await store.update(key, { policyRequestId: policyReq.requestId });
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
@@ -1208,17 +1208,19 @@ export class Orchestrator {
    * VR C11: what is shown for a request that people may already have approved is about to change, for the same transaction. Written on the row before the
    * new display is stored: officer intake reads it to ask again for each approval that was given before (src/officer/intake.ts `oldApprovals`).
    */
-  private async noteDisplayChange(key: string, row: SigningRequest, stored: PolicyRequest, next: PolicyRequest): Promise<void> {
+  private async noteDisplayChange(key: string, stored: PolicyRequest, next: PolicyRequest): Promise<void> {
     if (stored.summaryHash === next.summaryHash || next.summaryHash === undefined) return;
-    const last = row.displayChanges?.at(-1);
-    if (last && last.from === (stored.summaryHash ?? null) && last.to === next.summaryHash) return; // noted, but the store failed before the display was kept
+    const row = (await this.d.store.get(key))!; // read now: entries are only ever added
+    const changes = row.displayChanges ?? [];
+    const noted = changes.map((c) => c.from === (stored.summaryHash ?? null) && c.to === next.summaryHash).lastIndexOf(true);
+    if (noted >= 0 && !changes.slice(noted + 1).some((c) => c.to === stored.summaryHash)) return; // noted, but the store failed before the display was kept
     const change = {
       at: this.now(), from: stored.summaryHash ?? null, to: next.summaryHash,
       reason: 'this version shows the same transaction differently; an approval given on the earlier display does not count for this one and is asked for again',
       approvedBefore: (row.humanSignatures ?? []).filter((s) => s.vote === 'approve').map((s) => s.publicKeyHash),
     };
     this.d.logger.warn({ audit: 'stored_display_changed', tx: row.txHash, key, ...change }, 'the stored display of a request was made again');
-    await this.d.store.update(key, { displayChanges: [...(row.displayChanges ?? []), change] });
+    await this.d.store.update(key, { displayChanges: [...changes, change] });
   }
 
   /**
@@ -1226,18 +1228,37 @@ export class Orchestrator {
    * checked). Only what is shown and the transaction beside it change. A seat of this signer that has already voted keeps its request too, and officer
    * intake may be reading that one, so it is brought up to date with it.
    */
-  private async refreshDisplay(tx: ResolvedTx, ref: PendingRef, key: string, row: SigningRequest): Promise<SigningRequest> {
+  private async refreshDisplay(tx: ResolvedTx, ref: PendingRef, key: string): Promise<SigningRequest> {
     const { store } = this.d;
     const next = this.policyRequestOf(tx, ref, undefined);
     const voted = (await store.listForTx(tx.txHash)).filter((r) => TERMINAL.includes(r.status)).map(keyOf);
     for (const k of new Set([key, ...voted])) {
       const stored = await store.getPolicyRequest(k);
       if (!stored || stored.summaryHash === next.summaryHash) continue;
-      await this.noteDisplayChange(key, row, stored, next);
+      await this.noteDisplayChange(key, stored, next);
       const { transaction: _t, transactionNotSent: _n, ...rest } = stored;
       await store.savePolicyRequest(withDecisionTransaction({ ...rest, display: next.display, summaryHash: next.summaryHash }, tx.rawTransaction), k);
     }
     return (await store.get(key))!;
+  }
+
+  /**
+   * VR C11: the same for the requests of a transaction that nobody polls any more because this signer's seat has voted, while its people still have to:
+   * officer intake asks for it when an officer looks at a stored display that does not show the whole payment. A request that is still open is the poll's.
+   */
+  async refreshStoredDisplay(txHash: string): Promise<void> {
+    const { store } = this.d;
+    for (const row of await store.listForTx(txHash)) {
+      const key = keyOf(row);
+      if (!TERMINAL.includes(row.status) || !store.tryLock(key)) continue;
+      try {
+        const ref: PendingRef = { txHash, signerUrl: row.signerUrl, ...(row.principal ? { principal: row.principal } : {}), ...(row.delegators ? { delegators: row.delegators } : {}), ...(row.kind ? { kind: row.kind } : {}) };
+        const r = await this.d.resolver.resolve(ref);
+        if (r.kind === 'resolved') await this.refreshDisplay(r.tx, ref, key);
+      } finally {
+        store.unlock(key);
+      }
+    }
   }
 
   /**
@@ -1373,7 +1394,12 @@ export class Orchestrator {
   private async finalState(tx: ResolvedTx, chainStatus: VoteNotSubmitted['chainStatus']): Promise<VoteNotSubmitted> {
     const finalBy: string[] = [];
     if (chainStatus === 'rejected' || chainStatus === 'failed') {
-      const sigs = await this.d.accumulate.getTxSignatures?.(tx.txHash, tx.account).catch(() => undefined);
+      // the votes of the books themselves, where the client reads them: a person's reject that was replaced, or came after their book had voted, made nothing final
+      const votes = await this.d.accumulate.getAuthoritySignatures?.(tx.txHash, tx.account).catch(() => undefined);
+      for (const v of votes?.votes ?? []) {
+        if (v.vote !== 'accept' && v.delegators.length === 0 && !finalBy.some((b) => sameUrl(b, v.authority))) finalBy.push(v.authority);
+      }
+      const sigs = this.d.accumulate.getAuthoritySignatures ? undefined : await this.d.accumulate.getTxSignatures?.(tx.txHash, tx.account).catch(() => undefined);
       if (sigs && !sigs.unavailable) {
         for (const s of sigs.signatures) {
           if ((s.vote !== 'reject' && s.vote !== 'abstain') || !s.signer) continue;

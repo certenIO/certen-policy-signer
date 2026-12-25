@@ -13,8 +13,9 @@
  *     signatures that came through the page to it (security review 2026-10-02: one signature on a 2-of-3
  *     delegate page used to count the whole delegate seat). The delegate pages are read from the chain
  *     and counted the same way, recursively (a delegate of a delegate), to a depth of MAX_DELEGATION_DEPTH.
- *     A delegate page that cannot be read, a path deeper than that, or a delegate book that reached both
- *     thresholds at once does not count (fail closed: the request stays `awaiting_human`).
+ *     A delegate page that cannot be read, or a path deeper than that, does not count (fail closed: the
+ *     request stays `awaiting_human`). A later vote of a seat replaces its earlier one until the page has
+ *     voted (`tallyPage`).
  *
  * Approvals reaching the page's accept threshold end the request `signed`; rejections reaching its reject
  * threshold (0 means the accept threshold, as the executor reads it) end it `rejected`. Until then the
@@ -57,95 +58,148 @@ export const MAX_DELEGATION_DEPTH = 5;
 type CountedVote = 'approve' | 'reject';
 type ReadPage = (page: string) => Promise<PageState>;
 
-/** A chain signature with the part of its delegation path still to walk (`rest[0]` is the page it is at). */
-interface Walk { s: ChainSignature; rest: string[] }
+type Vote = CountedVote | 'abstain';
+const voteOf = (s: ChainSignature): Vote => s.vote ?? 'approve';
 
-/** The page a walk is at: its next delegator, or the page the signature was made on once the path is used up. */
-const pageAt = (w: Walk): string | undefined => (w.rest.length ? w.rest[0] : w.s.signer);
-const voteOf = (s: ChainSignature): CountedVote | 'abstain' => s.vote ?? 'approve';
+/** Where signature `s` was made and the pages it was sent on through, inner page first. Undefined when the record names no page. */
+const pathOf = (s: ChainSignature): string[] | undefined => (s.signer ? [s.signer, ...[...s.delegators].reverse()].map(norm) : undefined);
+
+/** One seat's vote in a page's active set, with the signature that stands for it and every signature that it rests on (several for a delegate book). */
+interface Active { vote: Vote; sig: ChainSignature; from: ChainSignature[] }
+/** The active signature sets of a page: one for each delegation route that its votes are for ('' = the page's own vote). */
+interface ActiveSets { version?: number; routes: Map<string, Map<string, Active>> }
+
+export interface Tally {
+  /** One record per seat: what the page decided on, or what is active on it now. */
+  counted: HumanSignature[];
+  /** The page's vote, once it has one. */
+  cast?: Vote;
+  /** The approvals that stand: each is active on a page, or the vote of a page or a delegate book rests on it. */
+  approvals: ChainSignature[];
+  /** The signatures that the page's vote rests on, once it has one. */
+  decisive: ChainSignature[];
+}
+
+/** The signatures in the order the network took them: exactly so on one page (its history is a chain), and by their timestamps between pages. */
+function inOrder(sigs: ChainSignature[]): ChainSignature[] {
+  const pages = new Map<string, Array<{ s: ChainSignature; at: number; i: number }>>();
+  sigs.forEach((s, i) => {
+    const q = pages.get(norm(s.signer ?? '')) ?? [];
+    q.push({ s, at: Math.max(s.timestamp ?? 0, q.at(-1)?.at ?? 0), i });
+    pages.set(norm(s.signer ?? ''), q);
+  });
+  return [...pages.values()].flat().sort((a, b) => a.at - b.at || a.i - b.i).map((x) => x.s);
+}
+
+/** The vote of a page on one active set, as the executor reads it (v2 transaction.go, signerWillVoteOn). */
+function decided(st: PageState, set: Map<string, Active>): Vote | undefined {
+  const n = (v: Vote) => [...set.values()].filter((x) => x.vote === v).length;
+  const reject = st.rejectThreshold || st.threshold;
+  if (set.size < (st.responseThreshold ?? 0)) return undefined;
+  if (n('approve') >= st.threshold) return 'approve';
+  if (n('reject') >= reject) return 'reject';
+  const open = st.entries.length - set.size;
+  return n('approve') + open < st.threshold && n('reject') + open < reject ? 'abstain' : undefined;
+}
 
 /**
- * The seats of page `page` that cast `vote` on the signatures that reached it (`walks`, each positioned at `page`):
- * a key entry signed directly, or a delegate book that has itself reached its threshold for `vote` (recursively).
- * Returns the seat ids with the signature that represents each (the first seen).
+ * The vote of `page` on the signatures in `sigs`, counted as Accumulate's executor counts them (accumulate-core v1.4.6.11-40, internal/core/execute/v2/block).
+ * The record of a transaction lists EVERY signature ever taken, so it is replayed, not added up:
+ *
+ *   - a page holds one active vote for a seat and route; a later one replaces it (sig_common.go addSignature), and one made under a newer version of the page
+ *     replaces the whole set;
+ *   - when a page reaches a threshold its book has voted and its active sets are cleared (maybeSendAuthoritySignature). The book's own vote stands: a later one
+ *     is refused, "has already voted" (sig_authority.go processDirect). Seen on Kermit, 80e3bb92: approve, then reject, on a page of one: the approve stood;
+ *   - a delegate book's vote is a seat's vote on the next page, so a later vote of that book replaces it there (processDelegated).
+ *
+ * What cannot be followed does not count, and `unread` says why: a page that cannot be read, a path that is too deep or goes round. Not seen here: a vote by
+ * ANOTHER page of the same book on the same transaction, and a delegate's vote under the version of its delegator (the record does not state it): such a vote
+ * is taken as given before the next newer one, so it does not count.
  */
-async function seatsVoting(page: string, st: PageState, walks: Walk[], vote: CountedVote, readPage: ReadPage | undefined, depth: number, seenPages: string[], unread: string[]): Promise<Map<string, ChainSignature>> {
-  const keys = new Set(st.keyHashes.map((h) => h.toLowerCase()));
-  const delegateBooks = new Set(st.entries.map((e) => e.delegate).filter((x): x is string => !!x).map(norm));
-  const out = new Map<string, ChainSignature>();
-  const below = new Map<string, Walk[]>();
-  for (const w of walks) {
-    if (w.rest.length === 0) {
-      // Signed on this page itself: a key seat.
-      const kh = w.s.publicKeyHash.toLowerCase();
-      if (voteOf(w.s) === vote && w.s.signer && norm(w.s.signer) === norm(page) && keys.has(kh) && !out.has(`key:${kh}`)) out.set(`key:${kh}`, w.s);
-      continue;
+export async function tallyPage(sigs: TxSignatures, page: string, st: PageState, readPage?: ReadPage, unread: string[] = []): Promise<Tally> {
+  const human = norm(page);
+  // the pages under `page`, and every signature made on or sent through one of them, for whatever route: it can clear a set
+  const pages = new Set([human]);
+  let mine: ChainSignature[] = [];
+  for (let before = 0; before !== pages.size;) {
+    before = pages.size;
+    mine = sigs.signatures.filter((s) => {
+      const path = pathOf(s) ?? [];
+      const last = path.reduce((at, p, i) => (pages.has(p) ? i : at), -1);
+      const under = path.indexOf(human);
+      if (last < 0) return false;
+      if (under > MAX_DELEGATION_DEPTH) { note(unread, `${bookOf(path[0]!)}: delegation deeper than ${MAX_DELEGATION_DEPTH}`); return false; }
+      if (new Set(path).size !== path.length) { note(unread, `${path[0]}: delegation cycle`); return false; }
+      for (const p of path.slice(0, last + 1)) pages.add(p);
+      return true;
+    });
+  }
+
+  const states = new Map<string, PageState | null>([[human, st]]);
+  const stateOf = async (pg: string): Promise<PageState | null> => {
+    if (!states.has(pg)) {
+      if (!readPage) { note(unread, `${bookOf(pg)}: no page reader`); states.set(pg, null); }
+      else states.set(pg, await readPage(pg).catch((e: unknown) => { note(unread, `${pg}: ${(e as Error).message}`); return null; }));
     }
-    // Delegated through this page: the next page inward (or the signing page) names the delegate book.
-    const next: Walk = { s: w.s, rest: w.rest.slice(1) };
-    const inward = pageAt(next);
-    if (!inward) continue;
-    const book = bookOf(inward);
-    if (!delegateBooks.has(book)) continue;
-    const list = below.get(book) ?? [];
-    list.push(next);
-    below.set(book, list);
-  }
-  for (const [book, ws] of below) {
-    if (await bookVotes(book, ws, vote, readPage, depth + 1, seenPages, unread)) out.set(`delegate:${book}`, ws.find((w) => voteOf(w.s) === vote)!.s);
-  }
-  return out;
-}
+    return states.get(pg)!;
+  };
 
-/** Has delegate book `book` voted `vote` as Accumulate counts it (one of its pages reached that threshold)? */
-async function bookVotes(book: string, walks: Walk[], vote: CountedVote, readPage: ReadPage | undefined, depth: number, seenPages: string[], unread: string[]): Promise<boolean> {
-  if (depth > MAX_DELEGATION_DEPTH) { unread.push(`${book}: delegation deeper than ${MAX_DELEGATION_DEPTH}`); return false; }
-  if (!readPage) { unread.push(`${book}: no page reader`); return false; }
-  const pages = [...new Set(walks.map((w) => pageAt(w)).filter((x): x is string => !!x).map(norm))].filter((pg) => bookOf(pg) === book);
-  for (const pg of pages) {
-    if (seenPages.includes(pg)) { unread.push(`${pg}: delegation cycle`); continue; }
-    let st: PageState;
-    try { st = await readPage(pg); } catch (e) { unread.push(`${pg}: ${(e as Error).message}`); continue; }
-    const here = walks.filter((w) => norm(pageAt(w) ?? '') === pg);
-    const seats = await seatsVoting(pg, st, here, vote, readPage, depth, [...seenPages, pg], unread);
-    const needed = vote === 'approve' ? st.threshold : (st.rejectThreshold || st.threshold);
-    if (seats.size >= needed) return true;
-  }
-  return false;
-}
-
-/**
- * The signatures in `sigs` that count for `page`, one per seat (the first seen wins). A delegate seat counts only
- * when its book has reached its own threshold (see the header); `unread` collects what could not be counted.
- */
-export async function countedSignatures(sigs: TxSignatures, page: string, st: PageState, readPage?: ReadPage, unread: string[] = []): Promise<HumanSignature[]> {
-  // Signatures that reached the page: made on it directly, or delegated through it (it is the OUTERMOST delegator).
-  const walks: Walk[] = [];
-  for (const s of sigs.signatures) {
-    if (s.delegators.length === 0) walks.push({ s, rest: [] });
-    else if (norm(s.delegators[0]!) === norm(page)) walks.push({ s, rest: [...s.delegators] }); // rest[0] is the page itself
-  }
-  const byVote = new Map<CountedVote, Map<string, ChainSignature>>();
-  for (const vote of ['approve', 'reject'] as const) {
-    byVote.set(vote, await seatsVoting(page, st, walks, vote, readPage, 0, [norm(page)], unread));
-  }
-  const approve = byVote.get('approve')!;
-  const reject = byVote.get('reject')!;
-  const out: HumanSignature[] = [];
-  const done = new Set<string>();
-  // Page order of first appearance, as before: one record per seat.
-  for (const s of sigs.signatures) {
-    for (const [vote, seats] of [['approve', approve], ['reject', reject]] as const) {
-      for (const [seat, rep] of seats) {
-        if (rep !== s || done.has(seat)) continue;
-        // A delegate book that reached BOTH thresholds is not a vote either way: neither is counted.
-        if (seat.startsWith('delegate:') && approve.has(seat) && reject.has(seat)) { unread.push(`${seat}: reached both thresholds`); done.add(seat); continue; }
-        done.add(seat);
-        out.push({ seat, publicKeyHash: rep.publicKeyHash.toLowerCase(), type: rep.type, delegators: [...rep.delegators], vote });
+  const active = new Map<string, ActiveSets>();
+  let end: { set: Map<string, Active>; cast: Vote } | undefined;
+  for (const s of inOrder(mine)) {
+    const path = pathOf(s)!;
+    let seat = `key:${s.publicKeyHash.toLowerCase()}`;
+    let sig = s;
+    let vote = voteOf(s);
+    let from = [s];
+    for (let i = 0; i < path.length && pages.has(path[i]!) && !end; i++) {
+      const at = path[i]!;
+      const state = await stateOf(at);
+      if (!state) break;
+      const onPage = i === 0 ? state.keyHashes.some((h) => `key:${h.toLowerCase()}` === seat) : state.entries.some((e) => e.delegate && `delegate:${norm(e.delegate)}` === seat);
+      if (!onPage) break;
+      const sets: ActiveSets = active.get(at) ?? { routes: new Map() };
+      active.set(at, sets);
+      if (i === 0 && s.signerVersion !== undefined) {
+        if (sets.version === undefined || s.signerVersion > sets.version) {
+          if (sets.version !== undefined) sets.routes.clear();
+          sets.version = s.signerVersion;
+        }
       }
+      const route = path.slice(i + 1).join(' ');
+      const set = sets.routes.get(route) ?? new Map<string, Active>();
+      sets.routes.set(route, set);
+      set.set(seat, { vote, sig, from });
+      const cast = decided(state, set);
+      if (!cast) break;
+      if (at === human && route === '') { end = { set, cast }; break; }
+      for (const [pg, x] of active) if (bookOf(pg) === bookOf(at)) x.routes.clear();
+      // the book's vote goes on to the next page as one seat there, shown by the first signature that made it
+      seat = `delegate:${bookOf(at)}`;
+      const made = [...set.values()].filter((x) => x.vote === cast);
+      sig = made[0]?.sig ?? s;
+      from = made.flatMap((x) => x.from);
+      vote = cast;
     }
   }
-  return out;
+
+  // votes under an older version of a page are replaced by the next signature on it, whoever gives it
+  for (const [pg, x] of active) if (x.version !== undefined && x.version < (states.get(pg)?.version ?? 0)) x.routes.clear();
+  const own = end?.set ?? active.get(human)?.routes.get('') ?? new Map<string, Active>();
+  if (end) active.delete(human);
+  const votes = [...own.values(), ...[...active.values()].flatMap((x) => [...x.routes.values()].flatMap((r) => [...r.values()]))];
+  const at = (s: ChainSignature) => sigs.signatures.indexOf(s);
+  const counted = [...own]
+    .flatMap(([seat, { vote, sig }]) => (vote === 'abstain' ? [] : [{ seat, vote, sig }]))
+    .sort((a, b) => at(a.sig) - at(b.sig))
+    .map(({ seat, vote, sig }): HumanSignature => ({ seat, publicKeyHash: sig.publicKeyHash.toLowerCase(), type: sig.type, delegators: [...sig.delegators], vote }));
+  return { counted, approvals: [...new Set(votes.filter((x) => x.vote === 'approve').flatMap((x) => x.from))], decisive: end ? [...end.set.values()].filter((x) => x.vote === end!.cast).flatMap((x) => x.from) : [], ...(end ? { cast: end.cast } : {}) };
+}
+const note = (unread: string[], why: string): void => { if (!unread.includes(why)) unread.push(why); };
+
+/** The votes in `sigs` that count for `page`, one per seat (`tallyPage`). */
+export async function countedSignatures(sigs: TxSignatures, page: string, st: PageState, readPage?: ReadPage, unread: string[] = []): Promise<HumanSignature[]> {
+  return (await tallyPage(sigs, page, st, readPage, unread)).counted;
 }
 
 /**
@@ -163,13 +217,13 @@ export async function advanceAwaitingHuman(d: HumanTallyDeps, txHash: string, pa
   try { st = await d.readPage(page); } catch { return req; }
 
   const unread: string[] = [];
-  const counted = await countedSignatures(sigs, page, st, d.readPage, unread);
+  const { counted, cast: vote } = await tallyPage(sigs, page, st, d.readPage, unread);
   if (unread.length) d.logger?.warn({ tx: txHash, page, unread }, 'human-only seat: some delegate seats could not be counted from the chain; they do not count');
   const approvals = counted.filter((s) => s.vote === 'approve');
   const rejections = counted.filter((s) => s.vote === 'reject');
   const accept = st.threshold;
   const reject = st.rejectThreshold || st.threshold;
-  const cast: 'approve' | 'reject' | undefined = approvals.length >= accept ? 'approve' : rejections.length >= reject ? 'reject' : undefined;
+  const cast = vote === 'abstain' ? undefined : vote;
 
   if (!cast) {
     if (JSON.stringify(counted) === JSON.stringify(req.humanSignatures ?? [])) return req;
@@ -221,6 +275,8 @@ export interface IntakeSubmission {
   vote: 'approve' | 'reject';
   /** ms since the epoch: the moment the intake sent the signature to the network. */
   submittedAt: number;
+  /** VR C11: the timestamp the signature was made with, by which the chain's record of it is found. A submission that an older signer recorded has none. */
+  timestamp?: number;
   /** VR C11: the digest of the display it was given on. A submission that an older signer recorded has none. */
   summaryHash?: string;
 }
@@ -252,35 +308,34 @@ const UNDECIDED: ReadonlyArray<SigningRequest['status']> = ['discovered', 'await
 const sameSet = (a: string[], b: string[]) =>
   JSON.stringify(a.map((x) => x.toLowerCase()).sort()) === JSON.stringify(b.map((x) => x.toLowerCase()).sort());
 
-/** The intake submission that put chain signature `s` on the transaction, if this intake submitted it. */
-const submissionOf = (s: ChainSignature, subs: IntakeSubmission[]): IntakeSubmission | undefined =>
-  subs.find((x) => x.keyHash.toLowerCase() === s.publicKeyHash.toLowerCase() && x.vote === voteOf(s) && sameSet(x.delegators, s.delegators));
+/** Is `x` a submission of this very vote: the same key, page, path and vote? */
+const sameVote = (x: IntakeSubmission, s: ChainSignature): boolean =>
+  x.keyHash.toLowerCase() === s.publicKeyHash.toLowerCase() && x.vote === voteOf(s) && !!s.signer && norm(x.page) === norm(s.signer) && sameSet(x.delegators, s.delegators);
+
+/**
+ * The intake submissions that can have put chain signature `s` on the transaction. One key can give the same vote twice, so its timestamp decides; only for a
+ * submission of an older signer, which kept none, are there several candidates.
+ */
+export const submissionsOf = (s: ChainSignature, subs: IntakeSubmission[]): IntakeSubmission[] => {
+  const same = subs.filter((x) => sameVote(x, s));
+  const exact = same.filter((x) => x.timestamp !== undefined && x.timestamp === s.timestamp);
+  return exact.length ? exact : same.filter((x) => x.timestamp === undefined);
+};
 
 /** Does chain signature `s` reach `authority` (made on it directly, or delegated through it as the outermost delegator)? */
 const reaches = (s: ChainSignature, authority: string) =>
   s.delegators.length ? norm(s.delegators[0]!) === norm(authority) : !!s.signer && norm(s.signer) === norm(authority);
 
 /**
- * When did THIS intake send the signature that completed `authority`'s threshold for `vote`? Determined by replaying
- * the chain's signature set in this intake's submission order: the earliest submission at which the signatures sent up
- * to then reach the threshold (delegate books counted exactly as `countedSignatures` counts them).
+ * When did THIS intake send the signature that completed `authority`'s vote? The latest of the signatures that the vote rests on (`Tally.decisive`).
  *
- * Every signature reaching the authority with that vote must be one this intake submitted; otherwise the order in which
- * they arrived is not known here and `undefined` is returned (the receipt then states no relay time rather than a
- * wrong one).
+ * Every signature reaching the authority with that vote must be one this intake submitted, and be told apart from its key's others; otherwise the order in
+ * which they arrived is not known here and `undefined` is returned (the receipt then states no relay time rather than a wrong one).
  */
-async function completingSubmission(sigs: TxSignatures, authority: string, st: PageState, vote: CountedVote, needed: number, subs: IntakeSubmission[], readPage: ReadPage): Promise<IntakeSubmission | undefined> {
+function completingSubmission(sigs: TxSignatures, authority: string, vote: CountedVote, restsOn: ChainSignature[], subs: IntakeSubmission[]): IntakeSubmission | undefined {
   const relevant = sigs.signatures.filter((s) => reaches(s, authority) && voteOf(s) === vote);
-  const mine = relevant.map((s) => ({ s, sub: submissionOf(s, subs) }));
-  if (mine.some((m) => !m.sub)) return undefined;
-  const order = [...mine].sort((a, b) => a.sub!.submittedAt - b.sub!.submittedAt);
-  for (let i = 0; i < order.length; i++) {
-    const sentBy = new Set(order.slice(0, i + 1).map((m) => m.s));
-    const subset: TxSignatures = { ...sigs, signatures: sigs.signatures.filter((s) => !relevant.includes(s) || sentBy.has(s)) };
-    const counted = await countedSignatures(subset, authority, st, readPage);
-    if (counted.filter((c) => c.vote === vote).length >= needed) return order[i]!.sub;
-  }
-  return undefined;
+  if (relevant.some((s) => submissionsOf(s, subs).length !== 1)) return undefined;
+  return restsOn.map((s) => submissionsOf(s, subs)[0]!).sort((a, b) => a.submittedAt - b.submittedAt).at(-1);
 }
 
 async function withLock<T>(d: PersonalPathDeps, key: string, fn: () => Promise<T>): Promise<T | 'locked'> {
@@ -354,13 +409,13 @@ async function advanceOne(d: PersonalPathDeps, r: LandedOfficerSignature, key: s
   const readPage: ReadPage = (pg) => { const k = norm(pg); if (!pageCache.has(k)) pageCache.set(k, d.readPage!(pg)); return pageCache.get(k)!; };
 
   const unread: string[] = [];
-  const counted = await countedSignatures(sigs, r.authority, st, readPage, unread);
+  const { counted, cast: vote, decisive: restsOn } = await tallyPage(sigs, r.authority, st, readPage, unread);
   if (unread.length) d.logger?.warn({ tx: r.txHash, authority: r.authority, unread }, 'personal path: some delegate seats could not be counted from the chain; they do not count');
   const approvals = counted.filter((s) => s.vote === 'approve');
   const rejections = counted.filter((s) => s.vote === 'reject');
   const accept = st.threshold;
   const reject = st.rejectThreshold || st.threshold;
-  const cast: CountedVote | undefined = approvals.length >= accept ? 'approve' : rejections.length >= reject ? 'reject' : undefined;
+  const cast = vote === 'abstain' ? undefined : vote;
 
   if (!cast) {
     if (JSON.stringify(counted) === JSON.stringify(req.humanSignatures ?? [])) return req;
@@ -378,7 +433,7 @@ async function advanceOne(d: PersonalPathDeps, r: LandedOfficerSignature, key: s
   const first = decisive[0]!;
   // The page a decisive signature's key sits on (the signature's own signer), so `signedBy` can be compared with a page entry.
   const firstSig = sigs.signatures.find((s) => s.publicKeyHash.toLowerCase() === first.publicKeyHash && voteOf(s) === first.vote && sameSet(s.delegators, first.delegators));
-  const completing = await completingSubmission(sigs, r.authority, st, cast, cast === 'approve' ? accept : reject, r.submissions, readPage);
+  const completing = completingSubmission(sigs, r.authority, cast, restsOn, r.submissions);
   if (!completing) {
     d.logger?.warn({ tx: r.txHash, authority: r.authority, cast }, 'personal path: the threshold is met but not every signature that met it was submitted by this intake; the receipt records no relay time');
   }

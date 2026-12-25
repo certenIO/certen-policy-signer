@@ -35,7 +35,7 @@ export async function buildDecoders(cfg: Config, logger: Logger): Promise<Decode
   });
 }
 
-export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger, judgeKernel: KernelJudge | 'no-policy-engine'): OfficerIntake {
+export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger, judgeKernel: KernelJudge | 'no-policy-engine', refreshDisplay?: (txHash: string) => Promise<void>): OfficerIntake {
   return createOfficerIntake({
     humanPages: cfg.officer_intake.human_pages,
     chain: accumulate,
@@ -48,6 +48,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
     labels: cfg.decoders.labels,
     ...(judgeKernel === 'no-policy-engine' ? {} : { judgeKernel }),
+    ...(refreshDisplay ? { refreshDisplay } : {}),
     landedTimeoutMs: cfg.officer_intake.landed_timeout_ms,
     // G-69: a landed personal signature advances a human-only seat's request -- counted against the page's
     // thresholds from the chain, never ended on one signature alone.

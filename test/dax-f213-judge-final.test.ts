@@ -8,6 +8,7 @@
  * internal/core/execute/v2/block/msg_signature_request.go:136-142 -> internal/database/signatures.go:87-99), whatever the transaction's state,
  * and the chain is append-only, so the entry outlives the transaction being final. The poller reads that chain forward from a persisted cursor.
  */
+import type { AccumulateClient } from '../src/accumulate/client.js';
 import { describe, it, expect } from 'vitest';
 import pino from 'pino';
 import { MockAccumulateClient, type TxSignatures } from '../src/accumulate/client.js';
@@ -91,6 +92,17 @@ describe('DAX-F213: a seat judges a transaction another authority made final bef
     expect(rc?.signatureHash).toBeUndefined();
     // the policy request the decision was asked on is the normal one
     expect(policy.calls[0]!.txHash).toBe(TX);
+  });
+
+  it('names the books whose own votes made it final: a reject of a person whose book had already accepted is not one', async () => {
+    for (const vote of ['reject', 'abstain'] as const) {
+      const { acc, store, orch } = rig(new MockPolicyClient({ decision: 'deny', reason: MISMATCH }));
+      rejectedByPayer(acc);
+      const v = (authority: string, x: 'accept' | 'reject' | 'abstain', delegators: string[] = []) => ({ origin: `${authority}/1`, authority, delegators, vote: x, historical: true });
+      (acc as unknown as AccumulateClient).getAuthoritySignatures = async () => ({ delivered: false, votes: [v(PAYER_BOOK, 'accept'), v('acc://fict-third.acme/book', vote), v('acc://fict-below.acme/book', 'reject', [SEAT_PAGE])] });
+      await orch.handle({ txHash: TX, signerUrl: SEAT_PAGE, principal: PRINCIPAL });
+      expect((await store.getReceipt(TX))?.voteNotSubmitted?.finalBy).toEqual(['acc://fict-third.acme/book']);
+    }
   });
 
   it('an approval of an executed transaction is recorded as an approval whose vote was not submitted, never as signed', async () => {

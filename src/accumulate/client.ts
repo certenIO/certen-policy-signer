@@ -104,6 +104,9 @@ export interface ChainSignature {
   signer?: string;
   /** The vote the signature casts, as the record says (absent there = accept = `approve`). */
   vote?: 'approve' | 'reject' | 'abstain';
+  /** The timestamp and the page version the signature was made with. Every signature of a key has a later timestamp than the one before. */
+  timestamp?: number;
+  signerVersion?: number;
 }
 
 /**

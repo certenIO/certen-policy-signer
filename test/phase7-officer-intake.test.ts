@@ -135,7 +135,7 @@ class FakeChain implements IntakeChain {
   /** A client whose separate `body` member differs from the transaction it returns (VR C11 T-10: only the checked transaction is read). */
   bodyMember = new Map<string, unknown>();
   submitted: any[] = [];
-  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain' }>>();
+  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain'; timestamp?: number; signerVersion?: number }>>();
   land = true;
   readPage = async (page: string): Promise<PageState> => {
     const p = this.pages.get(page.toLowerCase());
@@ -166,7 +166,7 @@ class FakeChain implements IntakeChain {
     if (t0?.header?.initiator && !this.pending.has(hash)) { const { principal: _p, ...header } = JSON.parse(JSON.stringify(t0.header)); this.pending.set(hash, { principal: String(t0.header.principal), body: JSON.parse(JSON.stringify(t0.body)), header }); }
     if (this.land) {
       const list = this.sigs.get(hash) ?? [];
-      list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators, hops, signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
+      list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators, hops, signer: String(s.signer), timestamp: Number(s.timestamp), signerVersion: Number(s.signerVersion), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
       this.sigs.set(hash, list);
     }
     return { ok: true };

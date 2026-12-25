@@ -83,7 +83,7 @@ class FakeAcc {
     while (s.type === 'delegated') { delegators.push(String(s.delegator)); s = s.signature; }
     const hash = String(s.transactionHash);
     const list = this.sigs.get(hash) ?? [];
-    list.push({ type: s.type, publicKeyHash: bytesToHex(sha(hexToBytes(s.publicKey))), delegators, hops: [...delegators].reverse(), signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
+    list.push({ type: s.type, publicKeyHash: bytesToHex(sha(hexToBytes(s.publicKey))), delegators, hops: [...delegators].reverse(), signer: String(s.signer), timestamp: Number(s.timestamp), signerVersion: Number(s.signerVersion), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
     this.sigs.set(hash, list);
     return { ok: true };
   }
