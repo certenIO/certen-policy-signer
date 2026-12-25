@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
 import { loadConfig, computeConfigVersion } from '../src/config.js';
-import { createRelayClientsHandler, RelayClientsDeps } from '../src/relay-clients.js';
+import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps } from '../src/relay-clients.js';
 import { LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
 import { createServer } from '../src/server.js';
 import type { KeyPageOp, KeyPageResult } from '../src/ops/keypage.js';
@@ -143,9 +143,14 @@ const upstreamCalls: string[] = [];
 const gw = http.createServer((req, res) => {
   upstreamCalls.push(`gw ${req.url}`);
   if (req.headers['x-api-key'] !== GW_KEY) { res.writeHead(401); return res.end('{}'); }
+  if (gwSays) { res.writeHead(gwSays.status, { 'content-type': 'application/json' }); return res.end(gwSays.body); }
+  gwHeaders = req.headers;
   res.writeHead(200, { 'content-type': 'application/json' });
   res.end(JSON.stringify({ path: req.url }));
 });
+/** VR C11: what the gateway answers instead, and the headers it was sent last. */
+let gwSays: { status: number; body: string } | undefined;
+let gwHeaders: http.IncomingHttpHeaders = {};
 let rpcError: Record<string, unknown> | undefined;
 /** VR C11, G2: what the node answers by method, or `method tag`; null is a JSON-RPC error. */
 let rpcSays: Record<string, unknown> | undefined;
@@ -277,6 +282,56 @@ describe('relay clients: routes', () => {
     expect((await call(port, 'GET', `/relay/proof/${UUIDV}/bundle`, C)).json).toEqual({ path: `/v1/proof/${UUIDV}/bundle` });
     expect((await call(port, 'GET', `/relay/tx/${HASH}/receipt`, C)).json).toEqual({ path: `/v1/proof/tx/${HASH}/receipt` });
     expect(JSON.stringify(p.json)).not.toContain(GW_KEY);
+  });
+
+  describe('GET /relay/transaction/:id/evidence', () => {
+    const at = `/relay/transaction/${UUIDV}/evidence`;
+    afterEach(() => { gwSays = undefined; });
+    it('asks the exact gateway path with this signer\'s own key; no query, header or name of the caller goes on', async () => {
+      const r = await call(port, 'GET', `${at.replace(UUIDV, UUIDV.toUpperCase())}?org=other&path=/v1/keys`, { ...C, 'x-org-id': 'other', authorization: 'Bearer x' });
+      expect(r).toEqual({ status: 200, json: { path: `/v1/transaction/${UUIDV}/evidence` } });
+      expect(gwHeaders['x-api-key']).toBe(GW_KEY);
+      for (const h of ['x-org-id', 'authorization', 'x-relay-client']) expect(gwHeaders[h]).toBeUndefined();
+    });
+    it('needs the client scope proof and GET', async () => {
+      expect((await call(port, 'GET', at, T)).status).toBe(403);
+      expect((await call(port, 'GET', at, { ...C, 'x-api-key': TREASURY_KEY })).status).toBe(401);
+      for (const m of ['POST', 'PUT', 'DELETE', 'HEAD']) expect((await call(port, m, at, C)).status).toBe(405);
+      expect(upstreamCalls).toEqual([]);
+    });
+    it('a bad id, or a longer path, is asked of nobody', async () => {
+      for (const id of ['not-a-uuid', `${UUIDV}0`, `${UUIDV}%2F..%2Fkeys`, '..', `${UUIDV}%3Fx`]) expect((await call(port, 'GET', `/relay/transaction/${id}/evidence`, C)).status, id).toBeGreaterThanOrEqual(400);
+      expect((await call(port, 'GET', `${at}/${'ab'.repeat(32)}`, C)).status).toBe(404);
+      expect((await call(port, 'GET', `/relay/transaction/${UUIDV}`, C)).status).toBe(404);
+      expect(upstreamCalls).toEqual([]);
+    });
+    it('a payment of another organisation is the gateway\'s 404, and a key without the scope its 403', async () => {
+      for (const [status, code] of [[404, 'KERNEL_EVIDENCE_NOT_FOUND'], [403, 'FORBIDDEN']] as const) {
+        gwSays = { status, body: JSON.stringify({ code }) };
+        expect(await call(port, 'GET', at, C)).toEqual({ status, json: { code } });
+      }
+    });
+    it('an answer over the limit is dropped; one of exactly the limit is passed on', async () => {
+      const sized = (n: number) => JSON.stringify({ x: 'a'.repeat(n - 8) });
+      expect(sized(100)).toHaveLength(100);
+      gwSays = { status: 200, body: sized(EVIDENCE_LIST_MAX_BYTES + 1) };
+      expect(await call(port, 'GET', at, C)).toEqual({ status: 502, json: { error: 'upstream response too large' } });
+      gwSays = { status: 200, body: sized(EVIDENCE_LIST_MAX_BYTES) };
+      expect((await call(port, 'GET', at, C)).status).toBe(200);
+    });
+    it('a gateway that is down, too slow, or not there: 502 and 503, by name', async () => {
+      const serve = async (gateway: RelayClientsDeps['gateway'], timeoutMs?: number) => {
+        const h = createRelayClientsHandler({ clients: [{ name: 'compliance-decision', key: COMPLIANCE_KEY, scopes: ['proof'] }], reservedKeys: [], query: async () => { throw new Error('no'); }, evm: [], getPolicyRequest: async () => undefined, pages: () => [], logger: silent, ...(gateway ? { gateway } : {}), ...(timeoutMs ? { timeoutMs } : {}) } as RelayClientsDeps);
+        const s = createServer({ relayClients: h, orchestrator: {} as any, store: {} as any, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+        try { return await call(await listen(s), 'GET', at, C); } finally { s.close(); }
+      };
+      const slow = http.createServer((_q, res) => { res.writeHead(200, { 'content-type': 'application/json' }); res.write('{"x":'); }); // never ends
+      const slowPort = await listen(slow);
+      expect(await serve({ url: 'http://127.0.0.1:1', apiKey: GW_KEY })).toEqual({ status: 502, json: { error: 'upstream unreachable' } });
+      expect(await serve({ url: `http://127.0.0.1:${slowPort}`, apiKey: GW_KEY }, 200)).toEqual({ status: 502, json: { error: 'upstream unreachable' } });
+      expect(await serve(undefined)).toEqual({ status: 503, json: { error: 'relay gateway not configured' } });
+      slow.closeAllConnections(); slow.close();
+    });
   });
 
   it('validates params: hash, uuid, principal', async () => {

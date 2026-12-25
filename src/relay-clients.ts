@@ -93,6 +93,8 @@ function sendRefusal(res: http.ServerResponse, refusal: KeyPageRefusal, txids: s
 const CHAIN_ROUTE = new RegExp('^/relay/(data|authorities|history|keybook|chainlen)/([^/]+)$');
 const GOV_TYPES = new Set(['add-key', 'remove-key', 'set-threshold', 'set-reject-threshold', 'add-delegate', 'remove-delegate']);
 const MAX_GOV_OPS = 10;
+/** A list of hashes and names, a few KB for a leg; the files themselves are not relayed. */
+export const EVIDENCE_LIST_MAX_BYTES = 256 * 1024;
 const sameUrl = (a: string, b: string) => a.toLowerCase().replace(/\/+$/, '') === b.toLowerCase().replace(/\/+$/, '');
 const accUrlOk = (u: unknown): u is string => typeof u === 'string' && ACC_URL.test(u) && !DOT_SEGMENT.test(u.slice(6));
 
@@ -157,11 +159,11 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
   };
   const DUMMY = 'x'.repeat(32);
 
-  async function gatewayGet(res: http.ServerResponse, path: string) {
+  async function gatewayGet(res: http.ServerResponse, path: string, maxBytes?: number) {
     if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
     const out = await upstream(d.gateway.url.replace(/\/+$/, '') + path, {
       method: 'GET', headers: { accept: 'application/json', 'x-api-key': d.gateway.apiKey },
-    });
+    }, maxBytes);
     if ('error' in out) return send(res, 502, { error: out.error });
     return send(res, out.status, out.body);
   }
@@ -226,6 +228,14 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
       if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
       return gatewayGet(res, `/v1/proof/${m[1].toLowerCase()}/bundle`);
+    }
+    // GET /relay/transaction/:id/evidence  VR C11: the evidence list of a kernel payment, with who approved it. The gateway answers for the organisation of
+    // this signer's own key only (404 for any other payment), and wants `transaction:read` of that key (403 without). Nothing of the caller is passed on.
+    if ((m = /^\/relay\/transaction\/([^/]+)\/evidence$/.exec(path))) {
+      if (!need('proof')) return send(res, 403, { error: 'forbidden: scope proof required' });
+      if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
+      return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}/evidence`, EVIDENCE_LIST_MAX_BYTES);
     }
     // GET /relay/tx/:hash/signatures?principal=<acc url>
     if ((m = /^\/relay\/tx\/([^/]+)\/signatures$/.exec(path))) {

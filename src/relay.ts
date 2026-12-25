@@ -101,16 +101,16 @@ export const GATEWAY_ROUTES: readonly GatewayRoute[] = [
   { re: /^\/v1\/relay\/gateway\/transaction\/([^/]+)$/, param: 'uuid', to: (p) => `/v1/transaction/${p}` },
 ];
 
-export type Upstream = (url: string, init: RequestInit) => Promise<{ status: number; body: unknown } | { error: string }>;
+export type Upstream = (url: string, init: RequestInit, maxBytes?: number) => Promise<{ status: number; body: unknown } | { error: string }>;
 
 /**
  * The one way the relay reaches an upstream: no redirects followed, a timeout, JSON only, and a response
- * that echoes the gateway api key is withheld. Shared by the hub relay and the decision-service relay.
+ * that echoes the gateway api key is withheld. With `maxBytes`, a longer answer is dropped while it is read. Shared by the hub relay and the decision-service relay.
  */
 export function makeUpstream(d: { fetchImpl?: typeof fetch; timeoutMs?: number; logger: Logger; gatewayApiKey?: string }): Upstream {
   const doFetch = d.fetchImpl ?? fetch;
   const timeoutMs = d.timeoutMs ?? 15_000;
-  return async (url, init) => {
+  return async (url, init, maxBytes) => {
     let r: Response;
     try {
       r = await doFetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) });
@@ -120,7 +120,23 @@ export function makeUpstream(d: { fetchImpl?: typeof fetch; timeoutMs?: number; 
       return { error: 'upstream unreachable' };
     }
     if (r.status >= 300 && r.status < 400) return { error: 'upstream redirected; not followed' };
-    const text = await r.text();
+    let text: string;
+    try {
+      if (maxBytes === undefined) text = await r.text();
+      else {
+        const parts: Uint8Array[] = [];
+        let size = 0;
+        for await (const part of (r.body ?? []) as AsyncIterable<Uint8Array>) {
+          size += part.length;
+          if (size > maxBytes) return { error: 'upstream response too large' };
+          parts.push(part);
+        }
+        text = Buffer.concat(parts).toString('utf8');
+      }
+    } catch (e) {
+      d.logger.warn({ err: (e as Error).name }, 'relay: upstream broke off');
+      return { error: 'upstream unreachable' };
+    }
     if (d.gatewayApiKey && text.includes(d.gatewayApiKey)) return { error: 'upstream response withheld' };
     if (text === '') return { status: r.status, body: null };
     try { return { status: r.status, body: JSON.parse(text) }; }

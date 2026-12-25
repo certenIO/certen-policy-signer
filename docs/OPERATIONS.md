@@ -436,6 +436,7 @@ admin key does not open these routes and a client key does not open the admin ro
 |---|---|---|
 | `GET /relay/proof/tx/:hash` | proof | gateway `/v1/proof/tx/:hash` |
 | `GET /relay/proof/:id/bundle` | proof | gateway `/v1/proof/:id/bundle` |
+| `GET /relay/transaction/:id/evidence` | proof | gateway `/v1/transaction/:id/evidence`: the evidence list of a kernel payment of the signer's own organisation, with who approved it. The gateway key of this signer needs the scope `transaction:read` for it; without it the gateway's 403 is passed on. At most 256 KiB (502 above) |
 | `GET /relay/tx/:hash/signatures?principal=<acc url>` | tx | `{ txid, status, header, bodyType, signatures:[{signer, book, vote, keyHash?, delegators}] }` |
 | `GET /relay/tx/:hash/receipt` | tx | gateway `/v1/proof/tx/:hash/receipt` |
 | `POST /relay/evm/:chainId/call` `{to, data}` | tx | `{ result }` of `eth_call` on a `relay.evm` chain; with an empty `result` also `at: { block, time, code }`: the newest block of that node, where the call was empty again, and whether the contract has code there (left out when the node could not say); 502 with `reverted: true` when the contract refused the call |
@@ -452,7 +453,8 @@ the three CERTEN data accounts (certen-grants, certen-subjects, certen-acceptanc
 book URL (not a page). A fact the node cannot give is 502 `unreadable`. The answers are pinned against copies of the Console's strict parsers
 (`test/binding-console-contract.test.ts`).
 
-The gateway is `relay.gateway`, else the top-level `gateway` block. Governance operations are the typed
+The gateway is `relay.gateway`, else the top-level `gateway` block. Its key needs `proof:read` for the proof routes and the receipt, and `transaction:read`
+only for `/relay/transaction/:id/evidence`; without the second the Console shows "not available" for who approved a kernel payment, and all else works. Governance operations are the typed
 `add-key`, `remove-key`, `set-threshold`, `add-delegate`, `remove-delegate` (1–10 per call, applied in order
 through the same path as `POST /v1/admin/key-page`), and only for a page in this signer's keyring (else 403).
 `status` is `confirmed`, `awaiting_consent` (a delegate must still sign, or the page needs more than one
