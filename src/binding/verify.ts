@@ -25,8 +25,10 @@ import { DecisionRetryHeld, NonceStore } from './nonces.js';
 import type { PinGate } from './pin-store.js';
 import type { RefusalReceipts } from './refusals.js';
 import { buildPresentedRequest, presentOptionsOf } from './request.js';
+import { kernelPresented, kernelRequestOf } from './kernel-request.js';
 import type { ResolvedTx } from '../types.js';
 import type { BindingWorld, ResolvedSubject } from './world.js';
+import type { KernelGrantChoice } from './kernel-actions.js';
 import type { EvaluationStats } from './read-cache.js';
 
 /** the ADI of an acc:// account URL (lower case), or null */
@@ -109,7 +111,10 @@ export async function verifyBinding(a: {
 
   // 1. the request, from the transaction about to be signed (built first so that a refusal, the pin gate's included, can name it: building reads
   //    nothing of the decision)
-  const built = buildPresentedRequest(tx, presentOptionsOf(rules));
+  // VR T-217: a payment from a kernel account is bound from its own entry (kernel-request.ts)
+  const kernel = kernelRequestOf(tx);
+  const built = kernel === undefined ? buildPresentedRequest(tx, presentOptionsOf(rules)) : kernelPresented(kernel, rules.allowRaw === true);
+  const control = kernel?.ok === true && kernel.binding.control;
   const rec = reply[DECISION_RECORD_MEMBER];
   const txHash = '0x' + tx.txHash.replace(/^0x/, '').toLowerCase();
   const requestHash = built.ok && built.value.legCount === 1 ? hashRequest(built.value.request) : '';
@@ -121,7 +126,8 @@ export async function verifyBinding(a: {
   const pin = runtime.pins.gate(rules.seat);
   if (!pin.ok) return refuse(rfacts, pin.reason, undefined, pin.cause);
   if (!built.ok) return refuse(rfacts, built.reason ?? 'presented_malformed', built.detail);
-  const { request, grantRef, grantRefHash, assertedSubject, principal } = built.value;
+  const { request, principal } = built.value;
+  let { grantRef, grantRefHash, assertedSubject } = built.value;
   // AGT-5 (finding AGT-F58, the signer's twin of the Console's AGT-F53): an intent that names NO subject, from an account of an ADI other than the
   // configured grantor (an agent paying from its own key-less account), is claimed for that payer ADI: the transaction principal, which Accumulate
   // authenticated. The claim is still resolved ONLY through the grantor's registry and the subject's acceptance (the world), and the core still
@@ -131,6 +137,21 @@ export async function verifyBinding(a: {
   // DAX-F126: a seat with no configured grantor takes the PAYER's Grants (the Console's default, engine.ts grantorAdi = payerAdi)
   const grantorAdi = rules.grantorAdi ?? payerAdi ?? undefined;
   const grantorBook = rules.grantorAdi === undefined ? null : rules.grantorBook ?? null;
+  // VR T-217: its entry names no Grant and no subject: the Grant that names its account holds it, chosen as the decision service chooses it. A refusal to sign
+  // needs no Grant; an approval of a payment whose Grant is not known is not signed.
+  if (kernel?.ok && !control) {
+    let choice: KernelGrantChoice | undefined;
+    try {
+      if (grantorAdi !== undefined && (rules.grantorAdi === undefined || grantorBook !== null)) choice = await runtime.world?.kernelGrant?.({ grantorAdi, grantorBook, actions: kernel.binding.actions });
+    } catch (e) {
+      choice = { ok: false, reason: 'kernel_grants_unreadable', detail: (e as Error).message };
+    }
+    if (choice?.ok) {
+      grantRef = choice.grantRef;
+      grantRefHash = choice.grantRef?.grantHash ?? null;
+      if (choice.subject !== null && payerAdi !== null && payerAdi === grantorAdi?.toLowerCase()) assertedSubject = { adi: choice.subject, assertedBy: payerAdi };
+    } else if (reply['decision'] !== 'deny') return refuse(rfacts, 'grant_unverified', choice === undefined ? 'no_world_configured' : `${choice.reason} ${choice.detail}`);
+  }
   const claim = assertedSubject ?? (payerAdi !== null && grantorAdi !== undefined && payerAdi !== grantorAdi.toLowerCase() ? { adi: payerAdi, assertedBy: payerAdi } : null);
   // DE-76: a legCount other than 1 is refused by the core (multi_leg_unsupported) after the presented transaction is read, so a
   // multi-leg intent never reaches the world: the refusal is the first thing it gets
@@ -170,11 +191,12 @@ export async function verifyBinding(a: {
   }
 
   const base: Omit<BindingState, 'consumed'> = {
-    requireGrant: rules.requireGrant,
+    // VR T-217: no Grant can name a change of who controls the account (DE-114), and it is no call that nobody understands: people read it and decide it
+    requireGrant: rules.requireGrant && !control,
     grantHeadHash: head === null ? null : head.hash,
     grantHeadSubject: head === null ? null : { ...head.subject },
     expectedPolicyHash: pin.pin,
-    allowRaw: rules.allowRaw === true,
+    allowRaw: rules.allowRaw === true || control,
     authorizedApprovers: [...rules.authorizedApprovers],
     maxWindowSeconds: rules.maxWindowSeconds,
   };

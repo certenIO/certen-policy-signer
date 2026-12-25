@@ -4,3 +4,7 @@ src/core/** -text
 
 # Byte copies of the Console's sources, pinned by hash (test/support/console/PIN.json).
 test/support/console/** -text
+
+# VR T-217: one file and its vectors, held by this signer and by the approval console byte for byte (test/kernel-binding.test.ts).
+src/binding/kernel-actions.ts -text
+test/fixtures/kernel-binding/vectors.json -text

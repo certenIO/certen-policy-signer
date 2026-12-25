@@ -11,6 +11,11 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Added (VR T-217, a kernel payment at a seat that requires bound decisions)
+
+- Such a seat refused every payment from a kernel account (`binding_absent`). It now makes the binding from the bytes of the entry, as the approval console does (one file and one set of vectors in both), and finds the Grant that names the account by itself. An approval is signed only for that payment under that Grant; when the Grant cannot be told: `grant_unverified`. A change of who controls the account names no Grant. A call that cannot be valued is refused without `allowRaw`.
+- `GET /relay/authorities/:account` answers `{ authorities: [], absent: true }` when the node says that a CERTEN data account does not exist (before: an error). Upgrade the signer before or with the console.
+
 ### Added (VR T-203, how a kernel payment ended)
 
 - `POST /relay/evm/:chainId/execution` also finds the run of a kernel: `{ kernel, kind, transactionHash, fromBlock | fromTime }` gives the one transaction in which that kernel emitted `Executed` (or `ControlApplied`) for the Accumulate transaction, with the event's `leaf`. The question and the answer for a CertenAccount are unchanged.
