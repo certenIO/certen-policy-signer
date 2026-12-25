@@ -167,6 +167,8 @@ describe('the orchestrator keeps why a seat is holding', () => {
     const clock = { t: 1_800_000_000_000 };
     const p = pipeline(store, scripted([hold('waiting on sanctions-screen')]), clock);
     await p.handle();
+    // the node answers whose books voted: not this seat's
+    (p.acc as unknown as { getAuthoritySignatures: unknown }).getAuthoritySignatures = async () => ({ delivered: false, votes: [] });
     p.acc.pending.get(TX)!.expired = true;
     const r = await p.handle();
     expect(r.status).toBe('final'); // DAX-F213: the hold is recorded as this seat's judgement, the vote not submitted (was `expired`)

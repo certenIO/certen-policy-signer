@@ -423,6 +423,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       const old = tally.approvals.filter((c) => submissionsOf(c, sent).some(isOld));
       const known = !tally.unclear && tally.cast === book.vote;
       if (book.vote && book.vote !== 'approve') continue; // the network has the book's refusal: no approval of it can count
+      if (book.vote && !sameUrl(book.origin ?? '', page)) continue; // another page of the book gave the vote: it does not rest on an approval of this one
       // the network takes one vote of a book on a transaction: once it is given, nobody can approve again
       if (book.vote && (old.length || !known)) return { status: 409, body: { error: 'earlier_approval_final', reason: `what is shown for this payment has changed since ${page} approved it, and that vote is final on the network; this payment has to be refused and sent again` } };
       if (!known) {

@@ -18,7 +18,7 @@ import { WrapperRegistry, wrapperOwning } from './registry/wrappers.js';
 import { PageState } from './ops/rotate.js';
 import { checkKeyPageChange, KeyPageRefusal } from './ops/keypage-guard.js';
 import { finaliseHold, recordHold } from './store/pending-hold.js';
-import { advanceAwaitingHuman } from './officer/landed.js';
+import { advanceAwaitingHuman, endByPeoplesVote, sentByIntake } from './officer/landed.js';
 import { AuthorityVote } from './accumulate/client.js';
 import { WrapperCheck, targetsWrapper } from './delegation/wrapper.js';
 import { isAdiUrl } from './core/grant-profile.js';
@@ -728,6 +728,11 @@ export class Orchestrator {
       if (row?.decision && ['approved', 'denied', 'signing', 'error'].includes(row.status)) return this.closeDecidedFinal(ftx, key, row, final);
       // Held: the engine had not decided. Recorded as such, with the hold; not asked again (DAX-F100: one question, never one per poll).
       if (row?.pending) return this.closeHeldFinal(ftx, key, row, final, r.reason);
+      // Never answered by the engine, but this signer's people signed: their page's vote is what happened, not a decision taken now.
+      if (row && (await sentByIntake(store, ftx.txHash)).length) {
+        const ended = await this.endedByPeople(ftx, key, row);
+        if (ended) return ended;
+      }
       logger.info({ tx: ref.txHash, chainStatus: final.chainStatus, finalBy: final.finalBy }, 'transaction already final before this seat could vote; judging it (no vote will be submitted)');
     }
     const resolved = r.tx!;
@@ -1495,8 +1500,11 @@ export class Orchestrator {
   /**
    * DAX-F213: the engine had answered `pending` (held) and the transaction is final. The hold is this seat's judgement: recorded on a receipt
    * (its reason, no decision) with the vote as not submitted, and kept as history on the request (G-64).
+   * VR C11: unless the people of this seat's book voted: then it ends by their vote (`endedByPeople`).
    */
   private async closeHeldFinal(tx: ResolvedTx, key: string, row: SigningRequest, final: VoteNotSubmitted, how: string): Promise<SigningRequest> {
+    const ended = await this.endedByPeople(tx, key, row);
+    if (ended) return ended;
     const hold = row.pending!;
     this.d.logger.info({ tx: tx.txHash, hold: hold.reason, chainStatus: final.chainStatus, finalBy: final.finalBy },
       `held, and the transaction is final (${Orchestrator.finalWords(final)}); the hold is recorded, no vote submitted`);
@@ -1507,6 +1515,22 @@ export class Orchestrator {
       voteNotSubmitted: final,
     });
     return this.d.store.update(key, { status: 'final', principal: tx.account, lastError: undefined, ...finaliseHold(row, `gone:${how}`, this.now()) });
+  }
+
+  /**
+   * VR C11: the transaction is final and this seat had not decided. When the network records the vote of the seat's book, given by its people's page, the
+   * request ends by it (`signed` / `rejected`), as it does when their signature lands. When that cannot be read the request stays open and is read again at the
+   * next poll. Undefined: no such vote is on the record.
+   */
+  private async endedByPeople(tx: ResolvedTx, key: string, row: SigningRequest): Promise<SigningRequest | undefined> {
+    const { store, logger, accumulate, readPage } = this.d;
+    const getTxSignatures = accumulate.getTxSignatures?.bind(accumulate);
+    const getAuthoritySignatures = accumulate.getAuthoritySignatures?.bind(accumulate);
+    const r = await endByPeoplesVote({ store, logger, now: this.now, ...(readPage ? { readPage } : {}), ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}) }, { ...row, account: row.account || tx.account }, key, tx.txHash, tx.account);
+    if ('read' in r) return r.read;
+    if ('none' in r) return undefined;
+    logger.warn({ tx: tx.txHash, page: tx.signerUrl, why: r.unreadable }, "transaction final, but whether this seat's people voted cannot be read yet; nothing recorded, read again next poll");
+    return store.update(key, { lastError: `final_unconfirmed: ${r.unreadable}` });
   }
 
   /** DAX-F191: is a signature by any key this signer holds on the transaction's page on the transaction? `unknown` unless the chain answered. */

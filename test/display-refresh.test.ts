@@ -308,6 +308,16 @@ describe('a request that an older signer stored, waiting for a person', () => {
     expect((await s.prepare(cem, 'reject')).status).toBe(200);
   });
 
+  it('another page of the book gave the vote: an old approval that was one of two here made nothing, and is not blamed', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    expect(outcome(await s.prepare(ben))).toEqual([409, 'approval_asked_again']);
+    w.node.getAuthoritySignatures = async () => ({ delivered: false, votes: [{ origin: SEAT, authority: BOOK, delegators: [], vote: 'accept', historical: false }] });
+    expect((await s.prepare(ben)).status).toBe(200);
+  });
+
   it('an earlier approval on a page that has changed since: whether it counts is not known, and nobody guesses', async () => {
     const w = await waiting();
     await approvedOnOld(w.node, w.store, ann);
@@ -489,6 +499,88 @@ describe('a seat with a policy and people', () => {
     expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
     expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
     expect((await store.get(node.hash))?.status).toBe('signed');
+  });
+
+  /** The payment is final on the node: executed, or rejected. */
+  const ends = (node: Node, how: 'executed' | 'failed' = 'executed') => {
+    (node as unknown as { getPendingTx: unknown }).getPendingTx = async () => ({ found: true, [how]: true, status: how === 'executed' ? 'delivered' : 'rejected', principal: String(node.tx.header['principal']), body: node.tx.body, rawTransaction: structuredClone(node.tx) });
+  };
+  /** Two officers sign, both land, and the network has not written the vote of their book yet. */
+  async function bothLanded(store: Store, vote = 'approve') {
+    const node = new Node();
+    const s = await signer(node, store, { keyed: true });
+    await s.poll(SEAT);
+    node.votesShown = false;
+    for (const who of [ann, ben]) expect(outcome(await s.sign(who, vote))).toEqual([200, 'landed']);
+    expect((await store.get(node.hash))?.status).toBe('awaiting_policy');
+    return { node, s };
+  }
+
+  it('the poll finds the payment final before the landing is read again: it ends by the vote of the people\'s page, not as `final`', async () => {
+    for (const [vote, how, status] of [['approve', 'executed', 'signed'], ['reject', 'failed', 'rejected']] as const) {
+      const store = new MemoryStore();
+      const { node, s } = await bothLanded(store, vote);
+      node.votesShown = true; ends(node, how);
+      const asked = s.asked.length;
+      expect((await s.poll(SEAT)).status).toBe(status);
+      const rc = (await store.getReceipt(node.hash))!;
+      expect(rc).toMatchObject({ vote, signedBy: { page: PEOPLE }, policyEvidence: { personalSignature: { page: PEOPLE, vote, relayedBy: 'this-signer', completingKeyHash: ben.keyHash } } });
+      expect([rc.voteNotSubmitted, s.asked.length]).toEqual([undefined, asked]);
+      expect((await store.get(node.hash))?.pendingFinal?.outcome).toBe(`personal:${vote}`);
+    }
+  });
+
+  it('a restart between the landing and the vote: the new process ends it the same way, with the time the signature was sent', async () => {
+    const path = join(mkdtempSync(join(tmpdir(), 'c11-race-')), 'state.json');
+    const { node } = await bothLanded(new FileStore(path));
+    const store = new FileStore(path);
+    const again = await signer(node, store, { keyed: true });
+    node.votesShown = true; ends(node);
+    expect((await again.poll(SEAT)).status).toBe('signed');
+    const sent = (await store.listIntakeRecords('submission')).find((x) => x.keyHash === ben.keyHash)!;
+    expect(await store.getReceipt(node.hash)).toMatchObject({ vote: 'approve', submittedAt: sent.submittedAt });
+    expect(again.asked).toHaveLength(0);
+  });
+
+  it('the votes, the signatures or the page cannot be read: the request stays open without a receipt, and the next poll ends it', async () => {
+    for (const what of ['votes', 'signatures', 'page'] as const) {
+      const store = new MemoryStore();
+      const { node } = await bothLanded(store);
+      const s = await signer(node, store, { keyed: true });
+      node.votesShown = true; ends(node);
+      const real = { votes: node.getAuthoritySignatures.bind(node), signatures: node.getTxSignatures.bind(node), page: node.query.bind(node) };
+      const votes = await node.getAuthoritySignatures();
+      if (what === 'votes') node.getAuthoritySignatures = async () => ({ delivered: false, votes: [], unavailable: 'FICTIONAL node down' });
+      if (what === 'signatures') node.getTxSignatures = (async () => ({ status: '', delivered: false, signatures: [], unavailable: 'FICTIONAL node down' })) as never;
+      if (what === 'page') node.getAuthoritySignatures = async () => votes;
+      if (what === 'page') node.query = async (url) => { if (url === PEOPLE) throw new Error('FICTIONAL node down'); return real.page(url); };
+      expect(await s.poll(SEAT), what).toMatchObject({ status: 'awaiting_policy', lastError: expect.stringContaining('final_unconfirmed: ') });
+      expect(await store.getReceipt(node.hash)).toBeUndefined();
+      Object.assign(node, { getAuthoritySignatures: real.votes, getTxSignatures: real.signatures, query: real.page });
+      expect((await s.poll(SEAT)).status, what).toBe('signed');
+    }
+  });
+
+  it('near misses: no vote of the book, a vote of the seat\'s own page that no officer gave here, or an abstention: `final`, as before', async () => {
+    const vote = (origin: string, v: 'accept' | 'abstain') => [{ origin, authority: BOOK, delegators: [], vote: v, historical: true }];
+    for (const votes of [[], vote(SEAT, 'accept'), vote(PEOPLE, 'abstain')]) {
+      const [node, store] = [new Node(), new MemoryStore()];
+      const s = await signer(node, store, { keyed: true });
+      await s.poll(SEAT);
+      node.getAuthoritySignatures = async () => ({ delivered: true, votes });
+      ends(node);
+      expect((await s.poll(SEAT)).status).toBe('final');
+      expect(await store.getReceipt(node.hash)).toMatchObject({ voteNotSubmitted: { chainStatus: 'executed' } });
+    }
+  });
+
+  it('the engine never answered, and the people signed: their vote ends it, and the engine is not asked about a payment that is over', async () => {
+    const store = new MemoryStore();
+    const { node } = await bothLanded(store);
+    await store.update(node.hash, { pending: undefined });
+    const s = await signer(node, store, { keyed: true });
+    node.votesShown = true; ends(node);
+    expect([(await s.poll(SEAT)).status, s.asked.length]).toEqual(['signed', 0]);
   });
 
   it('a policy page that has voted, people on a page that no poll asks about: the display is made again when an officer looks, once, and is noted', async () => {

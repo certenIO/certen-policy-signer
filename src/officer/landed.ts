@@ -465,7 +465,31 @@ export async function advancePersonalPath(d: PersonalPathDeps, r: LandedOfficerS
   return out;
 }
 
-async function advanceOne(d: PersonalPathDeps, r: LandedOfficerSignature, key: string): Promise<SigningRequest | undefined> {
+/**
+ * The same for the poll that finds the transaction final before the landing's own reading saw the vote (or after a restart, which ends that reading). The
+ * caller holds the request's lock. `read`: the row, ended when the people's page voted; `none`: no vote of this seat's people is on the record; `unreadable`:
+ * the chain could not be read, so nothing is known and nothing may be recorded.
+ *
+ * The people's page is the page that the network names for the vote of the seat's book. The seat's own page counts only when this intake sent a signature for
+ * it: otherwise the vote there is not known to be a person's.
+ */
+export async function endByPeoplesVote(d: PersonalPathDeps, req: SigningRequest, key: string, txHash: string, principal: string): Promise<{ read: SigningRequest } | { none: true } | { unreadable: string }> {
+  const b = await bookVote(d.getAuthoritySignatures, txHash, principal, req.signerUrl);
+  if ('unreadable' in b) return { unreadable: b.unreadable };
+  if (!b.origin || !b.vote || b.vote === 'abstain') return { none: true };
+  const submissions = await sentByIntake(d.store, txHash);
+  if (norm(b.origin) === norm(req.signerUrl) && !submissions.some((s) => norm(s.delegators.at(-1) ?? s.page) === norm(b.origin!))) return { none: true };
+  if (!d.getTxSignatures || !d.readPage) return { unreadable: 'no chain or page reader is configured' };
+  const row = await advanceOne(d, { txHash, authority: b.origin, submissions }, key);
+  return row && !UNDECIDED.includes(row.status) ? { read: row } : { unreadable: row && untold(row.lastError) ? row.lastError! : 'the signatures or the page could not be read' };
+}
+
+/** The signatures that this signer's intake sent on a transaction, from its persisted state. */
+export async function sentByIntake(store: Store, txHash: string): Promise<IntakeSubmission[]> {
+  return ((await store.listIntakeRecords('submission')) as unknown as IntakeSubmission[]).filter((s) => s.txHash === txHash);
+}
+
+async function advanceOne(d: PersonalPathDeps, r: Pick<LandedOfficerSignature, 'txHash' | 'authority' | 'submissions'>, key: string): Promise<SigningRequest | undefined> {
   const req = await d.store.get(key);
   if (!req || !UNDECIDED.includes(req.status)) return req;
   const sigs = await d.getTxSignatures!(r.txHash, req.account || r.authority).catch(() => undefined);
@@ -545,7 +569,8 @@ const followStep = (tries: number) => (tries < 15 ? 1_000 : 5_000);
  * personal path (AGT-F130) are each advanced from the chain.
  *
  * The network writes the vote of a book a little after the signature that completed it. A human-only seat is polled, so its next poll sees the vote. A keyed
- * seat's request is advanced from here alone, so it is read again for a while; the officer's answer does not wait for it.
+ * seat's request is read again from here for a while; the officer's answer does not wait for it. When the transaction is final first, or this process is
+ * restarted, the poll ends the request by the same vote (`endByPeoplesVote`).
  */
 export function officerLandedHandler(d: PersonalPathDeps, follow: { forMs?: number; step?: (tries: number) => number } = {}): (r: LandedOfficerSignature) => Promise<void> {
   const waits = (rows: SigningRequest[]) => rows.some((q) => UNDECIDED.includes(q.status) && untold(q.lastError));

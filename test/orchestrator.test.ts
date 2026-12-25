@@ -156,6 +156,8 @@ describe('orchestrator pipeline', () => {
     await o.handle({ txHash: TX, signerUrl: SIGNER });
     expect(policy.calls.length).toBe(2); // the control: a live held request IS asked again every poll
 
+    // the node answers whose books voted: not this seat's
+    (d.acc as unknown as { getAuthoritySignatures: unknown }).getAuthoritySignatures = async () => ({ delivered: false, votes: [] });
     d.acc.pending.get(TX)!.failed = true; // the chain now says rejected
     const r = await o.handle({ txHash: TX, signerUrl: SIGNER });
     // DAX-F213: ended `final` with the hold as the seat's recorded judgement (was `expired`: a mislabel), the vote not submitted
