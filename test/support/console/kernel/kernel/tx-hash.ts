@@ -4,8 +4,9 @@
  * WHY. A signature is on a transaction HASH. A request that carries a transaction which does not hash to `txHash` shows something that would not be
  * signed, so nothing in it may be believed. The kernel reader hashes a kernel intent itself (read.ts); this is the same check for every other data write.
  *
- * The encoding is Accumulate's (pkg/types/encoding: field number, then the value, empty fields left out) and is held to vectors made by accumulate.js,
- * the library the signer hashes with (test/fixtures/kernel/data-write-hashes.json). A member this file does not know, or a value in another form than the
+ * The encoding is Accumulate's own (Go: protocol/types_gen.go, protocol/transaction_hash.go, pkg/types/encoding/writer.go: field number, then the value,
+ * empty fields left out), and is held to vectors made by that code and to transactions of the Kermit testnet (test/fixtures/kernel/data-write-hashes.json,
+ * scripts/data-write-hashes). Not to accumulate.js: its 0.12 writes a time without its sign, so vectors made with it had the hash of no transaction with a deadline. A member this file does not know, or a value in another form than the
  * node writes, has no hash here: it is refused, because the hash would not cover what a reader sees.
  *
  * TWO READINGS OF ONE HASH. The hash of an entry is a Merkle root without marks for leaves and nodes, and it does not cover the entry's type. So one
@@ -36,6 +37,14 @@ function uvarint(n: number): Buffer {
   while (v >= 0x80) { out.push((v % 128) | 0x80); v = Math.floor(v / 128); }
   out.push(v);
   return Buffer.from(out);
+}
+
+/** Accumulate's signed number (writer.go writeInt, binary.PutVarint): zigzag. A time is the only one in a data write. */
+const varint = (n: number): Buffer => uvarint(n >= 0 ? 2 * n : -2 * n - 1);
+/** An object inside another one (WriteValue). One that wrote no field is a single marker byte (writer.go Reset, EmptyObject). */
+function nested(field: number, fields: Uint8Array): Buffer[] {
+  const b = fields.length === 0 ? Buffer.from([0x80]) : Buffer.from(fields);
+  return [Buffer.from([field]), uvarint(b.length), b];
 }
 
 function only(o: Obj, known: readonly string[], where: string): void {
@@ -84,10 +93,10 @@ function header(h: Obj): Buffer {
     let inner = Buffer.alloc(0);
     if (!absent(at)) {
       const ms = typeof at === 'string' && /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.000)?Z$/.test(at) ? Date.parse(at) : Number.NaN;
-      if (Number.isNaN(ms) || ms < 0 || new Date(ms).toISOString().slice(0, 19) !== (at as string).slice(0, 19)) notCanonical('header.expire.atTime is not a time in whole seconds');
-      inner = Buffer.concat([Buffer.from([1]), uvarint(ms / 1000)]);
+      if (Number.isNaN(ms) || new Date(ms).toISOString().slice(0, 19) !== (at as string).slice(0, 19)) notCanonical('header.expire.atTime is not a time in whole seconds');
+      inner = Buffer.concat([Buffer.from([1]), varint(ms / 1000)]);
     }
-    parts.push(Buffer.from([5]), uvarint(inner.length), inner);
+    parts.push(...nested(5, inner));
   }
   if (!absent(h['holdUntil'])) {
     const u = isObj(h['holdUntil']) ? h['holdUntil'] : notCanonical('header.holdUntil is not an object');
@@ -95,7 +104,7 @@ function header(h: Obj): Buffer {
     const n = u['minorBlock'] ?? 0;
     if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) notCanonical('header.holdUntil.minorBlock is not a block number');
     const inner = n === 0 ? Buffer.alloc(0) : Buffer.concat([Buffer.from([1]), uvarint(n as number)]);
-    parts.push(Buffer.from([6]), uvarint(inner.length), inner);
+    parts.push(...nested(6, inner));
   }
   for (const [i, a] of list(h['authorities'], 'header.authorities').entries()) {
     const b = text(a, `header.authorities[${i}]`);
@@ -113,7 +122,8 @@ function entryHash(entry: unknown): Buffer {
     const two = (n: number): Buffer => (n > 0xffff ? notCanonical('an entry field is too long') : Buffer.from([n >> 8, n & 0xff]));
     const ext = Buffer.concat(list(entry['extIds'], 'entry.extIds').flatMap((x, i) => { const b = bytes(x, `entry.extIds[${i}]`); return [two(b.length), b]; }));
     const account = hash32(entry['accountId'], 'entry.accountId');
-    const data = Buffer.concat([Buffer.from([0]), account.length === 0 ? Buffer.alloc(32) : account, two(ext.length), ext, bytes(entry['data'], 'entry.data')]);
+    if (!account.some((x) => x !== 0)) notCanonical('entry.accountId names no account, and Accumulate cannot write such an entry');
+    const data = Buffer.concat([Buffer.from([0]), account, two(ext.length), ext, bytes(entry['data'], 'entry.data')]);
     return sha256(createHash('sha512').update(data).digest(), data);
   }
   if (type !== 'doubleHash' && type !== 'accumulate') return unknown(`the entry is of type ${JSON.stringify(String(type).slice(0, 60))}, which this console cannot hash`);

@@ -12,12 +12,13 @@
     }
   },
   "kernel": {
-    "commit": "3ef13a6bd316f105f259bb37f003bd56bdf5be24",
+    "commit": "6a67ae56351a60aa4c9f06f34a097b5b4c2c0711",
     "files": {
       "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
       "kernel/fact.ts": "4e3214aff65bfeebb0d2a71338e37f9047eee2d376b75a5b02e4c03b2cf0d0e0",
       "kernel/gate.ts": "7da0f0f4a67f8935f403b67c642d29e604814b0a7519b972002d631d4108bf5e",
       "kernel/old-signer.ts": "03f490db8af9f1d8a4b267aab48a4c438fde3afe932cfd9a67c6333c24bbf018",
+      "kernel/plain-text.ts": "4dcbb4b090d59d16a3b59b190f6ab9870d54a54d72f69a04ecb6b4274187463a",
       "kernel/read.ts": "dffebd8418aaaaa458435fb4d073ec68823b8a946410913712738842dcca4cfa",
       "kernel/release.ts": "8be2ed7693f176d7ad6eee90aeef3b46dc5b1aecae845d5d78c6442cc0852b3e",
       "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
@@ -33,8 +34,8 @@
       "kernel/sdk/midnight-address.ts": "bef9e85e751a5fed63ab41b3a90a3cf0426b414a2764c95ead8cfcf4ee81ad28",
       "kernel/sdk/random.ts": "b887fd2eca56b60ab6e76a0ddb840b1d4aebeacdbb8c6c0ac9b4bf214a04d71a",
       "kernel/sdk/sha256.ts": "24b11aef955710fbd68711829b7f85bf6c9475728145e1e7eb16aaaf681804af",
-      "kernel/tx-hash.ts": "691506186005ef499247d211d3a3f3eae1734e3f0406875e3a329082d886db9d",
-      "kernel/view.ts": "7fab727e1bf4a6cee76276f804a5dcc189fd489f4a2a39835ed8cbcc666740db",
+      "kernel/tx-hash.ts": "8e613186054cf175a60464bdd71c4abd42c291f604e7a707c5da491ff3fa85dd",
+      "kernel/view.ts": "af50022ab516466086bbde4544aa57f3f4ce0bd5c00770cc963b43765e3399c5",
       "mac.ts": "266d9f1c5200d6423eb69cea303b41327422e0cbe55e4b89d1e9286a955c5f2a",
       "policy/kernel-fact.ts": "ae5a8f5174b106d7be6b03b868dc6c6fb38636b7191d3e228cb320855bfad2cd",
       "policy/request-shape.ts": "43603aebe483dc08a820fc5089126834a99002408ad2b9f86f90ed47058e93f7",
