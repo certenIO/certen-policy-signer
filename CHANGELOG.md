@@ -11,6 +11,11 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+### Added (VR T-203, how a kernel payment ended)
+
+- `POST /relay/evm/:chainId/execution` also finds the run of a kernel: `{ kernel, kind, transactionHash, fromBlock | fromTime }` gives the one transaction in which that kernel emitted `Executed` (or `ControlApplied`) for the Accumulate transaction, with the event's `leaf`. The question and the answer for a CertenAccount are unchanged.
+- `GET /relay/transaction/:id` and `GET /relay/transaction/:id/evidence/:sha256` (client scope `proof`, read-only): where a kernel payment stands, and the entry of the Midnight attestors. Both need `transaction:read` on the signer's gateway key and are limited to 256 KiB.
+
 ### Added (VR C11, whom a kernel payment pays, and a last look before a device signs)
 
 - `targetKnown` is sent for a kernel intent too: true when every call target and every payee of every leg is pinned in `decoders.evm_abi` on its chain, false when one is not, absent when it could not be asked (a call its pin cannot read, or a Midnight leg). `unknownTargets` = `{ list, total }` names the first three. To make a payee known, pin its address; `abi: []` is enough.

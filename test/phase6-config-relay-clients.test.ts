@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import pino from 'pino';
 import { loadConfig, computeConfigVersion } from '../src/config.js';
 import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps } from '../src/relay-clients.js';
-import { LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
+import { KERNEL_EXECUTED_TOPIC, LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
 import { createServer } from '../src/server.js';
 import type { KeyPageOp, KeyPageResult } from '../src/ops/keypage.js';
 import { KeyPageGuardError } from '../src/ops/keypage-guard.js';
@@ -284,6 +284,39 @@ describe('relay clients: routes', () => {
     expect(JSON.stringify(p.json)).not.toContain(GW_KEY);
   });
 
+  // VR T-203: where a kernel payment stands, and the one small evidence file (the entry of the Midnight attestors)
+  describe('GET /relay/transaction/:id and /relay/transaction/:id/evidence/:sha256', () => {
+    const SHA = 'ab'.repeat(32);
+    const paths = [`/transaction/${UUIDV}`, `/transaction/${UUIDV}/evidence/${SHA}`];
+    afterEach(() => { gwSays = undefined; });
+    it('ask the exact gateway path with this signer\'s own key, and pass its answer on', async () => {
+      for (const p of paths) expect(await call(port, 'GET', `/relay${p.replace(UUIDV, UUIDV.toUpperCase())}?org=other`, C)).toEqual({ status: 200, json: { path: `/v1${p}` } });
+      gwSays = { status: 404, body: '{"code":"KERNEL_EVIDENCE_NOT_FOUND"}' };
+      for (const p of paths) expect(await call(port, 'GET', `/relay${p}`, C)).toEqual({ status: 404, json: { code: 'KERNEL_EVIDENCE_NOT_FOUND' } });
+    });
+    it('need the client scope proof and GET', async () => {
+      for (const p of paths) {
+        expect((await call(port, 'GET', `/relay${p}`, T)).status).toBe(403);
+        for (const m of ['POST', 'PUT', 'DELETE']) expect((await call(port, m, `/relay${p}`, C)).status).toBe(405);
+      }
+      expect(upstreamCalls).toEqual([]);
+    });
+    it('a bad id or a bad hash is asked of nobody, and an answer over the limit is dropped', async () => {
+      for (const p of ['/transaction/nope', `/transaction/nope/evidence/${SHA}`, `/transaction/${UUIDV}/evidence/${SHA.toUpperCase()}`, `/transaction/${UUIDV}/evidence/${SHA}0`, `/transaction/${UUIDV}/evidence/..`]) {
+        expect((await call(port, 'GET', `/relay${p}`, C)).status, p).toBeGreaterThanOrEqual(400);
+      }
+      expect(upstreamCalls).toEqual([]);
+      gwSays = { status: 200, body: JSON.stringify({ x: 'a'.repeat(EVIDENCE_LIST_MAX_BYTES) }) };
+      for (const p of paths) expect((await call(port, 'GET', `/relay${p}`, C)).status).toBe(502);
+    });
+    it('canonical JSON leaves the relay as the bytes that its hash names', async () => {
+      const file = '{"core":{"outcome":{"kind":1,"network":"6436001"}},"format":"certen-exec-result/1","module":"mn","signatures":[]}';
+      gwSays = { status: 200, body: file };
+      const r = await fetch(`http://127.0.0.1:${port}/relay${paths[1]}`, { headers: C });
+      expect(await r.text()).toBe(file);
+    });
+  });
+
   describe('GET /relay/transaction/:id/evidence', () => {
     const at = `/relay/transaction/${UUIDV}/evidence`;
     afterEach(() => { gwSays = undefined; });
@@ -301,8 +334,8 @@ describe('relay clients: routes', () => {
     });
     it('a bad id, or a longer path, is asked of nobody', async () => {
       for (const id of ['not-a-uuid', `${UUIDV}0`, `${UUIDV}%2F..%2Fkeys`, '..', `${UUIDV}%3Fx`]) expect((await call(port, 'GET', `/relay/transaction/${id}/evidence`, C)).status, id).toBeGreaterThanOrEqual(400);
-      expect((await call(port, 'GET', `${at}/${'ab'.repeat(32)}`, C)).status).toBe(404);
-      expect((await call(port, 'GET', `/relay/transaction/${UUIDV}`, C)).status).toBe(404);
+      expect((await call(port, 'GET', `${at}/${'ab'.repeat(32)}/x`, C)).status).toBe(404);
+      expect((await call(port, 'GET', `/relay/transaction/${UUIDV}/custody`, C)).status).toBe(404);
       expect(upstreamCalls).toEqual([]);
     });
     it('a payment of another organisation is the gateway\'s 404, and a key without the scope its 403', async () => {
@@ -403,6 +436,19 @@ describe('relay clients: routes', () => {
     expect((await call(port, 'POST', '/relay/evm/84532/call', C, JSON.stringify({ to: 'nope', data: '0x' }))).status).toBe(400);
     expect((await call(port, 'POST', '/relay/evm/84532/call', C, JSON.stringify({ to, data: '0x123' }))).status).toBe(400);
     expect((await call(port, 'GET', '/relay/evm/84532/call', C)).status).toBe(405);
+  });
+
+  it('evm execution of a kernel: the one Executed transaction, with its leaf; the two forms are not mixed (VR T-203)', async () => {
+    const q = { kernel: EXEC_ACCOUNT, kind: 'EXECUTE', transactionHash: EXEC_OP, fromBlock: 1200 };
+    const ask = (o: object, h = C) => call(port, 'POST', '/relay/evm/84532/execution', h, JSON.stringify(o));
+    rpcSays = { eth_blockNumber: '0x4b1', eth_getLogs: [{ address: EXEC_ACCOUNT, topics: [KERNEL_EXECUTED_TOPIC, EXEC_OP, '0x' + '00'.repeat(32)], data: '0x' + '1e'.repeat(32), transactionHash: EXEC_TX, blockNumber: '0x4b0' }], eth_getTransactionReceipt: { status: '0x1' } };
+    try {
+      expect(await ask(q)).toEqual({ status: 200, json: { found: true, txHash: EXEC_TX, blockNumber: 1200, scannedFrom: 1200, scannedTo: 1201, leaf: '0x' + '1e'.repeat(32) } });
+      upstreamCalls.length = 0;
+      for (const bad of [{ ...q, account: EXEC_ACCOUNT }, { ...q, operationId: EXEC_OP }, { ...q, kind: undefined }, { account: EXEC_ACCOUNT, operationId: EXEC_OP, kind: 'EXECUTE', fromBlock: 1 }, { ...q, fromTime: 1 }]) expect((await ask(bad)).status).toBe(400);
+      expect((await ask(q, T)).status).toBe(403);
+      expect(upstreamCalls).toEqual([]);
+    } finally { rpcSays = undefined; }
   });
 
   it('evm execution: the one LeafConsumed transaction of the operation on the account (scope tx), validated, unknown chain 404', async () => {

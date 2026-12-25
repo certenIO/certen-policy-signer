@@ -26,7 +26,7 @@ import type { PolicyRequest } from './types.js';
 import { Logger } from './logger.js';
 import type { CountedReader } from './binding/read-cache.js';
 import { relayAccountRoute } from './binding/relay-routes.js';
-import { ExecutionInputError, findExecution, rpcOver } from './binding/evm-execution.js';
+import { ExecutionInputError, findExecution, findKernelExecution, rpcOver } from './binding/evm-execution.js';
 
 export const RELAY_CLIENT_PREFIX = '/relay';
 export type RelayScope = 'proof' | 'tx' | 'pending' | 'governance' | 'chain' | 'pause';
@@ -93,7 +93,7 @@ function sendRefusal(res: http.ServerResponse, refusal: KeyPageRefusal, txids: s
 const CHAIN_ROUTE = new RegExp('^/relay/(data|authorities|history|keybook|chainlen)/([^/]+)$');
 const GOV_TYPES = new Set(['add-key', 'remove-key', 'set-threshold', 'set-reject-threshold', 'add-delegate', 'remove-delegate']);
 const MAX_GOV_OPS = 10;
-/** A list of hashes and names, a few KB for a leg; the files themselves are not relayed. */
+/** A list of hashes and names, a few KB for a leg. Also the limit of a payment's status and of the one small evidence file that is relayed, the Midnight entry. */
 export const EVIDENCE_LIST_MAX_BYTES = 256 * 1024;
 const sameUrl = (a: string, b: string) => a.toLowerCase().replace(/\/+$/, '') === b.toLowerCase().replace(/\/+$/, '');
 const accUrlOk = (u: unknown): u is string => typeof u === 'string' && ACC_URL.test(u) && !DOT_SEGMENT.test(u.slice(6));
@@ -237,6 +237,22 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
       return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}/evidence`, EVIDENCE_LIST_MAX_BYTES);
     }
+    // GET /relay/transaction/:id  VR T-203: where a kernel payment stands, leg by leg, as the gateway states it. Same key, same organisation, same limit.
+    if ((m = /^\/relay\/transaction\/([^/]+)$/.exec(path))) {
+      if (!need('proof')) return send(res, 403, { error: 'forbidden: scope proof required' });
+      if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
+      return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}`, EVIDENCE_LIST_MAX_BYTES);
+    }
+    // GET /relay/transaction/:id/evidence/:sha256  VR T-203: one evidence file that is canonical JSON and small: the entry of the Midnight attestors. It is
+    // written out again from what was read, which for canonical JSON is the same bytes: the asker hashes them. A larger file, or one that is no JSON, is 502.
+    if ((m = /^\/relay\/transaction\/([^/]+)\/evidence\/([^/]+)$/.exec(path))) {
+      if (!need('proof')) return send(res, 403, { error: 'forbidden: scope proof required' });
+      if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
+      if (!/^[0-9a-f]{64}$/.test(m[2])) return send(res, 400, { error: 'the file is named by its SHA-256, 64 lowercase hex characters' });
+      return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}/evidence/${m[2]}`, EVIDENCE_LIST_MAX_BYTES);
+    }
     // GET /relay/tx/:hash/signatures?principal=<acc url>
     if ((m = /^\/relay\/tx\/([^/]+)\/signatures$/.exec(path))) {
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
@@ -307,6 +323,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
     }
     // POST /relay/evm/:chainId/execution  { account, operationId, fromBlock | fromTime } - read only (AGT scene-verify-9, EVIDENCE-AGT section 1): the ONE
     // transaction in which the account emitted LeafConsumed for this operation id, and whose receipt succeeded (src/binding/evm-execution.ts)
+    // or { kernel, kind, transactionHash, fromBlock | fromTime } (VR T-203): the one in which the kernel ran this Accumulate transaction, with its leaf
     if ((m = /^\/relay\/evm\/([^/]+)\/execution$/.exec(path))) {
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
@@ -315,12 +332,17 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
       const raw = await readCapped(req, 16 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
-      let b: { account?: unknown; operationId?: unknown; fromBlock?: unknown; fromTime?: unknown };
+      let b: { account?: unknown; operationId?: unknown; kernel?: unknown; kind?: unknown; transactionHash?: unknown; fromBlock?: unknown; fromTime?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (b === null || typeof b !== 'object' || Array.isArray(b)) return send(res, 400, { error: 'body must be a JSON object' });
       const rpc = rpcOver((body) => upstream(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
+      const start = { ...(b.fromBlock !== undefined ? { fromBlock: b.fromBlock as number } : {}), ...(b.fromTime !== undefined ? { fromTime: b.fromTime as number } : {}) };
       try {
-        const answer = await findExecution(rpc, { account: b.account as string, operationId: b.operationId as string, ...(b.fromBlock !== undefined ? { fromBlock: b.fromBlock as number } : {}), ...(b.fromTime !== undefined ? { fromTime: b.fromTime as number } : {}) });
+        if (b.kernel !== undefined || b.kind !== undefined || b.transactionHash !== undefined) {
+          if (b.account !== undefined || b.operationId !== undefined) return send(res, 400, { error: 'give account and operationId, or kernel, kind and transactionHash, not both' });
+          return send(res, 200, await findKernelExecution(rpc, { kernel: b.kernel as string, kind: b.kind as 'EXECUTE', transactionHash: b.transactionHash as string, ...start }));
+        }
+        const answer = await findExecution(rpc, { account: b.account as string, operationId: b.operationId as string, ...start });
         return send(res, 200, answer);
       } catch (e) {
         if (e instanceof ExecutionInputError) return send(res, 400, { error: e.message });
