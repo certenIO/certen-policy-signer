@@ -5,6 +5,7 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { MAGIC, kernelTx, payPayload, writeOf } from './support/kernel-entry.js';
 import { hashOf } from './support/honest-tx.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
@@ -150,6 +151,7 @@ class FakeChain implements IntakeChain {
   }
   async getSignerInfo(page: string) { return { version: this.pages.get(page.toLowerCase())?.version ?? 1, lastUsedOn: 0 }; }
   async getTxSignatures(hash: string) { return { status: 'pending', delivered: false, signatures: this.sigs.get(hash) ?? [] }; }
+  async getAuthoritySignatures(hash: string) { return nodeVotes(this.sigs.get(hash) ?? [], this.readPage); }
   async submit(envelope: any) {
     this.submitted.push(envelope);
     let s = envelope.signatures[0];
@@ -241,7 +243,7 @@ beforeEach(async () => {
   intake = createOfficerIntake({
     humanPages: [HARBOR_P1, TREASURY_P1, ISSUANCE_P1, BOARD_P1], chain, readPage: chain.readPage,
     getPolicyRequest: (h) => store.getPolicyRequest(h), saveAwaiting: (pr) => store.savePolicyRequest(pr), landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
-    onLanded: async (r) => { await advanceAwaitingHuman({ store, getTxSignatures: (h, p) => chain.getTxSignatures(h), readPage: chain.readPage }, r.txHash, r.authority); },
+    onLanded: async (r) => { await advanceAwaitingHuman({ store, getTxSignatures: (h, p) => chain.getTxSignatures(h), getAuthoritySignatures: (h) => chain.getAuthoritySignatures(h), readPage: chain.readPage }, r.txHash, r.authority); },
   });
   awaitingOps.length = 0;
   const relayClients = createRelayClientsHandler({

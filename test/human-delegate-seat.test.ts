@@ -4,6 +4,7 @@
  * 2-of-3 delegate page used to count the whole seat and end the request `signed` while the chain had not executed.
  * All books, pages and keys are FICTIONAL.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { describe, expect, it } from 'vitest';
 import { advanceAwaitingHuman, countedSignatures, MAX_DELEGATION_DEPTH } from '../src/officer/landed.js';
 import { MemoryStore, humanRecordId } from '../src/store/store.js';
@@ -35,8 +36,9 @@ const readPage = async (p: string): Promise<PageState> => {
   if (!st) throw new Error(`FICTIONAL: no page ${p}`);
   return st;
 };
+let clock = 0;
 const viaDelegate = (keyHash: string, vote: 'approve' | 'reject' = 'approve'): ChainSignature =>
-  ({ type: 'ed25519', publicKeyHash: keyHash, delegators: [HUMAN], hops: [HUMAN], signer: DELEGATE_P1, vote });
+  ({ type: 'ed25519', publicKeyHash: keyHash, delegators: [HUMAN], hops: [HUMAN], signer: DELEGATE_P1, vote, timestamp: ++clock });
 const set = (...signatures: ChainSignature[]): TxSignatures => ({ status: 'pending', delivered: false, signatures });
 
 describe('a delegate seat counts only when the delegate book reached its own threshold', () => {
@@ -64,7 +66,7 @@ describe('a delegate seat counts only when the delegate book reached its own thr
     const twoLevel: PageState = page(2, [D[0]!], [INNER_BOOK]);
     const read = async (p: string) => (p === DELEGATE_P1 ? twoLevel : readPage(p));
     // Signed on the inner page, delegated through the delegate page, then through the human page.
-    const inner = (keyHash: string): ChainSignature => ({ type: 'ed25519', publicKeyHash: keyHash, delegators: [HUMAN, DELEGATE_P1], hops: [DELEGATE_P1, HUMAN], signer: INNER_P1, vote: 'approve' });
+    const inner = (keyHash: string): ChainSignature => ({ type: 'ed25519', publicKeyHash: keyHash, delegators: [HUMAN, DELEGATE_P1], hops: [DELEGATE_P1, HUMAN], signer: INNER_P1, vote: 'approve', timestamp: ++clock });
     const direct: ChainSignature = viaDelegate(D[0]!);
     // D0 directly on the delegate page + only ONE inner signature: the inner book has not voted, so 1 of 2.
     expect(await countedSignatures(set(direct, inner(I[0]!)), HUMAN, HUMAN_PAGE, read)).toEqual([]);
@@ -88,7 +90,7 @@ describe('a delegate seat counts only when the delegate book reached its own thr
     const key = humanRecordId(TX, HUMAN);
     await store.create({ txHash: TX, recordId: key, signerUrl: HUMAN, account: 'acc://fictional-payer-tcl1.acme/tokens', status: 'awaiting_human', attempts: 0, createdAt: 1, updatedAt: 1 } as never);
     const onChain: ChainSignature[] = [viaDelegate(D[0]!)];
-    const deps = { store, readPage, getTxSignatures: async () => set(...onChain) };
+    const deps = { store, readPage, getTxSignatures: async () => set(...onChain), getAuthoritySignatures: () => nodeVotes(onChain, readPage) };
     expect(await advanceAwaitingHuman(deps, TX, HUMAN)).toMatchObject({ status: 'awaiting_human' });
     expect((await store.getReceipt(key))?.vote).toBeUndefined();
     onChain.push(viaDelegate(D[2]!));

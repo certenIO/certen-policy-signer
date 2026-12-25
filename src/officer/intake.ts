@@ -21,14 +21,14 @@ import {
   buildDelegatedSignatureObject, buildPreimage, buildSigMetaHash, buildSignatureObject, buildSubmitEnvelope,
   bytesToHex, computeTimestamp, concatBytes, hexToBytes, PreimageParams,
 } from '../accumulate/signing.js';
-import type { ChainSignature, PendingTxResult, SignerInfo, SubmitResult, TxSignatures } from '../accumulate/client.js';
+import type { AuthorityVotes, ChainSignature, PendingTxResult, SignerInfo, SubmitResult, TxSignatures } from '../accumulate/client.js';
 import type { AccountAuthOp, AccountAuthority, AccountAuthRefusal, KeyPageOp } from '../ops/keypage.js';
 import { accountAuthBody, checkAccountAuthChange, fictionalKeyRefusal } from '../ops/keypage.js';
 import type { PageState } from '../ops/rotate.js';
 import type { PolicyRequest, ProposalWithdrawal } from '../types.js';
 import type { Logger } from '../logger.js';
 import type { Store } from '../store/store.js';
-import { submissionsOf, tallyPage, type IntakeSubmission, type LandedOfficerSignature } from './landed.js';
+import { bookVote, submissionsOf, tallyPage, type IntakeSubmission, type LandedOfficerSignature } from './landed.js';
 import { ACC_URL, DOT_SEGMENT, readCapped, send } from '../relay.js';
 import { buildDisplay, buildProposalDisplay, proposalOperations, tclSummaryV1, showsKernelIntent, withDisplay, DisplayPair } from '../display.js';
 import { extractAcceptance, extractGovernance } from '../decode/facts.js';
@@ -62,6 +62,7 @@ export interface IntakeChain {
   getPendingTx(txHash: string, principal: string): Promise<PendingTxResult>;
   getSignerInfo(page: string): Promise<SignerInfo>;
   getTxSignatures?(txHash: string, principal: string): Promise<TxSignatures>;
+  getAuthoritySignatures?(txHash: string, account: string): Promise<AuthorityVotes>;
   submit(envelope: unknown): Promise<SubmitResult>;
 }
 
@@ -393,8 +394,9 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   /**
    * VR C11: why this approve must wait because what is shown for the payment changed. An approval that an officer gave through this intake on another
    * display than `summaryHash`, for this or another authority of the payment, would count together with this one. That officer approves again first; the
-   * chain keeps one vote for a key, so theirs still counts once. Judged by what stands on the chain (`tallyPage`), never by what was only sent: a later vote
-   * that was lost replaces nothing, and an old approval that was lost holds nobody.
+   * chain keeps one vote for a key, so theirs still counts once. Judged by what stands on the chain, never by what was only sent: a later vote that was lost
+   * replaces nothing, and an old approval that was lost holds nobody. Whether a book has voted is the network's word (`bookVote`), never the count's; where
+   * the count (`tallyPage`) cannot say whether an old approval stands, nothing is guessed: `earlier_approval_not_known`.
    */
   async function oldApprovals(r: Pick<PrepareRecord, 'txHash' | 'principal' | 'keyHash' | 'page' | 'delegators' | 'summaryHash'>): Promise<{ status: number; body: Record<string, unknown> } | undefined> {
     const sent = submissionsFor(r.txHash).filter((s) => s.vote === 'approve');
@@ -406,17 +408,27 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     const chain = await d.chain.getTxSignatures?.(r.txHash, r.principal).catch(() => undefined);
     if (!chain || chain.unavailable) return unreadable;
     const again: ChainSignature[] = [];
+    const asked = d.chain.getAuthoritySignatures?.bind(d.chain);
     for (const page of authorities.values()) {
+      const there = chain.signatures.filter((c) => (c.vote ?? 'approve') === 'approve' && sameUrl(c.delegators[0] ?? c.signer ?? '', page) && submissionsOf(c, sent).some(isOld));
+      if (there.length === 0) continue;
+      const book = await bookVote(asked, r.txHash, r.principal, page);
       const unread: string[] = [];
       const st = await d.readPage(page).catch(() => undefined);
       const tally = st && await tallyPage(chain, page, st, d.readPage, unread);
-      if (!tally || unread.length) {
-        d.logger.warn({ tx: r.txHash, authority: page, unread }, 'officer intake: whether an earlier approval counts cannot be read');
+      if (!tally || unread.length || 'unreadable' in book) {
+        d.logger.warn({ tx: r.txHash, authority: page, unread, ...book }, 'officer intake: whether an earlier approval counts cannot be read');
         return unreadable;
       }
       const old = tally.approvals.filter((c) => submissionsOf(c, sent).some(isOld));
+      const known = !tally.unclear && tally.cast === book.vote;
+      if (book.vote && book.vote !== 'approve') continue; // the network has the book's refusal: no approval of it can count
       // the network takes one vote of a book on a transaction: once it is given, nobody can approve again
-      if (old.length && tally.cast) return { status: 409, body: { error: 'earlier_approval_final', reason: `what is shown for this payment has changed since ${page} approved it, and that vote is final on the network; this payment has to be refused and sent again` } };
+      if (book.vote && (old.length || !known)) return { status: 409, body: { error: 'earlier_approval_final', reason: `what is shown for this payment has changed since ${page} approved it, and that vote is final on the network; this payment has to be refused and sent again` } };
+      if (!known) {
+        d.logger.warn({ tx: r.txHash, authority: page, unclear: tally.unclear, count: tally.cast }, 'officer intake: whether an earlier approval still counts is not known');
+        return { status: 409, body: { error: 'earlier_approval_not_known', reason: `what is shown for this payment has changed since ${page} was first asked, and it is not known whether an approval given before still counts; try again in a minute, and if this stays, the payment has to be refused and sent again` } };
+      }
       again.push(...old);
     }
     const own = (c: ChainSignature) => c.publicKeyHash.toLowerCase() === r.keyHash.toLowerCase() && sameUrl(c.signer ?? '', r.page)

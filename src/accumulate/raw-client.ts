@@ -210,11 +210,11 @@ export class RawAccumulateClient implements AccumulateClient {
       if (typeof publicKey !== 'string' || publicKey === '') continue;
 
       const signerUrl = inner['signer'];
-      // Accept (0) marshals as absent; reject and abstain by name (or code, from an older encoding).
-      const rawVote = inner['vote'];
-      const vote = rawVote === 'reject' || rawVote === 1 ? 'reject' : rawVote === 'abstain' || rawVote === 2 ? 'abstain' : 'approve';
+      // A `suggest` is no vote (the network counts none), and one that cannot be read is not known: neither is an approval.
+      const vote = readVote(inner['vote']);
+      if (!vote) continue;
       signatures.push({
-        vote,
+        vote: vote === 'accept' ? 'approve' : vote,
         type: String(inner['type'] ?? 'unknown'),
         publicKeyHash: createHash('sha256').update(Buffer.from(publicKey, 'hex')).digest('hex'),
         delegators,

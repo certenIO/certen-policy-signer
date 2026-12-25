@@ -18,7 +18,7 @@ const by = (publicKeyHash: string, vote: ChainSignature['vote'] = 'approve', pat
 const set = (signatures: ChainSignature[]): TxSignatures => ({ status: 'pending', delivered: false, signatures });
 const tally = async (st: PageState, signatures: ChainSignature[], under: Record<string, PageState> = {}, unread: string[] = []) => {
   const t = await tallyPage(set(signatures), P, st, async (p) => { if (!under[p]) throw new Error(`FICTIONAL no page ${p}`); return under[p]!; }, unread);
-  return { cast: t.cast, votes: t.counted.map((x) => `${x.seat.slice(0, 6)} ${x.vote}`), approvals: t.approvals.length };
+  return { cast: t.cast, votes: t.counted.map((x) => `${x.seat.slice(0, 6)} ${x.vote}`), approvals: t.approvals.length, ...(t.unclear ? { unclear: t.unclear } : {}) };
 };
 
 describe('which votes stand on a page', () => {
@@ -35,10 +35,36 @@ describe('which votes stand on a page', () => {
     // nobody can reach two of two any more: the page has abstained, and the change of mind after it does not count
     expect(await tally(page(2, [A, B]), [by(A), by(B, 'reject'), by(B)])).toEqual({ cast: 'abstain', votes: ['key:a1 approve', 'key:b2 reject'], approvals: 1 });
   });
-  it('a vote under a newer version of the page replaces every older one; older ones alone cannot count any more', async () => {
-    expect(await tally({ ...three, version: 2 }, [by(A), by(B, 'approve', [P], { signerVersion: 2 })])).toEqual({ cast: undefined, votes: ['key:b2 approve'], approvals: 1 });
-    expect(await tally({ ...three, version: 2 }, [by(A)])).toEqual({ cast: undefined, votes: [], approvals: 0 });
-    expect(await tally(three, [by(A)])).toEqual({ cast: undefined, votes: ['key:a1 approve'], approvals: 1 });
+  const notKnown = (why: string) => ({ cast: undefined, votes: [], approvals: 0, unclear: expect.stringContaining(why) });
+  it('a page that changed since it was signed on: which votes stand is not known, and nothing is guessed', async () => {
+    const v2 = { ...three, version: 2 };
+    expect(await tally(v2, [by(A), by(B, 'approve', [P], { signerVersion: 2 })])).toEqual(notKnown('version 1, now 2'));
+    expect(await tally(v2, [by(A)])).toEqual(notKnown('version 1, now 2'));
+    // two of a page that needed three; the new version needs two, and the network has counted nothing
+    expect(await tally(v2, [by(A), by(B)])).toEqual(notKnown('has changed'));
+    // a key's vote under the old version of the page, and its delegate's after it
+    expect(await tally({ ...page(2, [A], ['acc://fict-b.acme/book']), version: 2 }, [by(A), by(B, 'approve', [B1, P])], { [B1]: page(1, [B]) })).toEqual(notKnown('has changed'));
+    // a delegate page that changed
+    expect(await tally(page(2, [A], ['acc://fict-b.acme/book']), [by(A), by(B, 'approve', [B1, P])], { [B1]: { ...page(1, [B]), version: 3 } })).toEqual(notKnown('version 1, now 3'));
+    expect(await tally(v2, [by(A, 'approve', [P], { signerVersion: 2 })])).toEqual({ cast: undefined, votes: ['key:a1 approve'], approvals: 1 });
+  });
+  it('votes on several pages whose timestamps are missing, equal or out of order: not known; on one page the record has the order', async () => {
+    const st = page(2, [A], ['acc://fict-b.acme/book']);
+    const under = { [B1]: page(1, [B]) };
+    const at = (timestamp?: number) => ({ timestamp });
+    const d = [by(B, 'approve', [B1, P], at(100)), by(B, 'reject', [B1, P], at(200))];
+    expect(await tally(st, [by(A, 'approve', [P], at(undefined)), ...d], under)).toEqual(notKnown('no timestamp'));
+    expect(await tally(st, [by(A, 'approve', [P], at(200)), ...d], under)).toEqual(notKnown('same timestamp'));
+    expect(await tally(st, [by(A, 'approve', [P], at(300)), ...[...d].reverse()], under)).toEqual(notKnown('out of order'));
+    expect(await tally(st, [by(A, 'approve', [P], at(300)), ...d], under)).toEqual({ cast: 'abstain', votes: ['key:a1 approve', 'delega reject'], approvals: 1 });
+    expect((await tally(three, [by(A, 'reject', [P], at(undefined)), by(A, 'approve', [P], at(undefined)), by(B, 'approve', [P], at(5))])).cast).toBe('approve');
+  });
+  it('when a page has voted, what the other pages of its book held is gone too', async () => {
+    const st = page(2, [A], ['acc://fict-b.acme/book']);
+    const under = { [B1]: page(2, [B, C]), [B2]: page(1, [D]) };
+    // one of two on page 1, then page 2 votes for the book, then the other one of two on page 1: page 1 holds one vote, not two
+    expect((await tally(st, [by(B, 'approve', [B1, P]), by(D, 'reject', [B2, P]), by(C, 'approve', [B1, P])], under)).votes).toEqual(['delega reject']);
+    expect((await tally(st, [by(B, 'approve', [B1, P]), by(D, 'reject', [B2, P]), by(C, 'approve', [B1, P]), by(B, 'approve', [B1, P])], under)).votes).toEqual(['delega approve']);
   });
   it('the response threshold holds a vote back', async () => {
     expect((await tally({ ...three, responseThreshold: 3 }, [by(A), by(B)])).cast).toBeUndefined();

@@ -56,7 +56,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     // seat's own book): once that authority's threshold is met on chain, the request ends with a receipt of the people's act,
     // relayed by this signer, with the time this intake sent the threshold-completing signature. This builder is the
     // intake of the FULL signer (src/index.ts) and of the intake-only process alike.
-    onLanded: officerLandedHandler({ store, getTxSignatures: (h, p) => accumulate.getTxSignatures(h, p), readPage: (pg) => readPage(accumulate, pg), logger }),
+    onLanded: officerLandedHandler({ store, getTxSignatures: (h, p) => accumulate.getTxSignatures(h, p), getAuthoritySignatures: (h, p) => accumulate.getAuthoritySignatures(h, p), readPage: (pg) => readPage(accumulate, pg), logger }),
     // G-39: open prepares and proposals live in the store, so a restart keeps them (and their expiry).
     state: store,
     logger,

@@ -8,7 +8,7 @@
  * internal/core/execute/v2/block/msg_signature_request.go:136-142 -> internal/database/signatures.go:87-99), whatever the transaction's state,
  * and the chain is append-only, so the entry outlives the transaction being final. The poller reads that chain forward from a persisted cursor.
  */
-import type { AccumulateClient } from '../src/accumulate/client.js';
+import type { AuthorityVotes, AccumulateClient } from '../src/accumulate/client.js';
 import { describe, it, expect } from 'vitest';
 import pino from 'pino';
 import { MockAccumulateClient, type TxSignatures } from '../src/accumulate/client.js';
@@ -35,9 +35,15 @@ const PAID = { type: 'sendTokens', to: [{ url: 'acc://orchid.acme/tokens', amoun
 const TX2 = hashOf({ header: { principal: PRINCIPAL, memo: 'FICTIONAL second' }, body: PAID });
 const MISMATCH = 'declaration_mismatch: the leg pays a beneficiary no declared instruction carries';
 
+/** The vote of the book of `page` on the principal's record, after the decision. */
+const bookVoteOf = (page: string, vote: 'accept' | 'reject' | 'abstain') => ({ origin: page, authority: page.replace(/\/\d+$/, ''), delegators: [] as string[], vote, historical: true });
+
 /** A mock chain that also answers who signed (the payer's book rejected it, threshold 1). */
 class Chain extends MockAccumulateClient {
   sigs = new Map<string, TxSignatures>();
+  /** The votes of the books on the record, as the node states them. */
+  votes = new Map<string, AuthorityVotes['votes']>();
+  async getAuthoritySignatures(txHash: string): Promise<AuthorityVotes> { return { delivered: false, votes: this.votes.get(txHash) ?? [] }; }
   /** book -> signature-chain entries (signatureRequest only; the index is the position) */
   sigChain = new Map<string, Array<{ txHash: string; principal: string }>>();
   async getTxSignatures(txHash: string): Promise<TxSignatures> {
@@ -58,6 +64,7 @@ function rejectedByPayer(acc: Chain, which?: string) {
   const tx = held ? which! : hashOf({ header, body: PAID });
   if (which !== TX2) TX = tx;
   acc.addPending(tx, held ? { ...held, failed: true, status: 'rejected' } as never : { body: PAID, principal: PRINCIPAL, rawTransaction: { header, body: PAID }, failed: true, status: 'rejected' } as never);
+  acc.votes.set(tx, [bookVoteOf(`${PAYER_BOOK}/2`, 'reject')]);
   acc.sigs.set(tx, {
     status: 'rejected', delivered: false,
     signatures: [
@@ -270,6 +277,7 @@ describe('DAX-F213 (lead QA): a human-only seat awaiting a person when the trans
     const s = await humanRig({ decision: 'approve' });
     s.acc.pending.get(TX)!.failed = true; s.acc.pending.get(TX)!.status = 'rejected';
     s.acc.sigs.set(TX, { status: 'rejected', delivered: false, signatures: [sig('22'.repeat(32), 'reject', `${PAYER_BOOK}/2`)] });
+    s.acc.votes.set(TX, [bookVoteOf(`${PAYER_BOOK}/2`, 'reject')]);
     const r = await s.go();
     expect(r.status).toBe('final');
     expect(s.policy.calls.length).toBe(1); // DAX-F100: never re-asked
@@ -278,6 +286,19 @@ describe('DAX-F213 (lead QA): a human-only seat awaiting a person when the trans
     expect(rc?.vote).toBeUndefined();
     expect(rc?.signedBy).toBeUndefined();
     expect(s.acc.submissions.length).toBe(0);
+  });
+
+  it('the votes of the books cannot be read: nothing is labelled, whatever the signatures add up to; read again next poll', async () => {
+    const s = await humanRig({ decision: 'approve' });
+    s.acc.pending.get(TX)!.executed = true;
+    s.acc.sigs.set(TX, { status: 'delivered', delivered: true, signatures: [sig(PEOPLE[0]!, 'approve', H_PAGE)] });
+    const read = s.acc.getAuthoritySignatures.bind(s.acc);
+    s.acc.getAuthoritySignatures = async () => ({ delivered: false, votes: [], unavailable: 'FICTIONAL node down' });
+    expect(await s.go()).toMatchObject({ status: 'awaiting_human', lastError: expect.stringContaining('final_unconfirmed') });
+    s.acc.getAuthoritySignatures = read;
+    // executed without a vote of this page: the signature that is there did not make one
+    expect((await s.go()).status).toBe('final');
+    expect((await s.store.getReceipt(s.HID))?.vote).toBeUndefined();
   });
 
   it('executed without the person signing: ends `final` (chainStatus executed), never `signed`', async () => {
@@ -293,6 +314,7 @@ describe('DAX-F213 (lead QA): a human-only seat awaiting a person when the trans
     const s = await humanRig({ decision: 'approve' });
     s.acc.pending.get(TX)!.executed = true;
     s.acc.sigs.set(TX, { status: 'delivered', delivered: true, signatures: [sig(PEOPLE[0]!, 'approve', H_PAGE)] });
+    s.acc.votes.set(TX, [bookVoteOf(H_PAGE, 'accept')]);
     expect((await s.go()).status).toBe('signed');
     const rc = await s.store.getReceipt(s.HID);
     expect(rc).toMatchObject({ vote: 'approve', signedBy: { page: H_PAGE, publicKeyHash: PEOPLE[0] } });
@@ -301,6 +323,7 @@ describe('DAX-F213 (lead QA): a human-only seat awaiting a person when the trans
     const d = await humanRig({ decision: 'deny' });
     d.acc.pending.get(TX)!.failed = true; d.acc.pending.get(TX)!.status = 'rejected';
     d.acc.sigs.set(TX, { status: 'rejected', delivered: false, signatures: [sig(PEOPLE[1]!, 'reject', H_PAGE)] });
+    d.acc.votes.set(TX, [bookVoteOf(H_PAGE, 'reject')]);
     expect((await d.go()).status).toBe('rejected');
   });
 

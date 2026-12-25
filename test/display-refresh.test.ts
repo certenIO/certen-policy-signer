@@ -3,6 +3,7 @@
  * makes, a person's approve works again, and an approval that an officer gave on the old display does not count for the new one: it is asked for again.
  * Driven through the orchestrator (the poll) and `buildOfficerIntake` over one store and one fake node. Keys are made in memory; every name is FICTIONAL.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { createHash, generateKeyPairSync, sign as nodeSign, type KeyObject } from 'node:crypto';
 import { mkdtempSync, readFileSync } from 'node:fs';
 import http from 'node:http';
@@ -10,7 +11,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { AccumulateClient, ChainSignature } from '../src/accumulate/client.js';
+import type { AuthorityVotes, AccumulateClient, ChainSignature } from '../src/accumulate/client.js';
 import { RawAccumulateClient } from '../src/accumulate/raw-client.js';
 import { bytesToHex, concatBytes, hexToBytes } from '../src/accumulate/signing.js';
 import { memoryPauseStore } from '../src/binding/pause-store.js';
@@ -57,13 +58,15 @@ class Node {
   lastUsed = new Map<string, number>();
   active = new Map<string, string>();
   delivered = false;
+  /** the version of every page */
+  version = 1;
   constructor(tx?: RawTx) { if (tx) this.tx = tx; else this.tx.header['memo'] = 'rent for May'; this.hash = hashOf(this.tx); }
   async query(url: string) {
     const keys = url.toLowerCase() === PEOPLE ? [ann, ben, cem].map((o) => ({ publicKeyHash: o.keyHash })) : [{ publicKeyHash: 'cc'.repeat(32) }];
-    return { account: { type: 'keyPage', url, version: 1, acceptThreshold: url.toLowerCase() === PEOPLE ? 2 : 1, keys } };
+    return { account: { type: 'keyPage', url, version: this.version, acceptThreshold: url.toLowerCase() === PEOPLE ? 2 : 1, keys } };
   }
   async getPendingTx() { return { found: true, principal: String(this.tx.header['principal']), body: this.tx.body, rawTransaction: structuredClone(this.tx) }; }
-  async getSignerInfo() { return { version: 1, lastUsedOn: Math.max(0, ...this.lastUsed.values()) }; }
+  async getSignerInfo() { return { version: this.version, lastUsedOn: Math.max(0, ...this.lastUsed.values()) }; }
   /** the node says yes to the next signature and it never comes on the chain */
   lose = false;
   take(keyHash: string, vote: string, timestamp: number) {
@@ -73,6 +76,12 @@ class Node {
   async listPendingForSigner() { return []; }
   async listPendingViaSignatureChain() { return []; }
   async getTxSignatures() { return this.readable ? { status: 'pending', delivered: false, signatures: [...this.sigs] } : { status: 'unknown', delivered: false, signatures: [], unavailable: true }; }
+  /** the record shows the vote of a book as soon as the page has given it, or not yet */
+  votesShown = true;
+  async getAuthoritySignatures(): Promise<AuthorityVotes> {
+    if (!this.readable) return { delivered: false, votes: [], unavailable: 'FICTIONAL node down' };
+    return this.votesShown ? nodeVotes(this.sigs, (page) => readPage(this as unknown as RawAccumulateClient, page)) : { delivered: false, votes: [] };
+  }
   async submit(env: any) {
     this.submitted++;
     const s = env.signatures[0];
@@ -284,6 +293,81 @@ describe('a request that an older signer stored, waiting for a person', () => {
     }
   });
 
+  it('an earlier approval is final only when the network records the vote of the book, never because the signatures add up to one', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    await approvedOnOld(w.node, w.store, ben);
+    const s = await signer(w.node, w.store);
+    w.node.votesShown = false;
+    await s.poll();
+    const open = await s.prepare(cem);
+    expect(outcome(open)).toEqual([409, 'earlier_approval_not_known']);
+    expect(open.json.reason).toMatch(/not known .* try again in a minute.* refused and sent again/);
+    w.node.votesShown = true;
+    expect(outcome(await s.prepare(cem))).toEqual([409, 'earlier_approval_final']);
+    expect((await s.prepare(cem, 'reject')).status).toBe(200);
+  });
+
+  it('an earlier approval on a page that has changed since: whether it counts is not known, and nobody guesses', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    w.node.version = 2;
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    expect(outcome(await s.prepare(ben))).toEqual([409, 'earlier_approval_not_known']);
+    expect((await s.prepare(ben, 'reject')).status).toBe(200);
+    expect((await w.store.get(w.key))).toMatchObject({ status: 'awaiting_human', lastError: expect.stringContaining('votes_not_known: ') });
+    expect((await w.store.get(w.key))?.humanSignatures).toBeUndefined();
+  });
+
+  it('an old approval that has no timestamp on the record is still an old approval', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    const [rec] = await w.store.listIntakeRecords('submission');
+    await w.store.saveIntakeRecord('submission', String(rec!.prepareId), { ...rec, timestamp: w.node.sigs[0]!.timestamp });
+    delete w.node.sigs[0]!.timestamp;
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    expect(outcome(await s.prepare(ben))).toEqual([409, 'approval_asked_again']);
+  });
+
+  it('an old approval that went through a page of a delegate that cannot be read: it cannot be told whether it counts', async () => {
+    const [below, book] = ['acc://fict-below.acme/book/1', 'acc://fict-below.acme/book'];
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    Object.assign(w.node.sigs[0]!, { signer: below, delegators: [PEOPLE], hops: [PEOPLE] });
+    const [rec] = await w.store.listIntakeRecords('submission');
+    await w.store.saveIntakeRecord('submission', String(rec!.prepareId), { ...rec, page: below, delegators: [PEOPLE] });
+    let readable = false;
+    const query = w.node.query.bind(w.node);
+    w.node.query = async (url): Promise<any> => {
+      if (url === below && !readable) throw new Error('FICTIONAL node down');
+      if (url === below) return { account: { type: 'keyPage', url, version: 1, acceptThreshold: 1, keys: [{ publicKeyHash: ann.keyHash }] } };
+      const page = await query(url);
+      return url === PEOPLE ? { account: { ...page.account, keys: [{ publicKeyHash: ben.keyHash }, { publicKeyHash: cem.keyHash }, { delegate: book }] } } : page;
+    };
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    expect(outcome(await s.prepare(ben))).toEqual([503, 'signatures_unreadable']);
+    readable = true;
+    expect(outcome(await s.prepare(ben))).toEqual([409, 'approval_asked_again']);
+  });
+
+  it('the old approval of the same key on ANOTHER page is not the one this officer is about to replace', async () => {
+    const other = 'acc://fict-other.acme/book/1';
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    w.node.sigs[0]!.signer = other;
+    const [rec] = await w.store.listIntakeRecords('submission');
+    await w.store.saveIntakeRecord('submission', String(rec!.prepareId), { ...rec, page: other });
+    const query = w.node.query.bind(w.node);
+    w.node.query = async (url) => (url === other ? { account: { type: 'keyPage', url, version: 1, acceptThreshold: 2, keys: [ann, cem].map((o) => ({ publicKeyHash: o.keyHash })) } } : query(url));
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    const refused = await s.prepare(ann);
+    expect([outcome(refused), refused.json.approveAgain]).toEqual([[409, 'approval_asked_again'], [ann.keyHash]]);
+  });
+
   it('a changed name in the display alone is a change: an approve prepared before it is not submitted', async () => {
     const w = await waiting();
     await w.store.savePolicyRequest(w.full, w.key);
@@ -335,6 +419,10 @@ describe('a request that an older signer stored, waiting for a person', () => {
     const s = await signer(w.node, w.store);
     await s.poll();
     w.node.readable = false;
+    expect(outcome(await s.prepare(ben))).toEqual([503, 'signatures_unreadable']);
+    // the signatures can be read, the votes of the books cannot: whether the old approval is final is not known
+    w.node.readable = true;
+    w.node.getAuthoritySignatures = async () => ({ delivered: false, votes: [], unavailable: 'FICTIONAL node down' });
     expect(outcome(await s.prepare(ben))).toEqual([503, 'signatures_unreadable']);
   });
 

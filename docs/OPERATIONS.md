@@ -481,7 +481,7 @@ and cached ≤ 30 s). Any failure is `401 {"error":"officer_auth_failed"}`.
 |---|---|---|
 | `GET /relay/officer/pending/:ref[?principal=]` | officer | `{ref, kind, principal, page?, bodyType, display, summaryHash, expiresAt?, status, transaction?, transactionNotSent?}` (the last two for a data write, as in INTEGRATION.md) |
 | `POST /relay/officer-signature/prepare` `{ref, page, delegators?, vote, principal?}` | officer | `{prepareId, txHash, sigMdHash, signerVersion, timestamp, principal, display, summaryHash, expiresAt}` |
-| `POST /relay/officer-signature` `{prepareId, signature}` | the signature | `{txHash, status: landed\|submitted, page, keyHash}`. An approve of a kernel payment is submitted only after the policy engine was asked again: 409 `policy_refuses` or `handoff_withdrawn` is final, 503 means prepare again later. When what is shown for the payment changed since: 409 `display_changed` (load it again), or 409 `approval_asked_again` until the officers in `approveAgain` have approved again; 409 `earlier_approval_final` when a book's vote on the earlier display is already final (refuse the payment and send it again); 503 `signatures_unreadable` when the chain cannot be read (try again). The prepare gives these too |
+| `POST /relay/officer-signature` `{prepareId, signature}` | the signature | `{txHash, status: landed\|submitted, page, keyHash}`. An approve of a kernel payment is submitted only after the policy engine was asked again: 409 `policy_refuses` or `handoff_withdrawn` is final, 503 means prepare again later. When what is shown for the payment changed since: 409 `display_changed` (load it again), or 409 `approval_asked_again` until the officers in `approveAgain` have approved again; 409 `earlier_approval_final` when a book's vote on the earlier display is already final (refuse the payment and send it again); 409 `earlier_approval_not_known` when it cannot be told whether the earlier approval still counts (try again in a minute; if it stays, refuse the payment and send it again); 503 `signatures_unreadable` when the chain cannot be read (try again). The prepare gives these too |
 | `POST /relay/governance/proposal` `{page, operations, proposer}` | relay client `governance` + `x-governance-key` | `{proposalId, display, summaryHash}` |
 | `POST /relay/governance/proposal/withdraw` `{proposalId, by, note}` (DAX-F188) | relay client `governance` + `x-governance-key` | `{proposalId, status: withdrawn, withdrawnBy, withdrawnAt, note, droppedPrepares, already}`; only a `proposed` proposal (no signature sent) is withdrawn, its open prepares are dropped and a later prepare answers 409 `proposal already withdrawn`; `submitting\|submitted\|landed` answers 409 `proposal already <status>`; unknown or expired 404 |
 
@@ -532,14 +532,18 @@ people -- runs its seat with `wallet.human_scopes`. Each entry is a key page wit
   `rejected`, as for a keyed scope. The page has no entry in the keyring, so every signing lookup for it
   refuses; a process whose every seat is human-only holds a keyring with no key at all.
 - **People sign** the stored request through officer intake (prepare with `ref` = the transaction hash,
-  `page` = the human page, `vote` as the receipt says). The request ends when the **page's threshold is met
-  on chain**: the signer reads the transaction's signature set and the page, and counts distinct seats of
-  that page (a key entry, or a delegate seat when the page is the outermost delegator) by vote. Approvals
-  reaching the accept threshold end it `signed`; rejections reaching the reject threshold (0 = the accept
-  threshold) end it `rejected`. Until then every counted signature is kept on the request
-  (`humanSignatures`). This is read when officer intake sees a signature land AND on every poll, so a
-  signature that lands late is never lost. While `awaiting_human`, polls do not ask the engine again; the
-  transaction executing or expiring also ends it.
+  `page` = the human page, `vote` as the receipt says). The request ends when **the network
+  records the vote of the page's own book** on the transaction (an authority signature on the principal's
+  record, with this page as its origin): an accept ends it `signed`, a reject `rejected`. The signer's own
+  count of the signatures never ends a request. The count is only shown: until the vote is there, every
+  counted signature is kept on the request (`humanSignatures`). `lastError` says when something cannot be
+  told: `votes_not_known` (timestamps missing, equal or out of order between pages, or a page that changed
+  since it was signed on), `vote_not_on_chain` (the signatures add up, the network has no vote yet),
+  `book_vote_unreadable` (the node did not answer). Then nobody is named; a request that the network has
+  ended still ends, with a receipt without `signedBy` and with `policyEvidence.humanSignaturesNotKnown`.
+  This is read when officer intake sees a signature land AND on every poll, so a signature that lands late
+  is never lost. While `awaiting_human`, polls do not ask the engine again; the transaction executing or
+  expiring also ends it.
 - **A human vote that contradicts the owed vote** ends the request as the chain says (`signed` /
   `rejected`), but is never recorded as fulfilling the policy decision: the request and the receipt carry
   `humanOverride: {owed, cast}`, `lastError` is `human_override: owed X, cast Y`, and it is logged at warn.

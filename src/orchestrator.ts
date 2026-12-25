@@ -737,11 +737,12 @@ export class Orchestrator {
     // would rewrite the decision under them (and, for a seat that requires binding, would need a second decision and a second
     // nonce); the request ends when their signature lands (officer intake) or when the transaction goes away (handled just above).
     if (priorStatus === 'awaiting_human') {
-      // ...but the chain is read on every poll (review #3): the people's signatures are counted against the
-      // page's thresholds, so a signature that landed after officer intake stopped watching still ends it.
+      // ...but the chain is read on every poll (review #3): the vote of the people's page on the record ends it,
+      // so a signature that landed after officer intake stopped watching still counts.
       logger.debug({ tx: ref.txHash }, 'awaiting a human signature through officer intake; reading the chain');
       const getTxSignatures = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
-      const row = (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
+      const getAuthoritySignatures = this.d.accumulate.getAuthoritySignatures?.bind(this.d.accumulate);
+      const row = (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
         ?? (await store.get(key))!;
       return row.status === 'awaiting_human' ? this.refreshDisplay(tx, ref, key) : row;
     }
@@ -1394,18 +1395,10 @@ export class Orchestrator {
   private async finalState(tx: ResolvedTx, chainStatus: VoteNotSubmitted['chainStatus']): Promise<VoteNotSubmitted> {
     const finalBy: string[] = [];
     if (chainStatus === 'rejected' || chainStatus === 'failed') {
-      // the votes of the books themselves, where the client reads them: a person's reject that was replaced, or came after their book had voted, made nothing final
+      // the votes of the books themselves, never the people's signatures: a person's reject that was replaced, or came after their book had voted, made nothing final
       const votes = await this.d.accumulate.getAuthoritySignatures?.(tx.txHash, tx.account).catch(() => undefined);
       for (const v of votes?.votes ?? []) {
         if (v.vote !== 'accept' && v.delegators.length === 0 && !finalBy.some((b) => sameUrl(b, v.authority))) finalBy.push(v.authority);
-      }
-      const sigs = this.d.accumulate.getAuthoritySignatures ? undefined : await this.d.accumulate.getTxSignatures?.(tx.txHash, tx.account).catch(() => undefined);
-      if (sigs && !sigs.unavailable) {
-        for (const s of sigs.signatures) {
-          if ((s.vote !== 'reject' && s.vote !== 'abstain') || !s.signer) continue;
-          const book = bookOf(s.signer);
-          if (!finalBy.some((b) => sameUrl(b, book))) finalBy.push(book);
-        }
       }
     }
     return { reason: 'transaction_final', chainStatus, finalBy, observedAt: this.now() };
@@ -1468,7 +1461,7 @@ export class Orchestrator {
   /**
    * DAX-F213 (lead QA): a human-only seat's request was `awaiting_human` (G-69) and the transaction is final. Was: `signed` when it executed
    * and `expired` otherwise, whoever ended it -- a signature that was not this seat's, an expiry that was not one.
-   *   the people's own signatures met the page's threshold on chain  -> signed / rejected, read from the chain (advanceAwaitingHuman)
+   *   the network records the vote of the people's page              -> signed / rejected, read from the chain (advanceAwaitingHuman)
    *   otherwise                                                      -> `final`: the engine's decision and reason kept, the vote not submitted
    *   the chain or the page cannot be read                           -> nothing labelled; stays awaiting_human with `final_unconfirmed`, read again
    * The engine is never asked again (DAX-F100).
@@ -1476,16 +1469,19 @@ export class Orchestrator {
   private async closeAwaitingHumanFinal(tx: ResolvedTx, key: string, row: SigningRequest, final: VoteNotSubmitted): Promise<SigningRequest> {
     const { store, logger } = this.d;
     const read = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
+    const readVotes = this.d.accumulate.getAuthoritySignatures?.bind(this.d.accumulate);
     const readPage = this.d.readPage;
     const unconfirmed = async (why: string) => {
       logger.warn({ tx: tx.txHash, page: tx.signerUrl, why }, 'transaction final, but whether the people signed cannot be read yet; nothing recorded, read again next poll');
       return store.update(key, { lastError: `final_unconfirmed: ${why}` });
     };
-    if (!read || !readPage) return unconfirmed('no chain or page reader is configured');
+    if (!read || !readVotes || !readPage) return unconfirmed('no chain or page reader is configured');
     const sigs = await read(tx.txHash, tx.account).catch(() => undefined);
     if (!sigs || sigs.unavailable) return unconfirmed('the transaction signatures could not be read');
+    const votes = await readVotes(tx.txHash, tx.account).catch(() => undefined);
+    if (!votes || votes.unavailable) return unconfirmed('the votes of the books could not be read');
     try { await readPage(tx.signerUrl); } catch (e) { return unconfirmed(`the page could not be read (${(e as Error).message})`); }
-    const advanced = await advanceAwaitingHuman({ store, readPage, getTxSignatures: async () => sigs, logger, now: this.now }, tx.txHash, tx.signerUrl);
+    const advanced = await advanceAwaitingHuman({ store, readPage, getTxSignatures: async () => sigs, getAuthoritySignatures: async () => votes, logger, now: this.now }, tx.txHash, tx.signerUrl);
     if (advanced && advanced.status !== 'awaiting_human') return advanced;
     const cur = advanced ?? row;
     const prior = await store.getReceipt(key);
