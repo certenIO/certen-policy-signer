@@ -77,6 +77,12 @@ describe('a Midnight leg in the signer', () => {
     expect(out.lastError).toBe('kernel_intent_undecodable');
     expect(JSON.stringify(kernelDisplay(tx(pay(true, h('c2'), most + 1n))))).toContain('payment_never_runs');
   });
+  it('a place without votes in an attestor record says so', () => {
+    const rows = kernelDisplay(tx(control(true)))!.filter(([k]) => k.includes('attestor place'));
+    expect(rows).toHaveLength(added.powers.length);
+    for (const [i, p] of added.powers.entries()) if (p === 0) expect(rows[i]).toEqual([`Leg 1 attestor place ${i + 1}`, 'empty: no votes']);
+    expect(added.powers).toContain(0);
+  });
   it('is shown whole', () => {
     const text = (p: KernelMidnightPayload) => JSON.stringify(kernelDisplay(tx(p)));
     for (const v of [A, h('c1'), h('c2'), '7 base units', 'unshielded', 'Midnight Preview']) expect(text(pay(false)), v).toContain(v);

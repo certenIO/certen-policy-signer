@@ -9,6 +9,7 @@
 import { keccak256 } from '../core/calldata-keccak.js';
 import type { DisplayPair } from '../display.js';
 import { readKernelIntent, type KernelLeg } from './kernel-entry.js';
+import { readHeaderMetadata } from './leg-order.js';
 import { isMidnightChain, midnightName, readMidnightPayload } from './kernel-midnight.js';
 
 const SHOWN_BYTES = 256;
@@ -20,6 +21,42 @@ const num = (w: string): bigint => BigInt('0x' + w);
 const time = (s: bigint): string => (s < 253_402_300_800n ? `${new Date(Number(s) * 1000).toISOString().replace('.000Z', 'Z')} (${s})` : `${s} (Unix seconds)`);
 
 type Label = (v: string) => string;
+
+const hashOf = (b: Buffer): string => `keccak256 0x${Buffer.from(keccak256(b)).toString('hex')}`;
+/** Bytes (hex without 0x): whole, or above SHOWN_BYTES their length, start and hash. */
+const bytesText = (hex: string): string => (hex.length / 2 <= SHOWN_BYTES ? `0x${hex}` : `${hex.length / 2} bytes, starting 0x${hex.slice(0, 128)}, ${hashOf(Buffer.from(hex, 'hex'))}`);
+
+/** Control characters, marks that turn the direction of text, and ones nobody can see: the same list as the Console's src/kernel/view.ts. */
+const UNSEEN: ReadonlyArray<readonly [number, number]> = [
+  [0x00, 0x1f], [0x7f, 0x9f], [0xad, 0xad], [0x61c, 0x61c], [0x180e, 0x180e], [0x200b, 0x200f], [0x2028, 0x202e], [0x2060, 0x206f], [0xfe00, 0xfe0f], [0xfeff, 0xfeff], [0xfff9, 0xfffb], [0xe0000, 0xe0fff],
+];
+const visible = (s: string): string => [...s].map((c) => {
+  const n = c.codePointAt(0)!;
+  return UNSEEN.some(([a, b]) => n >= a && n <= b) ? `[U+${n.toString(16).toUpperCase().padStart(4, '0')}]` : c;
+}).join('');
+/** What a sender wrote, with every such character as its code; bounded like bytes. */
+function senderText(s: string): string {
+  const b = Buffer.from(s, 'utf8');
+  return b.length <= SHOWN_BYTES ? visible(s) : `${b.length} bytes of text, starting ${visible([...s].slice(0, 64).join(''))}, ${hashOf(b)}`;
+}
+
+/**
+ * What a sender sets beside the legs (gate row 31). It pays nobody, but the signature covers it, so it is shown where there is any: the labels are the
+ * Console's. An order between the legs is metadata too and has its own pair (`Order`, src/display.ts).
+ */
+function besidePairs(rawTransaction: unknown): DisplayPair[] {
+  const { header = {}, body } = rawTransaction as { header?: Record<string, unknown>; body: Record<string, unknown> };
+  const given = (v: unknown): boolean => v !== undefined && v !== null && v !== '';
+  const text = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
+  const hex = (v: unknown): string => { const h = text(v).replace(/^0x/i, '').toLowerCase(); return /^(?:[0-9a-f]{2})+$/.test(h) ? bytesText(h) : `not readable as bytes: ${senderText(text(v))}`; };
+  const out: DisplayPair[] = [];
+  if (given(header['memo'])) out.push(['Memo (written by the sender)', senderText(text(header['memo']))]);
+  if (given(header['initiator'])) out.push(['Signing began with (initiator)', hex(header['initiator'])]);
+  const read = readHeaderMetadata(rawTransaction);
+  if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
+  if (body['writeToState']) out.push(['Also kept as the account\'s state', 'yes']);
+  return out;
+}
 
 function callText(leg: KernelLeg, target: string, data: string, label: Label): string {
   const on = target === leg.kernel ? `${target} (THIS ACCOUNT ITSELF)` : label(target);
@@ -34,9 +71,7 @@ function callText(leg: KernelLeg, target: string, data: string, label: Label): s
     if (selector === '095ea7b3' && args.length === 128) return `ALLOWANCE: ${at(0)} may take ${word(1) === UNLIMITED ? 'WITHOUT LIMIT' : `up to ${num(word(1))} base units`} of token ${on} later, without asking again`;
     if (selector === '23b872dd' && args.length === 192 && address(1)) return `transferFrom: move ${num(word(2))} base units of token ${on} from ${at(0)} to ${at(1)}`;
   }
-  const bytes = data.length / 2;
-  const shown = bytes <= SHOWN_BYTES ? `0x${data}` : `${bytes} bytes, starting 0x${data.slice(0, 128)}, keccak256 0x${Buffer.from(keccak256(Buffer.from(data, 'hex'))).toString('hex')}`;
-  return `NOT KNOWN to this signer, on ${on}: data ${shown}`;
+  return `NOT KNOWN to this signer, on ${on}: data ${bytesText(data)}`;
 }
 
 function evmPairs(leg: KernelLeg, name: string, hex: string, label: Label): DisplayPair[] {
@@ -81,7 +116,7 @@ function midnightPairs(leg: KernelLeg, name: string, hex: string, label: Label):
   if (p.added) {
     const { keys, powers, threshold } = p.added;
     out.push([`${name} votes needed`, `${threshold} of ${powers.reduce((a, b) => a + b, 0)}`]);
-    keys.forEach((k, i) => { if (powers[i] !== 0) out.push([`${name} attestor place ${i + 1}`, `${powers[i]} vote(s), key x ${k.x}, y ${k.y}`]); });
+    keys.forEach((k, i) => { out.push([`${name} attestor place ${i + 1}`, powers[i] === 0 ? 'empty: no votes' : `${powers[i]} vote(s), key x ${k.x}, y ${k.y}`]); });
   }
   out.push([`${name} salt`, `0x${p.salt}`]);
   return out;
@@ -105,5 +140,5 @@ export function kernelDisplay(rawTransaction: unknown, label: Label = (v) => v):
     const hex = String(data[i + 1]).replace(/^0x/i, '').toLowerCase();
     out.push(...(midnight ? midnightPairs : evmPairs)(leg, name, hex, label));
   }
-  return out;
+  return [...out, ...besidePairs(rawTransaction)];
 }

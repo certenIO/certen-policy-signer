@@ -4,7 +4,7 @@
  *
  * A display is an ordered list of `[label, value]` string pairs built ONLY from facts this signer decoded
  * off the transaction (or, for a proposal, from the typed operations it will itself build into the
- * transaction). Nothing a submitter wrote as prose (memo, description) is shown, and nothing is guessed:
+ * transaction). Nothing a submitter wrote as prose (memo, description) is shown, but for the memo of a kernel intent, as text; and nothing is guessed:
  * a fact the decoders did not produce is an absent pair, never a placeholder.
  *
  * The transaction hash and the vote are deliberately NOT in the hash; the signature binds the transaction

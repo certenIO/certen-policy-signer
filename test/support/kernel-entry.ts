@@ -93,6 +93,7 @@ export function undecodable(): Array<[name: string, rule: string, tx: RawTx]> {
     ['a batch of transactions with the payment inside', 'body_type', { header: tx.header, body: { type: 'batch', transactions: [writeOf(['7b7d']), tx] } }],
     ['a scratch write', 'body_field', { header: tx.header, body: { ...tx.body, scratch: true } }],
     ['a principal outside the kernel URL grammar', 'principal', writeOf(good, 'acc://Fic-Harbor.acme/kernel')],
+    ['a header that expires', 'header_field', writeOf(good, KERNEL_ACCOUNT, { expire: { atTime: '2027-02-01T00:00:00Z' } })],
     ['a header that holds the transaction', 'header_field', writeOf(good, KERNEL_ACCOUNT, { holdUntil: { minorBlock: 5 } })],
     ['a header with extra authorities', 'header_field', writeOf(good, KERNEL_ACCOUNT, { authorities: ['acc://fic-other.acme/book'] })],
   ];

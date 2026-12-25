@@ -4,6 +4,7 @@ import { kernelDisplay } from '../src/binding/kernel-display.js';
 import { showsKernelIntent, tclSummaryV1, withDisplay } from '../src/display.js';
 import type { PolicyRequest } from '../src/types.js';
 import { encodeKernelCalls, encodeKernelControl, kernelKeccak } from './support/console/kernel/kernel/sdk/kernel/wire.js';
+import { plainText } from './support/console/kernel/kernel/view.js';
 import { tclSummaryV1 as consoleSummary } from './support/console/main/handoff/summary.js';
 import { decide } from './support/decision-rig.js';
 import { KERNEL_A, NOW_S, kernelTx, undecodable, writeOf } from './support/kernel-entry.js';
@@ -16,6 +17,10 @@ const call = (target: string, data = '0x', value = 0n, minGas = 0n, checkReturn 
 const pay = (...calls: Array<ReturnType<typeof call>>) => kernelTx([{ notAfter: NOW_S + 3600, epoch: 'e7'.repeat(32), payload: Buffer.from(encodeKernelCalls(calls)).toString('hex') }]);
 const rows = (tx: unknown) => Object.fromEntries(kernelDisplay(tx)!);
 const long = '0xdeadbeef' + 'ab'.repeat(300);
+
+// gate row 31: what a sender sets beside the payment itself
+const plain = pay(call(a('20'), '0x', 3n));
+const kept = (header: Record<string, unknown>, body = {}) => ({ header: { ...plain.header, ...header }, body: { ...plain.body, ...body } });
 
 describe('kernelDisplay', () => {
   it('a payment: network, account, window, epoch, the sum, and each call with everything it holds', () => {
@@ -65,6 +70,25 @@ describe('kernelDisplay', () => {
     }
     expect(r['Leg 1 salt']).toBe(h('5a'));
   });
+  const beside = (tx: unknown) => { const known = new Set(kernelDisplay(plain)!.map((p) => JSON.stringify(p))); return kernelDisplay(tx)!.filter((p) => !known.has(JSON.stringify(p))); };
+  it('memo, initiator, other metadata and the copy kept as state are shown, and nothing is said where there is none', () => {
+    expect(beside(kept({ memo: 'rent for May' }))).toEqual([['Memo (written by the sender)', 'rent for May']]);
+    expect(beside(kept({ initiator: 'AB'.repeat(32) }))).toEqual([['Signing began with (initiator)', h('ab')]]);
+    expect(beside(kept({ metadata: 'abcd' }))).toEqual([['Header metadata', '0xabcd']]);
+    expect(beside(kept({}, { writeToState: true }))).toEqual([["Also kept as the account's state", 'yes']]);
+    expect(beside(kept({ memo: '', metadata: '' }, { writeToState: false }))).toEqual([]);
+    // an order has its own row, in words
+    expect(beside(kept({ metadata: Buffer.from('certen-order/1;on-failure=stop').toString('hex') }))).toEqual([]);
+  });
+  it('a memo is text: what nobody can see is shown by its code, as the Console does, and a long one by its length, its start and its hash', () => {
+    const odd = 'a\nb' + [0x202e, 0x200b, 0x1b, 0xfeff].map((n) => String.fromCodePoint(n)).join('') + '<b>';
+    expect(beside(kept({ memo: odd }))[0]![1]).toBe('a[U+000A]b[U+202E][U+200B][U+001B][U+FEFF]<b>');
+    expect(beside(kept({ memo: odd }))[0]![1]).toBe(plainText(odd));
+    const [one, two] = ['x', 'y'].map((end) => beside(kept({ memo: 'm'.repeat(300) + end }))[0]![1]);
+    expect(one).toBe(`301 bytes of text, starting ${'m'.repeat(64)}, keccak256 ${kernelKeccak(Buffer.from('m'.repeat(300) + 'x'))}`);
+    expect(two).not.toBe(one);
+    expect(beside(kept({ metadata: 'ab'.repeat(300) }))[0]![1]).toBe(`300 bytes, starting 0x${'ab'.repeat(64)}, keccak256 ${kernelKeccak(Buffer.from('ab'.repeat(300), 'hex'))}`);
+  });
   it('one that cannot be read says so; another data write has no such pair', () => {
     for (const [, rule, tx] of undecodable()) expect(kernelDisplay(tx)?.[0]?.[1]).toContain(rule);
     expect(kernelDisplay(writeOf(['7b7d']))).toBeUndefined();
@@ -73,7 +97,7 @@ describe('kernelDisplay', () => {
 
 describe('the question and the summary', () => {
   it('the decision service is sent the pairs, and the Console computes the same summary hash', async () => {
-    const tx = pay(call(a('20'), '0x', 3n));
+    const tx = kept({ memo: 'rent for May', initiator: 'ab'.repeat(32), metadata: 'abcd' }, { writeToState: true });
     const { request } = await decide(tx, { decision: 'pending' });
     expect(request.display!.slice(-kernelDisplay(tx)!.length)).toEqual(kernelDisplay(tx));
     expect(request.summaryHash).toBe(consoleSummary(request.display!));

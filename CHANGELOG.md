@@ -35,6 +35,7 @@ Anything in that list appears here with a migration note before it ships in a re
 - The officer intake refuses an approve on a stored request that does not show them: `kernel_display_incomplete` (409). A reject is not refused.
 - Legs on a Midnight network (chain ids 6436000, 6436001, 6436002, 6436099) are read, shown and held to `value_ceiling`: NIGHT as the native value, any other token and every shielded amount as a token amount.
 - An approve is refused for a shielded amount above 2^64 - 1, which no coin can hold: `kernel_intent_undecodable`, rule `payment_never_runs`.
+- The display of a kernel intent also has the memo (as text, invisible characters by their code), the initiator, header metadata that is no order, and whether the entry is kept as the account's state; each only when the transaction has it. An attestor place without votes is named.
 - Migration: an open question about a kernel payment that was stored before the upgrade is asked again with the full display.
 
 ### Changed (VR C11, body hash and kernel amounts)
