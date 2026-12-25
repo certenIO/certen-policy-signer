@@ -120,7 +120,7 @@ async function signer(node: Node, store: Store, o: { human?: boolean; keyed?: bo
     pauses: NO_PAUSES, accumulate: acc, policy, store, resolver: new Resolver(acc), logger, options: { submitRejectVote: true },
     readPage: (page) => readPage(node as unknown as RawAccumulateClient, page),
     keyring: o.keyed ? new MapKeyring([{ page: SEAT, book: BOOK, signer: new LocalSigner(new Uint8Array(32).fill(5)) }] as never) : noKeyKeyring('FICTIONAL: no key here'),
-    ...(o.human ? { humanOnlyPages: [PEOPLE] } : {}),
+    ...(o.human ? { humanOnlyPages: [PEOPLE] } : {}), peoplesPages: [PEOPLE],
   });
   const cfg = { officer_intake: { enabled: true, human_pages: [PEOPLE], landed_timeout_ms: 300 }, decoders: { labels: {}, evm_abi: [] } } as unknown as Config;
   const intake = buildOfficerIntake(cfg, node as unknown as RawAccumulateClient, store, {} as DecoderRegistry, logger, (h, a, raw) => orch.judgeKernelAgain(h, a, raw), (h) => orch.refreshStoredDisplay(h));
@@ -561,9 +561,9 @@ describe('a seat with a policy and people', () => {
     }
   });
 
-  it('near misses: no vote of the book, a vote of the seat\'s own page that no officer gave here, or an abstention: `final`, as before', async () => {
+  it('near misses: no vote of the book, a vote of the seat\'s own page or of a page that nobody named as people\'s, which no officer gave here, or an abstention: `final`, as before', async () => {
     const vote = (origin: string, v: 'accept' | 'abstain') => [{ origin, authority: BOOK, delegators: [], vote: v, historical: true }];
-    for (const votes of [[], vote(SEAT, 'accept'), vote(PEOPLE, 'abstain')]) {
+    for (const votes of [[], vote(SEAT, 'accept'), vote(`${BOOK}/4`, 'accept'), vote(PEOPLE, 'abstain')]) {
       const [node, store] = [new Node(), new MemoryStore()];
       const s = await signer(node, store, { keyed: true });
       await s.poll(SEAT);
@@ -572,6 +572,33 @@ describe('a seat with a policy and people', () => {
       expect((await s.poll(SEAT)).status).toBe('final');
       expect(await store.getReceipt(node.hash)).toMatchObject({ voteNotSubmitted: { chainStatus: 'executed' } });
     }
+  });
+
+  it('people who signed elsewhere, on a page that the configuration names as people\'s: the request ends by their vote', async () => {
+    const [node, store] = [new Node(), new MemoryStore()];
+    const s = await signer(node, store, { keyed: true });
+    await s.poll(SEAT);
+    node.votesShown = false;
+    const other = await signer(node, new MemoryStore(), { human: true });          // another signer's intake: this one's store knows nothing of it
+    await other.poll();
+    for (const who of [ann, ben]) expect(outcome(await other.sign(who, 'approve'))).toEqual([200, 'landed']);
+    node.votesShown = true; ends(node);
+    expect((await s.poll(SEAT)).status).toBe('signed');
+    expect((await store.getReceipt(node.hash))!.policyEvidence).toMatchObject({ personalSignature: { page: PEOPLE, vote: 'approve', relayedBy: 'not-determined' } });
+  });
+
+  it('the votes cannot be read for more than an hour: an error is logged at every look, not only a warning', async () => {
+    const store = new MemoryStore();
+    const { node } = await bothLanded(store);
+    const s = await signer(node, store, { keyed: true });
+    node.votesShown = true; ends(node);
+    node.getAuthoritySignatures = async () => ({ delivered: false, votes: [], unavailable: 'FICTIONAL node down' });
+    const errors = () => s.logs.filter((l) => l['level'] === 50 && String(l['why']).includes('FICTIONAL node down')).length;
+    await s.poll(SEAT); await s.poll(SEAT);
+    expect(errors()).toBe(0);
+    await store.update(node.hash, { createdAt: Date.now() - 3_700_000 });
+    await s.poll(SEAT); await s.poll(SEAT);
+    expect([errors(), (await store.get(node.hash))?.status]).toEqual([2, 'awaiting_policy']);
   });
 
   it('the engine never answered, and the people signed: their vote ends it, and the engine is not asked about a payment that is over', async () => {

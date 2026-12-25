@@ -356,6 +356,7 @@ async function main() {
     // G-65: an updateKeyPage is approved only after its operations are checked against the page as it reads now.
     readPage: (page) => readPage(accumulate, page),
     humanOnlyPages: humanScopes.map((s) => s.page),
+    peoplesPages: cfg.officer_intake?.enabled ? cfg.officer_intake.human_pages ?? [] : [],
     pauses: pause, seats: seatRules, binding: { nonces, pins: policyPins, refusals, ...(bindingWorld ? { world: bindingWorld } : {}), nowSeconds },
     ...(wrapperMode ? { wrapper: wrapperMode } : {}),
     options: {

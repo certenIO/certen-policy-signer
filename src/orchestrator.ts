@@ -139,6 +139,8 @@ export interface OrchestratorDeps {
    * delegation path, a human-only page has none.
    */
   humanOnlyPages?: string[];
+  /** VR C11: the key pages of people (`officer_intake.human_pages`). A vote of a book given by one of them is a person's. */
+  peoplesPages?: string[];
   /**
    * Wrapper mode (`attachment_model: wrapper`, wrapper runbook change 2). Present = this signer is a
    * delegate on enrolled wrapper pages, and every vote's path is derived per transaction from the human
@@ -1526,10 +1528,12 @@ export class Orchestrator {
     const { store, logger, accumulate, readPage } = this.d;
     const getTxSignatures = accumulate.getTxSignatures?.bind(accumulate);
     const getAuthoritySignatures = accumulate.getAuthoritySignatures?.bind(accumulate);
-    const r = await endByPeoplesVote({ store, logger, now: this.now, ...(readPage ? { readPage } : {}), ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}) }, { ...row, account: row.account || tx.account }, key, tx.txHash, tx.account);
+    const r = await endByPeoplesVote({ store, logger, now: this.now, ...(readPage ? { readPage } : {}), ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}) }, [...(this.d.peoplesPages ?? []), ...this.humanOnly], { ...row, account: row.account || tx.account }, key, tx.txHash, tx.account);
     if ('read' in r) return r.read;
     if ('none' in r) return undefined;
-    logger.warn({ tx: tx.txHash, page: tx.signerUrl, why: r.unreadable }, "transaction final, but whether this seat's people voted cannot be read yet; nothing recorded, read again next poll");
+    // The second look and every later one, an hour after the request came: no passing trouble of a node any more, a person has to look.
+    const lasting = !!row.lastError?.startsWith('final_unconfirmed: ') && this.now() - row.createdAt > 3_600_000;
+    logger[lasting ? 'error' : 'warn']({ tx: tx.txHash, page: tx.signerUrl, why: r.unreadable }, "transaction final, but whether this seat's people voted cannot be read yet; nothing recorded, read again next poll");
     return store.update(key, { lastError: `final_unconfirmed: ${r.unreadable}` });
   }
 

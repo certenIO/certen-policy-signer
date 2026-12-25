@@ -470,15 +470,17 @@ export async function advancePersonalPath(d: PersonalPathDeps, r: LandedOfficerS
  * caller holds the request's lock. `read`: the row, ended when the people's page voted; `none`: no vote of this seat's people is on the record; `unreadable`:
  * the chain could not be read, so nothing is known and nothing may be recorded.
  *
- * The people's page is the page that the network names for the vote of the seat's book. The seat's own page counts only when this intake sent a signature for
- * it: otherwise the vote there is not known to be a person's.
+ * The network names the page that gave the vote of the seat's book. It is the people's when this intake sent a signature for it, or when the configuration
+ * names it as a page of people (`peoplesPages`) and it is not the seat's own page. Any other page can hold the key of another machine: `none`.
  */
-export async function endByPeoplesVote(d: PersonalPathDeps, req: SigningRequest, key: string, txHash: string, principal: string): Promise<{ read: SigningRequest } | { none: true } | { unreadable: string }> {
+export async function endByPeoplesVote(d: PersonalPathDeps, peoplesPages: readonly string[], req: SigningRequest, key: string, txHash: string, principal: string): Promise<{ read: SigningRequest } | { none: true } | { unreadable: string }> {
   const b = await bookVote(d.getAuthoritySignatures, txHash, principal, req.signerUrl);
   if ('unreadable' in b) return { unreadable: b.unreadable };
   if (!b.origin || !b.vote || b.vote === 'abstain') return { none: true };
   const submissions = await sentByIntake(d.store, txHash);
-  if (norm(b.origin) === norm(req.signerUrl) && !submissions.some((s) => norm(s.delegators.at(-1) ?? s.page) === norm(b.origin!))) return { none: true };
+  const [origin, own] = [norm(b.origin), norm(req.signerUrl)];
+  const sentHere = submissions.some((s) => norm(s.delegators.at(-1) ?? s.page) === origin);
+  if (!sentHere && (origin === own || !peoplesPages.some((p) => norm(p) === origin))) return { none: true };
   if (!d.getTxSignatures || !d.readPage) return { unreadable: 'no chain or page reader is configured' };
   const row = await advanceOne(d, { txHash, authority: b.origin, submissions }, key);
   return row && !UNDECIDED.includes(row.status) ? { read: row } : { unreadable: row && untold(row.lastError) ? row.lastError! : 'the signatures or the page could not be read' };
