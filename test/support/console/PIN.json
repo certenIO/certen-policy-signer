@@ -12,7 +12,7 @@
     }
   },
   "kernel": {
-    "commit": "b780725a57c956d914c947a4fec9ec5859cf84c4",
+    "commit": "3ef13a6bd316f105f259bb37f003bd56bdf5be24",
     "files": {
       "handoff/summary.ts": "ad3027a01fa83132929fc091a573b88061b22041bbceccf27509c7961e6daaa0",
       "kernel/fact.ts": "4e3214aff65bfeebb0d2a71338e37f9047eee2d376b75a5b02e4c03b2cf0d0e0",
@@ -45,9 +45,9 @@
     }
   },
   "types": {
-    "commit": "c083d66efd6e1f7eed8be64031a4337cea9fccbc",
+    "commit": "e42cfdf9fa806a8e0a53a965af2f26c41acf403d",
     "files": {
-      "src/types.ts": "31855dc5b8bebb9177a8171a668e9cad0a078ebb8251a06535083ed805707dec",
+      "src/types.ts": "b62d8d3a9ab5ce514009e0757ad3f107ec351fd75e0bcbb77cd7ace874cb5405",
       "src/binding/leg-order.ts": "22f0481cc935ad47fb72c838f3eb17dc7d85777fb39c6d179213af2eb2788cae",
       "src/binding/kernel-entry.ts": "d2be0f72adb9f462add5a29f08bdf8c8e0d0cc26db871705507dfaebec38df40",
       "src/binding/kernel-midnight.ts": "30f551d11b86d81109497f48e675d8b3ae65d80afb219ba39c9114ef3b475f69",
