@@ -592,6 +592,8 @@ export interface SigningRequest {
   pendingFinal?: FinalisedHold;
   /** G-69: the signatures from a human-only seat's page that the chain counts, one per seat (partial signers kept). */
   humanSignatures?: HumanSignature[];
+  /** VR C11: each time the stored display was made again for the same transaction, oldest first. An approval given before is asked for again. */
+  displayChanges?: DisplayChange[];
   /** G-69: the people ended the request with the OPPOSITE of the vote the policy decision owed. */
   humanOverride?: { owed: 'approve' | 'reject'; cast: 'approve' | 'reject' };
   /**
@@ -601,6 +603,18 @@ export interface SigningRequest {
   unprovenReads?: { count: number; rule: string; firstAt: number; lastAt: number; nextReadAt: number };
   /** VR C11 T-10: the request ended because the transaction is final, but its body did not hash to it, so it was not judged. */
   finalUnjudged?: { chainStatus: string; bodyHashed: false; rule: string; at: number };
+}
+
+/** VR C11: the stored display of a request was replaced by the one this version makes of the same transaction. */
+export interface DisplayChange {
+  /** ms since the epoch */
+  at: number;
+  /** the `summaryHash` before; null when the stored request had none */
+  from: string | null;
+  to: string;
+  reason: string;
+  /** the key hashes whose approvals the chain counted at that moment: each is asked for again */
+  approvedBefore: string[];
 }
 
 /** One seat's signature on a human-only seat's page, as read from the chain. */

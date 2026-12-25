@@ -43,6 +43,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     // EWA SP-07 / SP-08: account-authority and cross-party proposals are judged against authority sets read now
     readAuthorities: (url) => readAuthorities(accumulate, url),
     getPolicyRequest: (h) => store.getPolicyRequest(h),
+    displayChangedAt: async (h) => (await store.listForTx(h)).flatMap((r) => (r.displayChanges ?? []).map((c) => c.at)),
     saveAwaiting: (pr) => store.savePolicyRequest(pr),
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
     labels: cfg.decoders.labels,

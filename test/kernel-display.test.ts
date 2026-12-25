@@ -1,6 +1,6 @@
 /** VR C11 review 1, D1: what the display says of a kernel intent. */
 import { describe, expect, it } from 'vitest';
-import { kernelDisplay } from '../src/binding/kernel-display.js';
+import { kernelDisplay, visible } from '../src/binding/kernel-display.js';
 import { showsKernelIntent, tclSummaryV1, withDisplay } from '../src/display.js';
 import type { PolicyRequest } from '../src/types.js';
 import { encodeKernelCalls, encodeKernelControl, kernelKeccak } from './support/console/kernel/kernel/sdk/kernel/wire.js';
@@ -88,6 +88,18 @@ describe('kernelDisplay', () => {
     expect(one).toBe(`301 bytes of text, starting ${'m'.repeat(64)}, keccak256 ${kernelKeccak(Buffer.from('m'.repeat(300) + 'x'))}`);
     expect(two).not.toBe(one);
     expect(beside(kept({ metadata: 'ab'.repeat(300) }))[0]![1]).toBe(`300 bytes, starting 0x${'ab'.repeat(64)}, keccak256 ${kernelKeccak(Buffer.from('ab'.repeat(300), 'hex'))}`);
+  });
+  it('the signer and the Console call the same characters invisible: every character there is, compared one by one', () => {
+    const differ: string[] = [];
+    let shownByCode = 0;
+    for (let n = 0; n <= 0x10ffff; n++) {
+      const c = String.fromCodePoint(n);
+      const mine = visible(c);
+      if (mine !== c) shownByCode++;
+      if (mine !== plainText(c)) differ.push(n.toString(16));
+    }
+    expect(differ).toEqual([]);
+    expect(shownByCode).toBeGreaterThan(4096);
   });
   it('one that cannot be read says so; another data write has no such pair', () => {
     for (const [, rule, tx] of undecodable()) expect(kernelDisplay(tx)?.[0]?.[1]).toContain(rule);

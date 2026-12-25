@@ -4,7 +4,7 @@ import { AccumulateClient } from './accumulate/client.js';
 import { sha256Hex } from './accumulate/signing.js';
 import { Keyring } from './signer/keyring.js';
 import { PolicyClient } from './policy/policy.js';
-import { Store, humanRecordId } from './store/store.js';
+import { Store, TERMINAL, humanRecordId, keyOf } from './store/store.js';
 import { Resolver } from './resolver.js';
 import { Logger } from './logger.js';
 import { VoteBackend, VoteResult, DirectVoteBackend } from './vote/backend.js';
@@ -741,8 +741,9 @@ export class Orchestrator {
       // page's thresholds, so a signature that landed after officer intake stopped watching still ends it.
       logger.debug({ tx: ref.txHash }, 'awaiting a human signature through officer intake; reading the chain');
       const getTxSignatures = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
-      return (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
+      const row = (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
         ?? (await store.get(key))!;
+      return row.status === 'awaiting_human' ? this.refreshDisplay(tx, ref, key, row) : row;
     }
     await store.update(key, {
       status: 'awaiting_policy', account: tx.account, signerVersion: tx.signerVersion,
@@ -816,63 +817,14 @@ export class Orchestrator {
     }
 
     // 2. Decide
-    // DAX-4S: a seat that requires binding tells the decision service the exact request the signer will bind (the ten members of the
-    // core's request hash, the validator operation id among them, plus `legCount` and the intent's `grantRef`), so a service with no
-    // chain access can build the same hash. A several-leg intent carries its `binding` too (`legCount` above 1): the decision service
-    // refuses it by name (`multi_leg_unsupported`) and so does the signer's own check; neither side silently skips it. A transaction
-    // the signer cannot read as an intent at all (no binding built) carries none, and its decision is refused later by name.
     const seat = this.seatOf(ref.signerUrl);
-    const presentedBinding = seat.binding ? buildPresentedRequest(tx, presentOptionsOf(seat.binding)) : undefined;
-    const policyReq: PolicyRequest = withDecisionTransaction(withDisplay({
-      requestId: randomUUID(),
-      txHash: tx.txHash,
-      operationId: tx.operationId,
-      // Which of our pages is asking. The wallet has always known -- it is how the poller found this
-      // transaction -- and until F5 simply never passed it on.
-      signerUrl: tx.signerUrl,
-      // WHO the transaction is about, when the payload named someone. Spread rather than assigned: an
-      // intent that named nobody must produce a request with NO `subject` key at all, because "absent"
-      // and "unknown" are the same state and the signer has no business inventing the difference.
-      ...(tx.summary.subject ? { subject: tx.summary.subject } : {}),
-      account: tx.account,
-      chain: tx.summary.chain,
-      actionSummary: tx.summary.action,
-      target: tx.summary.target,
-      value: tx.summary.value,
-      values: tx.summary.values,
-      // Tells the engine whether `values` is the WHOLE picture. Without it, a partial list of amounts is
-      // indistinguishable from a complete one, and the engine's own ceiling has the same blind spot ours had.
-      unpricedLegs: tx.summary.unpricedLegs,
-      calldataDecoded: tx.summary.calldataDecoded,
-      // What the call GRANTS, beside what it moves. An engine gating only on `values` auto-approves an
-      // unlimited spending authority, because an approve moves nothing at all. T18/T21.
-      grant: tx.summary.grant,
-      // The transaction's own header, read from Accumulate for every body type (task 2.5, F23): the
-      // principal, the additional authorities Accumulate will enforce (the submitter chose them — a
-      // required-party rule must check this list, A2), the ON-CHAIN deadline and the memo.
-      header: tx.header,
-      // Phase 6 seat contract §1. Spread so an absent fact is an absent key, never `undefined`.
-      bodyType: tx.bodyType,
-      ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
-      ...(tx.summary.assets ? { assets: tx.summary.assets } : {}),
-      // A body that provably carries no contract call (an acceptance, a governance body, or any non-WriteData body)
-      // has selfCall=false and targetKnown=true. An undecoded WriteData leaves both absent, so rules stay indeterminate.
-      ...(tx.summary.selfCall !== undefined ? { selfCall: tx.summary.selfCall } : noContractCall(tx) ? { selfCall: false } : {}),
-      ...(kernelTargets(tx.rawTransaction, this.d.pins)
-        ?? (tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {})),
-      ...(tx.governance ? { governance: tx.governance } : {}),
-      ...(tx.acceptance ? { acceptance: tx.acceptance } : {}),
-      // Wrapper mode: which person's wrapper this vote is for. Each path is its own question to the engine.
-      ...(ref.delegators?.length ? { wrapper: { page: ref.delegators[0]!, path: [...ref.delegators] } } : {}),
-      ...(kind === 'wrapper_create' ? { wrapper: { page: tx.account, path: [] } } : {}),
-      ...(kind ? { attachmentKind: kind } : {}),
-      ...(presentedBinding?.ok ? { binding: policyBindingOf(presentedBinding.value) } : {}),
-      // DAX7C-F1: what actually executes, as a SIBLING of `binding` (never inside it), so a decision service can decode it instead of reading our
-      // prose. Only for ONE mapped leg, already authenticated against the commitment; omitted (never null) otherwise.
-      ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
-      // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
-      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
-    }, { labels: this.d.displayLabels }, tx.rawTransaction), tx.rawTransaction);
+    const policyReq = this.policyRequestOf(tx, ref, kind);
+    // VR C11: an open question that is asked again with another display (an older signer stored it) is a change that people must be told about.
+    const before = await store.get(key);
+    if (before?.policyRequestId !== undefined) {
+      const prior = await store.getPolicyRequest(key);
+      if (prior?.requestId === before.policyRequestId) await this.noteDisplayChange(key, before, prior, policyReq);
+    }
     await store.update(key, { policyRequestId: policyReq.requestId });
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the
@@ -1189,6 +1141,103 @@ export class Orchestrator {
       // G-64: a refusal before any decision ends the hold too (after a decision it has already ended).
       ...finaliseHold(await this.d.store.get(this.rid(tx)), refusal.lastError, this.now()),
     });
+  }
+
+  /** The question about `tx` as this version asks it, with the display and its digest made from the transaction that was read. */
+  private policyRequestOf(tx: ResolvedTx, ref: PendingRef, kind: AttachmentKind | undefined): PolicyRequest {
+    // DAX-4S: a seat that requires binding tells the decision service the exact request the signer will bind (the ten members of the
+    // core's request hash, the validator operation id among them, plus `legCount` and the intent's `grantRef`), so a service with no
+    // chain access can build the same hash. A several-leg intent carries its `binding` too (`legCount` above 1): the decision service
+    // refuses it by name (`multi_leg_unsupported`) and so does the signer's own check; neither side silently skips it. A transaction
+    // the signer cannot read as an intent at all (no binding built) carries none, and its decision is refused later by name.
+    const seat = this.seatOf(ref.signerUrl);
+    const presentedBinding = seat.binding ? buildPresentedRequest(tx, presentOptionsOf(seat.binding)) : undefined;
+    return withDecisionTransaction(withDisplay({
+      requestId: randomUUID(),
+      txHash: tx.txHash,
+      operationId: tx.operationId,
+      // Which of our pages is asking. The wallet has always known -- it is how the poller found this
+      // transaction -- and until F5 simply never passed it on.
+      signerUrl: tx.signerUrl,
+      // WHO the transaction is about, when the payload named someone. Spread rather than assigned: an
+      // intent that named nobody must produce a request with NO `subject` key at all, because "absent"
+      // and "unknown" are the same state and the signer has no business inventing the difference.
+      ...(tx.summary.subject ? { subject: tx.summary.subject } : {}),
+      account: tx.account,
+      chain: tx.summary.chain,
+      actionSummary: tx.summary.action,
+      target: tx.summary.target,
+      value: tx.summary.value,
+      values: tx.summary.values,
+      // Tells the engine whether `values` is the WHOLE picture. Without it, a partial list of amounts is
+      // indistinguishable from a complete one, and the engine's own ceiling has the same blind spot ours had.
+      unpricedLegs: tx.summary.unpricedLegs,
+      calldataDecoded: tx.summary.calldataDecoded,
+      // What the call GRANTS, beside what it moves. An engine gating only on `values` auto-approves an
+      // unlimited spending authority, because an approve moves nothing at all. T18/T21.
+      grant: tx.summary.grant,
+      // The transaction's own header, read from Accumulate for every body type (task 2.5, F23): the
+      // principal, the additional authorities Accumulate will enforce (the submitter chose them — a
+      // required-party rule must check this list, A2), the ON-CHAIN deadline and the memo.
+      header: tx.header,
+      // Phase 6 seat contract §1. Spread so an absent fact is an absent key, never `undefined`.
+      bodyType: tx.bodyType,
+      ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
+      ...(tx.summary.assets ? { assets: tx.summary.assets } : {}),
+      // A body that provably carries no contract call (an acceptance, a governance body, or any non-WriteData body)
+      // has selfCall=false and targetKnown=true. An undecoded WriteData leaves both absent, so rules stay indeterminate.
+      ...(tx.summary.selfCall !== undefined ? { selfCall: tx.summary.selfCall } : noContractCall(tx) ? { selfCall: false } : {}),
+      ...(kernelTargets(tx.rawTransaction, this.d.pins)
+        ?? (tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {})),
+      ...(tx.governance ? { governance: tx.governance } : {}),
+      ...(tx.acceptance ? { acceptance: tx.acceptance } : {}),
+      // Wrapper mode: which person's wrapper this vote is for. Each path is its own question to the engine.
+      ...(ref.delegators?.length ? { wrapper: { page: ref.delegators[0]!, path: [...ref.delegators] } } : {}),
+      ...(kind === 'wrapper_create' ? { wrapper: { page: tx.account, path: [] } } : {}),
+      ...(kind ? { attachmentKind: kind } : {}),
+      ...(presentedBinding?.ok ? { binding: policyBindingOf(presentedBinding.value) } : {}),
+      // DAX7C-F1: what actually executes, as a SIBLING of `binding` (never inside it), so a decision service can decode it instead of reading our
+      // prose. Only for ONE mapped leg, already authenticated against the commitment; omitted (never null) otherwise.
+      ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
+      // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
+      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
+    }, { labels: this.d.displayLabels }, tx.rawTransaction), tx.rawTransaction);
+  }
+
+  /**
+   * VR C11: what is shown for a request that people may already have approved is about to change, for the same transaction. Written on the row before the
+   * new display is stored: officer intake reads it to ask again for each approval that was given before (src/officer/intake.ts `oldApprovals`).
+   */
+  private async noteDisplayChange(key: string, row: SigningRequest, stored: PolicyRequest, next: PolicyRequest): Promise<void> {
+    if (stored.summaryHash === next.summaryHash || next.summaryHash === undefined) return;
+    const last = row.displayChanges?.at(-1);
+    if (last && last.from === (stored.summaryHash ?? null) && last.to === next.summaryHash) return; // noted, but the store failed before the display was kept
+    const change = {
+      at: this.now(), from: stored.summaryHash ?? null, to: next.summaryHash,
+      reason: 'this version shows the same transaction differently; an approval given on the earlier display does not count for this one and is asked for again',
+      approvedBefore: (row.humanSignatures ?? []).filter((s) => s.vote === 'approve').map((s) => s.publicKeyHash),
+    };
+    this.d.logger.warn({ audit: 'stored_display_changed', tx: row.txHash, key, ...change }, 'the stored display of a request was made again');
+    await this.d.store.update(key, { displayChanges: [...(row.displayChanges ?? []), change] });
+  }
+
+  /**
+   * VR C11: a request that waits for a person is never asked about again, so its display is made again here, from the transaction just read (its hash was
+   * checked). Only what is shown and the transaction beside it change. A seat of this signer that has already voted keeps its request too, and officer
+   * intake may be reading that one, so it is brought up to date with it.
+   */
+  private async refreshDisplay(tx: ResolvedTx, ref: PendingRef, key: string, row: SigningRequest): Promise<SigningRequest> {
+    const { store } = this.d;
+    const next = this.policyRequestOf(tx, ref, undefined);
+    const voted = (await store.listForTx(tx.txHash)).filter((r) => TERMINAL.includes(r.status)).map(keyOf);
+    for (const k of new Set([key, ...voted])) {
+      const stored = await store.getPolicyRequest(k);
+      if (!stored || stored.summaryHash === next.summaryHash) continue;
+      await this.noteDisplayChange(key, row, stored, next);
+      const { transaction: _t, transactionNotSent: _n, ...rest } = stored;
+      await store.savePolicyRequest(withDecisionTransaction({ ...rest, display: next.display, summaryHash: next.summaryHash }, tx.rawTransaction), k);
+    }
+    return (await store.get(key))!;
   }
 
   /**

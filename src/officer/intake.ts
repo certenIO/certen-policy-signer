@@ -75,6 +75,8 @@ export interface OfficerIntakeDeps {
   readPage: (page: string) => Promise<PageState>;
   /** The stored PolicyRequest for a tx hash (the Console was asked about it). */
   getPolicyRequest: (txHash: string) => Promise<PolicyRequest | undefined>;
+  /** VR C11: when the stored display of a transaction was made again (`SigningRequest.displayChanges`), in ms. Absent => it never is (no poll runs). */
+  displayChangedAt?: (txHash: string) => Promise<number[]>;
   /**
    * Store a request for a transaction this signer submitted that still awaits signatures (a proposal on a page
    * with threshold > 1), so further officers can sign it by tx ref. Absent => not recorded.
@@ -386,6 +388,28 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     }, { labels: d.labels }, p.rawTransaction), p.rawTransaction);
   }
 
+  /**
+   * VR C11: why this approve must wait because what is shown for the payment changed. An approval that an officer gave through this intake on another
+   * display than `summaryHash`, and that is on the chain for the same authority, would count together with this one. That officer approves again first
+   * (their own new approve is let through); the chain keeps one signature for a key, so theirs still counts once.
+   */
+  async function oldApprovals(r: Pick<PrepareRecord, 'txHash' | 'principal' | 'keyHash' | 'page' | 'delegators' | 'summaryHash'>): Promise<{ status: number; body: Record<string, unknown> } | undefined> {
+    const authority = (x: { page: string; delegators: string[] }) => x.delegators.at(-1) ?? x.page;
+    const seat = (x: { keyHash: string; page: string; delegators: string[] }) => [x.keyHash, x.page, ...x.delegators].map((u) => u.toLowerCase().replace(/\/+$/, '')).join(' ');
+    const given = submissionsFor(r.txHash).filter((s) => s.vote === 'approve' && sameUrl(authority(s), authority(r)));
+    const onThis = new Set(given.filter((s) => s.summaryHash === r.summaryHash).map(seat));
+    const open = given.filter((s) => !onThis.has(seat(s)));
+    if (open.length === 0 || open.some((s) => seat(s) === seat(r))) return undefined;
+    const changedAt = (await d.displayChangedAt?.(r.txHash)) ?? [];
+    const old = open.filter((s) => s.summaryHash !== undefined || changedAt.some((at) => at >= s.submittedAt));
+    if (old.length === 0) return undefined;
+    const chain = await d.chain.getTxSignatures?.(r.txHash, r.principal).catch(() => undefined);
+    if (!chain || chain.unavailable) return { status: 503, body: { error: 'signatures_unreadable', reason: 'what is shown for this payment has changed, and whether an earlier approval counts cannot be read now; try again in a minute' } };
+    const approveAgain = [...new Set(old.filter((s) => chain.signatures.some((c) => (c.vote ?? 'approve') === 'approve' && c.publicKeyHash.toLowerCase() === s.keyHash.toLowerCase())).map((s) => s.keyHash))];
+    if (approveAgain.length === 0) return undefined;
+    return { status: 409, body: { error: 'approval_asked_again', reason: 'what is shown for this payment has changed since it was first approved; whoever approved it before must look at it and approve again first', approveAgain } };
+  }
+
   async function txStatus(hash: string, principal: string): Promise<string> {
     return statusOf(await d.chain.getPendingTx(hash, principal).catch(() => ({ found: false, unavailable: true } as PendingTxResult)));
   }
@@ -638,12 +662,17 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
         return send(res, 409, { error: unshown.lastError, reason: unshown.reason, ...unshown.evidence });
       }
       // VR C11 D1: the officer signs what `display` says and nothing else, so a kernel intent is approved only when all of it is in there. A request
-      // that an older signer stored is refused by name until the next poll stores it again.
+      // that an older signer stored is refused by name until the next poll makes its display again (Orchestrator.refreshDisplay).
       if (vote === 'approve' && !showsKernelIntent(pr.display, live.rawTransaction, { labels: d.labels })) {
         d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: 'kernel_display_incomplete' }, 'officer prepare refused: the stored display does not show the kernel intent');
         return send(res, 409, { error: 'kernel_display_incomplete', reason: 'refusing to approve: this is a kernel intent and the request that was shown does not say what it does; load it again in a minute' });
       }
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
+      const wait = vote === 'approve' ? await oldApprovals({ txHash, principal, keyHash, page, delegators, summaryHash }) : undefined;
+      if (wait) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: wait.body.error, approveAgain: wait.body.approveAgain }, `officer prepare refused: ${wait.body.error}`);
+        return send(res, wait.status, wait.body);
+      }
     }
 
     const rec: PrepareRecord = {
@@ -831,6 +860,19 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
       }
     }
 
+    // 5c2. VR C11: the officer approved what the prepare showed. When the request shows something else by now, or that was not the whole kernel intent, or
+    // an approval given on an earlier display would count with this one, nothing is submitted.
+    if (rec.kind === 'transaction' && rec.vote === 'approve') {
+      const stored = await storedView(rec.txHash, rec.principal);
+      const wait = (stored && stored.summaryHash !== rec.summaryHash) || !showsKernelIntent(rec.display, rawTransaction, { labels: d.labels })
+        ? { status: 409, body: { error: 'display_changed', reason: 'what is shown for this payment has changed since it was opened; load it again and approve what it says now' } as Record<string, unknown> }
+        : await oldApprovals(rec);
+      if (wait) {
+        d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: wait.body.error, approveAgain: wait.body.approveAgain }, `officer signature REFUSED: ${wait.body.error}; nothing submitted`);
+        return send(res, wait.status, wait.body);
+      }
+    }
+
     // 5d. VR C11: the rules are asked again, with the facts of this moment. A person's hand-off may be hours old, and a hit may have come since. A refusal
     // takes back every approval that is prepared for this payment.
     if (rec.kind === 'transaction' && rec.vote === 'approve' && d.judgeKernel) {
@@ -882,7 +924,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     if (rec.kind === 'transaction') {
       // AGT-F130: kept per prepare, and persisted, so the time survives a restart before the threshold is met. A failed write is
       // logged and does not change the answer: the signature is already on the network.
-      const s: IntakeSubmission = { prepareId: rec.prepareId, txHash: rec.txHash, keyHash: rec.keyHash, page: rec.page, delegators: [...rec.delegators], vote: rec.vote, submittedAt: sentAt };
+      const s: IntakeSubmission = { prepareId: rec.prepareId, txHash: rec.txHash, keyHash: rec.keyHash, page: rec.page, delegators: [...rec.delegators], vote: rec.vote, submittedAt: sentAt, summaryHash: rec.summaryHash };
       submissions.set(s.prepareId, s);
       await (d.state?.saveIntakeRecord('submission', s.prepareId, { ...s }) ?? Promise.resolve())
         .catch((e) => d.logger.error({ prepareId: s.prepareId, txHash: s.txHash, err: (e as Error).message }, 'officer intake: could not persist the submission time; it is kept in memory only'));

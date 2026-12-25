@@ -221,6 +221,8 @@ export interface IntakeSubmission {
   vote: 'approve' | 'reject';
   /** ms since the epoch: the moment the intake sent the signature to the network. */
   submittedAt: number;
+  /** VR C11: the digest of the display it was given on. A submission that an older signer recorded has none. */
+  summaryHash?: string;
 }
 
 /** What officer intake reports when a signature it submitted on a TRANSACTION ref has landed. */

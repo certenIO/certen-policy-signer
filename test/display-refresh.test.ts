@@ -1,0 +1,296 @@
+/**
+ * VR C11 last look, finding 1: a kernel intent whose request an older signer stored with a shorter display. The next poll stores the display this version
+ * makes, a person's approve works again, and an approval that an officer gave on the old display does not count for the new one: it is asked for again.
+ * Driven through the orchestrator (the poll) and `buildOfficerIntake` over one store and one fake node. Keys are made in memory; every name is FICTIONAL.
+ */
+import { createHash, generateKeyPairSync, sign as nodeSign, type KeyObject } from 'node:crypto';
+import { mkdtempSync } from 'node:fs';
+import http from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pino from 'pino';
+import { afterEach, describe, expect, it } from 'vitest';
+import type { AccumulateClient, ChainSignature } from '../src/accumulate/client.js';
+import type { RawAccumulateClient } from '../src/accumulate/raw-client.js';
+import { bytesToHex, concatBytes, hexToBytes } from '../src/accumulate/signing.js';
+import { memoryPauseStore } from '../src/binding/pause-store.js';
+import type { Config } from '../src/config.js';
+import type { DecoderRegistry } from '../src/decode/registry.js';
+import { tclSummaryV1, type DisplayPair } from '../src/display.js';
+import { buildOfficerIntake } from '../src/intake-only.js';
+import { officerAuthMessage } from '../src/officer/auth.js';
+import { readPage } from '../src/ops/rotate.js';
+import { Orchestrator } from '../src/orchestrator.js';
+import { MockPolicyClient } from '../src/policy/policy.js';
+import { Resolver } from '../src/resolver.js';
+import { createServer } from '../src/server.js';
+import { MapKeyring, noKeyKeyring } from '../src/signer/keyring.js';
+import { LocalSigner } from '../src/signer/signer.js';
+import { FileStore, MemoryStore, humanRecordId, type Store } from '../src/store/store.js';
+import type { Decision, PolicyRequest } from '../src/types.js';
+import { hashOf } from './support/honest-tx.js';
+import { kernelTx, writeOf, type RawTx } from './support/kernel-entry.js';
+import { NO_PAUSES } from './support/no-pauses.js';
+
+const BOOK = 'acc://fict-refresh.acme/book';
+const SEAT = `${BOOK}/2`; // the policy key's page
+const PEOPLE = `${BOOK}/3`; // three officers, two must sign
+const sha = (b: Uint8Array) => new Uint8Array(createHash('sha256').update(b).digest());
+
+interface Officer { priv: KeyObject; raw: Uint8Array; keyHash: string }
+const officer = (): Officer => {
+  const { publicKey, privateKey } = generateKeyPairSync('ed25519');
+  const raw = new Uint8Array(Buffer.from((publicKey.export({ format: 'jwk' }) as { x: string }).x, 'base64url'));
+  return { priv: privateKey, raw, keyHash: bytesToHex(sha(raw)) };
+};
+const [ann, ben, cem] = [officer(), officer(), officer()];
+const signed = (o: Officer, m: Uint8Array) => new Uint8Array(nodeSign(null, m, o.priv));
+
+class Node {
+  tx: RawTx = kernelTx([{ notAfter: Math.floor(Date.now() / 1000) + 3600 }]);
+  hash = '';
+  sigs: ChainSignature[] = [];
+  submitted = 0;
+  readable = true;
+  constructor(tx?: RawTx) { if (tx) this.tx = tx; else this.tx.header['memo'] = 'rent for May'; this.hash = hashOf(this.tx); }
+  async query(url: string) {
+    const keys = url.toLowerCase() === PEOPLE ? [ann, ben, cem].map((o) => ({ publicKeyHash: o.keyHash })) : [{ publicKeyHash: 'cc'.repeat(32) }];
+    return { account: { type: 'keyPage', url, version: 1, acceptThreshold: url.toLowerCase() === PEOPLE ? 2 : 1, keys } };
+  }
+  async getPendingTx() { return { found: true, principal: String(this.tx.header['principal']), body: this.tx.body, rawTransaction: structuredClone(this.tx) }; }
+  async getSignerInfo() { return { version: 1, lastUsedOn: 0 }; }
+  async listPendingForSigner() { return []; }
+  async listPendingViaSignatureChain() { return []; }
+  async getTxSignatures() { return this.readable ? { status: 'pending', delivered: false, signatures: [...this.sigs] } : { status: 'unknown', delivered: false, signatures: [], unavailable: true }; }
+  async submit(env: any) {
+    this.submitted++;
+    const s = env.signatures[0];
+    this.sigs.push({ type: s.type, publicKeyHash: bytesToHex(sha(hexToBytes(s.publicKey))), delegators: [], hops: [], signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
+    return { ok: true };
+  }
+}
+
+const call = (port: number, path: string, headers: Record<string, string>, body: unknown) => new Promise<{ status: number; json: any }>((resolve, reject) => {
+  const r = http.request({ host: '127.0.0.1', port, method: 'POST', path, headers: { 'content-type': 'application/json', ...headers } }, (res) => {
+    let t = ''; res.on('data', (c) => (t += c)); res.on('end', () => resolve({ status: res.statusCode!, json: t ? JSON.parse(t) : null }));
+  });
+  r.on('error', reject); r.end(JSON.stringify(body));
+});
+
+const servers: http.Server[] = [];
+afterEach(() => { for (const s of servers.splice(0)) s.close(); });
+
+/** One signer process: `human` pages have no key, the seat page has one and its engine leaves the approval to people. */
+async function signer(node: Node, store: Store, o: { human?: boolean; keyed?: boolean; seat?: () => Decision } = { human: true }) {
+  const asked: PolicyRequest[] = [];
+  const logs: Array<Record<string, unknown>> = [];
+  const logger = pino({ level: 'info' }, { write: (l: string) => { logs.push(JSON.parse(l)); } });
+  const policy = new MockPolicyClient((r) => {
+    asked.push(r);
+    if (r.signerUrl === SEAT) return (o.seat ?? (() => ({ decision: 'pending', reason: 'awaiting_personal_signature', evidence: { deviceSignature: { accepted: true } } })))();
+    return { decision: 'approve', reason: 'FICTIONAL rule' };
+  });
+  const acc = node as unknown as AccumulateClient;
+  const orch = new Orchestrator({
+    pauses: NO_PAUSES, accumulate: acc, policy, store, resolver: new Resolver(acc), logger, options: { submitRejectVote: true },
+    readPage: (page) => readPage(node as unknown as RawAccumulateClient, page),
+    keyring: o.keyed ? new MapKeyring([{ page: SEAT, book: BOOK, signer: new LocalSigner(new Uint8Array(32).fill(5)) }] as never) : noKeyKeyring('FICTIONAL: no key here'),
+    ...(o.human ? { humanOnlyPages: [PEOPLE] } : {}),
+  });
+  const cfg = { officer_intake: { enabled: true, human_pages: [PEOPLE], landed_timeout_ms: 300 }, decoders: { labels: {}, evm_abi: [] } } as unknown as Config;
+  const intake = buildOfficerIntake(cfg, node as unknown as RawAccumulateClient, store, {} as DecoderRegistry, logger, (h, a, raw) => orch.judgeKernelAgain(h, a, raw));
+  await intake.restore();
+  const server = createServer({ officerIntake: intake.handle, orchestrator: orch, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger });
+  servers.push(server);
+  const port = await new Promise<number>((r) => server.listen(0, '127.0.0.1', () => r((server.address() as { port: number }).port)));
+  const PREP = '/relay/officer-signature/prepare';
+  const prepare = (who: Officer, vote = 'approve') => {
+    const ts = String(Date.now());
+    return call(port, PREP, { 'x-officer-auth': `v1 key=${bytesToHex(who.raw)},ts=${ts},sig=${bytesToHex(signed(who, officerAuthMessage('POST', PREP, ts)))}` }, { ref: node.hash, page: PEOPLE, vote });
+  };
+  const send = (who: Officer, p: { json: any }) => call(port, '/relay/officer-signature', {}, { prepareId: p.json.prepareId, signature: bytesToHex(signed(who, sha(concatBytes(hexToBytes(p.json.sigMdHash), hexToBytes(p.json.txHash))))) });
+  return {
+    asked, logs, prepare, send,
+    poll: (page = PEOPLE) => orch.handle({ txHash: node.hash, signerUrl: page }),
+    sign: async (who: Officer, vote = 'approve') => { const p = await prepare(who, vote); return p.status === 200 ? send(who, p) : p; },
+  };
+}
+
+/** Rewrite the stored request as an older signer left it: without the memo line, and with the digest of what it showed. */
+async function asOldSigner(store: Store, key: string): Promise<PolicyRequest> {
+  const now = (await store.getPolicyRequest(key))!;
+  const display = now.display!.filter(([label]) => !label.startsWith('Memo')) as DisplayPair[];
+  expect(display).toHaveLength(now.display!.length - 1);
+  const old = { ...now, display, summaryHash: tclSummaryV1(display) };
+  await store.savePolicyRequest(old, key);
+  return old;
+}
+/** An approve that the older signer sent for `who`: on the chain, and in the intake's state without the digest it was given on. */
+async function approvedOnOld(node: Node, store: Store, who: Officer): Promise<void> {
+  node.sigs.push({ type: 'ed25519', publicKeyHash: who.keyHash, delegators: [], hops: [], signer: PEOPLE, vote: 'approve' });
+  await store.saveIntakeRecord('submission', `old-${who.keyHash.slice(0, 6)}`, { prepareId: `old-${who.keyHash.slice(0, 6)}`, txHash: node.hash, keyHash: who.keyHash, page: PEOPLE, delegators: [], vote: 'approve', submittedAt: Date.now() - 60_000 });
+}
+const outcome = (r: { status: number; json: any }) => [r.status, r.json.error ?? r.json.status];
+
+describe('a request that an older signer stored, waiting for a person', () => {
+  async function waiting(store: Store = new MemoryStore()) {
+    const node = new Node();
+    const key = humanRecordId(node.hash, PEOPLE);
+    expect((await (await signer(node, store)).poll()).status).toBe('awaiting_human');
+    const full = (await store.getPolicyRequest(key))!;
+    return { node, store, key, full, old: await asOldSigner(store, key) };
+  }
+
+  it('is refused until the poll, which stores the whole display; then an approve works. The engine is not asked again by the poll', async () => {
+    const w = await waiting();
+    const s = await signer(w.node, w.store);
+    expect(outcome(await s.prepare(ann))).toEqual([409, 'kernel_display_incomplete']);
+    expect((await s.poll()).status).toBe('awaiting_human');
+    expect(s.asked).toHaveLength(0);
+    expect(await w.store.getPolicyRequest(w.key)).toEqual(w.full); // same question, same id: only what it shows was made again
+    const p = await s.prepare(ann);
+    expect([p.status, p.json.summaryHash]).toEqual([200, w.full.summaryHash]);
+    expect(outcome(await s.send(ann, p))).toEqual([200, 'landed']);
+    expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
+    expect((await w.store.get(w.key))?.status).toBe('signed');
+  });
+
+  it('the audit trail says what changed and why, and two more polls write nothing', async () => {
+    const w = await waiting();
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    const change = { from: w.old.summaryHash, to: w.full.summaryHash, reason: expect.stringContaining('asked for again'), approvedBefore: [] };
+    expect((await w.store.get(w.key))?.displayChanges).toEqual([expect.objectContaining(change)]);
+    expect(s.logs.filter((l) => l.audit === 'stored_display_changed')).toEqual([expect.objectContaining({ from: change.from, to: change.to })]);
+    let writes = 0;
+    const [save, update] = [w.store.savePolicyRequest.bind(w.store), w.store.update.bind(w.store)];
+    w.store.savePolicyRequest = async (...a) => { writes++; return save(...a); };
+    w.store.update = async (...a) => { writes++; return update(...a); };
+    await s.poll(); await s.poll();
+    expect(writes).toBe(0);
+    expect((await w.store.get(w.key))?.displayChanges).toHaveLength(1);
+  });
+
+  it('one approval given on the old display: the second officer cannot complete it until the first has approved again', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'c11-refresh-'));
+    const w = await waiting(new FileStore(join(dir, 'state.json')));
+    await approvedOnOld(w.node, w.store, ann);
+    const store = new FileStore(join(dir, 'state.json')); // the upgrade is a restart
+    const s = await signer(w.node, store);
+    await s.poll();
+    expect((await store.get(w.key))?.displayChanges?.[0]?.approvedBefore).toEqual([ann.keyHash]);
+    const refused = await s.prepare(ben);
+    expect(outcome(refused)).toEqual([409, 'approval_asked_again']);
+    expect(refused.json.approveAgain).toEqual([ann.keyHash]);
+    expect(refused.json.reason).toContain('what is shown for this payment has changed');
+    expect(w.node.submitted).toBe(0);
+    expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
+    expect((await store.get(w.key))?.status).toBe('awaiting_human');
+    const again = await signer(w.node, new FileStore(join(dir, 'state.json'))); // what ann saw is remembered over a restart
+    expect(outcome(await again.sign(ben))).toEqual([200, 'landed']);
+    expect(w.node.submitted).toBe(2);
+  });
+
+  it('near misses: a reject is not held back, and neither is an approve when the old one never came on the chain', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    expect(outcome(await s.sign(ben, 'reject'))).toEqual([200, 'landed']);
+    const v = await waiting();
+    await approvedOnOld(v.node, v.store, ann);
+    v.node.sigs = [];
+    const t = await signer(v.node, v.store);
+    await t.poll();
+    expect(outcome(await t.sign(ben))).toEqual([200, 'landed']);
+  });
+
+  it('when the signatures cannot be read, nobody can say whether an old approval counts: refused, and to be tried again', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    w.node.readable = false;
+    expect(outcome(await s.prepare(ben))).toEqual([503, 'signatures_unreadable']);
+  });
+
+  it('an approve prepared on the old display is not submitted, before the poll or after it; it is judged again at the last moment', async () => {
+    for (const polled of [false, true]) {
+      const w = await waiting();
+      await w.store.savePolicyRequest(w.full, w.key);
+      const p = await (await signer(w.node, w.store)).prepare(ann);
+      expect(p.status).toBe(200);
+      // the same prepare as the older signer handed it out and kept it
+      const [rec] = await w.store.listIntakeRecords('prepare');
+      await w.store.saveIntakeRecord('prepare', p.json.prepareId, { ...rec, display: w.old.display, summaryHash: w.old.summaryHash });
+      await w.store.savePolicyRequest(w.old, w.key);
+      const s = await signer(w.node, w.store);
+      if (polled) await s.poll();
+      expect(outcome(await s.send(ann, p))).toEqual([409, 'display_changed']);
+      expect(w.node.submitted).toBe(0);
+    }
+  });
+
+  it('a prepare by the second officer is judged again at its signature: an old approval that came on the chain since holds it', async () => {
+    const w = await waiting();
+    await approvedOnOld(w.node, w.store, ann);
+    const late = w.node.sigs.splice(0);
+    const s = await signer(w.node, w.store);
+    await s.poll();
+    const p = await s.prepare(ben);
+    expect(p.status).toBe(200);
+    w.node.sigs.push(...late);
+    expect(outcome(await s.send(ben, p))).toEqual([409, 'approval_asked_again']);
+    expect(w.node.submitted).toBe(0);
+  });
+
+  it('a read whose transaction is another one changes nothing', async () => {
+    const w = await waiting();
+    const s = await signer(w.node, w.store);
+    w.node.tx = kernelTx([{ notAfter: Math.floor(Date.now() / 1000) + 7200 }]);
+    await s.poll();
+    expect(await w.store.getPolicyRequest(w.key)).toEqual(w.old);
+    expect((await w.store.get(w.key))?.displayChanges).toBeUndefined();
+  });
+
+  it('a request that already shows what this version shows is not touched', async () => {
+    const node = new Node(writeOf(['7b7d']));
+    const store = new MemoryStore();
+    const s = await signer(node, store);
+    await s.poll(); await s.poll();
+    expect((await store.get(humanRecordId(node.hash, PEOPLE)))?.displayChanges).toBeUndefined();
+    expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
+    expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
+  });
+});
+
+describe('a seat with a policy and people', () => {
+  it('held for the people by the engine: the poll asks again with the whole display, and an approval given on the old one is asked for again', async () => {
+    const [node, store] = [new Node(), new MemoryStore()];
+    expect((await (await signer(node, store, { keyed: true })).poll(SEAT)).status).toBe('awaiting_policy');
+    const old = await asOldSigner(store, node.hash);
+    await approvedOnOld(node, store, ann);
+    const s = await signer(node, store, { keyed: true });
+    await s.poll(SEAT); await s.poll(SEAT);
+    expect((await store.get(node.hash))?.displayChanges).toEqual([expect.objectContaining({ from: old.summaryHash })]);
+    expect(outcome(await s.prepare(ben))).toEqual([409, 'approval_asked_again']);
+    expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
+    expect(outcome(await s.sign(ben))).toEqual([200, 'landed']);
+    expect((await store.get(node.hash))?.status).toBe('signed');
+  });
+
+  it('a policy page that has voted and a human-only page: the poll of the human page also refreshes the request the intake reads', async () => {
+    const [node, store] = [new Node(), new MemoryStore()];
+    const o = { keyed: true, human: true, seat: (): Decision => ({ decision: 'approve', reason: 'FICTIONAL' }) };
+    const first = await signer(node, store, o);
+    expect((await first.poll(SEAT)).status).toBe('signed');
+    expect((await first.poll()).status).toBe('awaiting_human');
+    const key = humanRecordId(node.hash, PEOPLE);
+    const full = (await store.getPolicyRequest(node.hash))!;
+    await asOldSigner(store, node.hash); await asOldSigner(store, key);
+    const s = await signer(node, store, o);
+    await s.poll(SEAT); await s.poll();
+    expect((await store.getPolicyRequest(node.hash))).toEqual(full);
+    expect(outcome(await s.sign(ann))).toEqual([200, 'landed']);
+  });
+});

@@ -36,7 +36,9 @@ Anything in that list appears here with a migration note before it ships in a re
 - Legs on a Midnight network (chain ids 6436000, 6436001, 6436002, 6436099) are read, shown and held to `value_ceiling`: NIGHT as the native value, any other token and every shielded amount as a token amount.
 - An approve is refused for a shielded amount above 2^64 - 1, which no coin can hold: `kernel_intent_undecodable`, rule `payment_never_runs`.
 - The display of a kernel intent also has the memo (as text, invisible characters by their code), the initiator, header metadata that is no order, and whether the entry is kept as the account's state; each only when the transaction has it. An attestor place without votes is named.
-- Migration: an open question about a kernel payment that was stored before the upgrade is asked again with the full display.
+- Migration: an open question about a kernel payment that was stored before the upgrade is asked again with the full display. A request that waits for a person (`awaiting_human`) is not asked again: the next poll makes its display and `summaryHash` again from the same transaction and keeps the rest.
+- Each such change is kept on the request (`displayChanges`: when, from which digest to which, why, and whose approvals were counted then) and logged (`stored_display_changed`).
+- An approval given on the earlier display does not count for the new one. While it is on the chain, the approve of another officer is refused (409 `approval_asked_again`, `approveAgain` names the keys) until the first officer has approved again; 503 `signatures_unreadable` when the chain cannot say. An approve prepared on the earlier display is not submitted: 409 `display_changed`. A reject is not held back.
 
 ### Changed (VR C11, body hash and kernel amounts)
 
