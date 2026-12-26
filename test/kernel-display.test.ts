@@ -106,7 +106,7 @@ describe('kernelDisplay', () => {
     const paid = (target: string) => ({ notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelCalls([call(target, '0x', 3n)])).toString('hex') });
     const control = { kind: 2, notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelControl([{ kind: 2, addr: a('43'), codeHash: h('44') }] as never, h('5a') as never)).toString('hex') };
     const seen = new Set<string>();
-    for (const legs of [[paid(a('20'))], [paid(a('20')), { ...paid(a('21')), chainId: 84532 }, { ...paid(a('22')), chainId: 421614 }], [control]]) {
+    for (const legs of [[paid(a('20'))], [paid(a('20')), { ...paid(a('21')), chainId: 84532 }], [paid(a('20')), { ...paid(a('21')), chainId: 84532 }, { ...paid(a('22')), chainId: 421614 }], [control]]) {
       const tx = kernelTx(legs as never) as unknown as { header: { principal: string }; body: { entry: { data: string[] } } };
       const r = rows(tx);
       const items = tx.body.entry.data.map((d) => ('0x' + d.replace(/^0x/, '')) as `0x${string}`);
@@ -115,7 +115,7 @@ describe('kernelDisplay', () => {
       expect(r['Account id']).toBe(kernelAccountId(tx.header.principal));
       seen.add(r['Entry hash']!);
     }
-    expect(seen.size).toBe(3);
+    expect(seen.size).toBe(4);
   });
   it('one that cannot be read says so; another data write has no such pair', () => {
     for (const [, rule, tx] of undecodable()) expect(kernelDisplay(tx)?.[0]?.[1]).toContain(rule);
