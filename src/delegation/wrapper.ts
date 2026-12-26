@@ -23,8 +23,8 @@
  * re-sorts the entry it changes without bumping the page version (`chain/update_key.go:183`,
  * `protocol/keys.go:72`). If the subscriber's entry sorts before T's, their book can vote, re-index with
  * `UpdateKey`, and vote again, meeting the 2-of-2 without us (reproduced on Kermit). That is a network
- * defect, to be fixed in accumulate-core (UpdateKey bumping the version clears the signature set). It is not
- * worked around here: a wrapper is accepted whatever its entry order, and Trust Stamp never signs a
+ * defect. KourouPatch1 of accumulate-core repairs it (UpdateKey advances the version, which clears the
+ * signature set); it stays open on a network until that patch is turned on there. It is not worked around here: a wrapper is accepted whatever its entry order, and Trust Stamp never signs a
  * transaction it was bypassed on, so it never attests one.
  */
 import { RawAccumulateClient } from '../accumulate/raw-client.js';
