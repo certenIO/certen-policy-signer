@@ -138,11 +138,12 @@ export class FakeNode {
     return this.accounts.get(url)?.entries.at(-1)?.block;
   }
 
-  /** an authority change: a main-chain transaction of the account */
-  updateAuth(url: string, authorities: string[]): void {
+  /** an authority change: a main-chain transaction of the account; one that did not succeed (`opts`) is on the chain and changes nothing */
+  updateAuth(url: string, authorities: string[], opts: { status?: string; statusNo?: number | null } = {}): void {
     const a = this.accounts.get(url)!;
-    a.authorities = authorities;
-    a.chain.push({ type: 'updateAccountAuth', block: this.newBlock(undefined) });
+    const fails = opts.statusNo !== undefined && opts.statusNo !== null ? opts.statusNo !== 201 : opts.status !== undefined && opts.status !== 'delivered';
+    if (!fails) a.authorities = authorities;
+    a.chain.push({ type: 'updateAccountAuth', block: this.newBlock(undefined), ...(opts.status === undefined ? {} : { status: opts.status }), ...(opts.statusNo === undefined ? {} : { statusNo: opts.statusNo }) });
   }
 
   private chainRecord(scope: string, r: FakeRecord, index: number): unknown {

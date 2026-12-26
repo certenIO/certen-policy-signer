@@ -5,6 +5,7 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { MAGIC, kernelTx, payPayload, writeOf } from './support/kernel-entry.js';
 import { hashOf } from './support/honest-tx.js';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest';
@@ -27,7 +28,7 @@ import { loadConfig, isIntakeOnly } from '../src/config.js';
 import { startIntakeOnly } from '../src/intake-only.js';
 import type { PageState } from '../src/ops/rotate.js';
 import type { KeyPageResult } from '../src/ops/keypage.js';
-import type { PolicyRequest } from '../src/types.js';
+import type { Decision, PolicyRequest } from '../src/types.js';
 import { advanceAwaitingHuman } from '../src/officer/landed.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { Resolver } from '../src/resolver.js';
@@ -39,6 +40,7 @@ import { NO_PAUSES } from './support/no-pauses.js';
 import { DecoderRegistry } from '../src/decode/registry.js';
 import { sendTokensDecoder } from '../src/decode/decoders/send-tokens.js';
 import type { TxBody } from '../src/decode/types.js';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
 
 const silent = pino({ level: 'silent' });
 const subtle = webcrypto.subtle;
@@ -134,7 +136,7 @@ class FakeChain implements IntakeChain {
   /** A client whose separate `body` member differs from the transaction it returns (VR C11 T-10: only the checked transaction is read). */
   bodyMember = new Map<string, unknown>();
   submitted: any[] = [];
-  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain' }>>();
+  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer?: string; vote?: 'approve' | 'reject' | 'abstain'; timestamp?: number; signerVersion?: number }>>();
   land = true;
   readPage = async (page: string): Promise<PageState> => {
     const p = this.pages.get(page.toLowerCase());
@@ -149,6 +151,7 @@ class FakeChain implements IntakeChain {
   }
   async getSignerInfo(page: string) { return { version: this.pages.get(page.toLowerCase())?.version ?? 1, lastUsedOn: 0 }; }
   async getTxSignatures(hash: string) { return { status: 'pending', delivered: false, signatures: this.sigs.get(hash) ?? [] }; }
+  async getAuthoritySignatures(hash: string) { return nodeVotes(this.sigs.get(hash) ?? [], this.readPage); }
   async submit(envelope: any) {
     this.submitted.push(envelope);
     let s = envelope.signatures[0];
@@ -165,7 +168,7 @@ class FakeChain implements IntakeChain {
     if (t0?.header?.initiator && !this.pending.has(hash)) { const { principal: _p, ...header } = JSON.parse(JSON.stringify(t0.header)); this.pending.set(hash, { principal: String(t0.header.principal), body: JSON.parse(JSON.stringify(t0.body)), header }); }
     if (this.land) {
       const list = this.sigs.get(hash) ?? [];
-      list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators, hops, signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
+      list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators, hops, signer: String(s.signer), timestamp: Number(s.timestamp), signerVersion: Number(s.signerVersion), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
       this.sigs.set(hash, list);
     }
     return { ok: true };
@@ -180,7 +183,7 @@ async function putTx(body: { type: string; [k: string]: unknown }, header: Recor
   // a transaction no encoder can hash cannot be held by an honest node: it is put under a hash of its own, and refused by name when signed
   try { TX = hashOf({ header: { principal: PRINCIPAL, ...header }, body }); } catch { TX = 'f1'.repeat(32); }
   chain.pending.set(TX, { principal: PRINCIPAL, body, header });
-  await store.savePolicyRequest(withDisplay({ requestId: `r-${TX.slice(0, 8)}`, txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+  await store.savePolicyRequest(withDisplay({ requestId: `r-${TX.slice(0, 8)}`, txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }, {}, { header: { principal: PRINCIPAL }, body }));
   return TX;
 }
 
@@ -240,7 +243,7 @@ beforeEach(async () => {
   intake = createOfficerIntake({
     humanPages: [HARBOR_P1, TREASURY_P1, ISSUANCE_P1, BOARD_P1], chain, readPage: chain.readPage,
     getPolicyRequest: (h) => store.getPolicyRequest(h), saveAwaiting: (pr) => store.savePolicyRequest(pr), landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
-    onLanded: async (r) => { await advanceAwaitingHuman({ store, getTxSignatures: (h, p) => chain.getTxSignatures(h), readPage: chain.readPage }, r.txHash, r.authority); },
+    onLanded: async (r) => { await advanceAwaitingHuman({ store, getTxSignatures: (h, p) => chain.getTxSignatures(h), getAuthoritySignatures: (h) => chain.getAuthoritySignatures(h), readPage: chain.readPage }, r.txHash, r.authority); },
   });
   awaitingOps.length = 0;
   const relayClients = createRelayClientsHandler({
@@ -1656,7 +1659,7 @@ describe('T-10: officer intake checks the body hash before the officer signs and
   /** The node holds `body` under `hash`, and the console has a request for `hash`. */
   const put = async (hash: string, body: { type: string; [k: string]: unknown }) => {
     chain.pending.set(hash, { principal: PRINCIPAL, body });
-    await store.savePolicyRequest(withDisplay({ requestId: `r-${hash.slice(0, 8)}`, txHash: hash, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }));
+    await store.savePolicyRequest(withDisplay({ requestId: `r-${hash.slice(0, 8)}`, txHash: hash, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: body.type }, {}, { header: { principal: PRINCIPAL }, body }));
   };
   const intakeOf = async (prep: { json: any }) => call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
 
@@ -1769,5 +1772,203 @@ describe('T-10: with no stored request, what the officer is shown is the one rea
     const s2 = await call(p, 'POST', '/relay/officer-signature', {}, { prepareId: r.json.prepareId, signature: await signPrepared(alice, r.json) });
     expect(s2.json).toMatchObject({ status: 'landed' });
     expect(chain.submitted).toHaveLength(1);
+  });
+});
+
+describe('VR C11 WP2: the officer view holds the transaction of a data write, and no kernel intent is approved whose transaction could not be sent', () => {
+  let srv: http.Server | undefined;
+  afterEach(() => { srv?.close(); srv = undefined; });
+  const open = { notAfter: Math.floor(Date.now() / 1000) + 3600 };
+  const body = kernelTx([open]).body;
+  const PREP = '/relay/officer-signature/prepare';
+  const huge = { memo: String.fromCharCode(1).repeat(11_000) };
+  const put = (b: { type: string; [k: string]: unknown }, header: Record<string, unknown> = {}) => {
+    const tx = { header: { principal: PRINCIPAL, ...header }, body: b };
+    chain.pending.set(hashOf(tx), { principal: PRINCIPAL, body: b, header });
+    return { tx, hash: hashOf(tx) };
+  };
+  /** what a signer without a policy engine runs: it decodes what it reads */
+  async function boot(stored: PolicyRequest | undefined) {
+    const registry = new DecoderRegistry([sendTokensDecoder]);
+    const it = createOfficerIntake({
+      humanPages: [HARBOR_P1], chain, readPage: chain.readPage, getPolicyRequest: async () => stored, decode: (b, principal) => registry.decode(b as TxBody, { principal }),
+      landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
+    });
+    srv = createServer({ officerIntake: it.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+    const p = await listen(srv);
+    return {
+      view: async (hash: string) => { const path = `/relay/officer/pending/${hash}?principal=${encodeURIComponent(PRINCIPAL)}`; return call(p, 'GET', path, { 'x-officer-auth': await authHeader(alice, 'GET', path) }); },
+      prep: async (hash: string, vote: string) => call(p, 'POST', PREP, { 'x-officer-auth': await authHeader(alice, 'POST', PREP) }, { ref: hash, page: HARBOR_P1, vote, principal: PRINCIPAL }),
+    };
+  }
+  const row = (hash: string, more: Partial<PolicyRequest> = {}): PolicyRequest => withDisplay({ requestId: 'r', txHash: hash, account: PRINCIPAL, actionSummary: 's', expiresAt: '2026-09-20T00:00:00Z', bodyType: 'writeData', ...more });
+
+  it('read from the node: whole, and it hashes to the ref', async () => {
+    const { tx, hash } = put(body, { memo: 'CERTEN_KERNEL_V1' });
+    const v = await (await boot(undefined)).view(hash);
+    expect([v.status, v.json.transaction]).toEqual([200, tx]);
+    expect(hashOf(v.json.transaction)).toBe(hash);
+  });
+  it('from the stored request: whole', async () => {
+    const { tx, hash } = put(body);
+    expect((await (await boot(row(hash, { transaction: tx }))).view(hash)).json.transaction).toEqual(tx);
+  });
+  it('one that is too large is named, and a kernel approve is refused by name, with or without a stored request; a reject is prepared', async () => {
+    const { hash } = put(body, huge);
+    for (const stored of [undefined, row(hash)]) {
+      const o = await boot(stored);
+      if (!stored) expect((await o.view(hash)).json).toMatchObject({ transactionNotSent: { reason: 'transaction_too_large' } });
+      const r = await o.prep(hash, 'approve');
+      expect({ status: r.status, error: r.json.error, notSent: r.json.notSent }).toEqual({ status: 409, error: 'kernel_transaction_not_sent', notSent: 'transaction_too_large' });
+      expect((await o.prep(hash, 'reject')).status).toBe(200);
+      srv!.close();
+    }
+  });
+  it('D1: a stored request that does not show the kernel intent is not approved, payment or change of control; a reject is prepared', async () => {
+    for (const b of [body, kernelTx([{ ...open, kind: 2 }]).body]) {
+      const { tx, hash } = put(b);
+      const o = await boot(row(hash, { transaction: tx }));
+      const r = await o.prep(hash, 'approve');
+      expect([r.status, r.json.error]).toEqual([409, 'kernel_display_incomplete']);
+      expect((await o.prep(hash, 'reject')).status).toBe(200);
+      srv!.close();
+    }
+  });
+  it('near miss: a kernel intent that fits, and another data write of that size, are prepared', async () => {
+    const o = await boot(undefined);
+    const { tx, hash } = put(body);
+    const r = await o.prep(hash, 'approve');
+    expect(r.status).toBe(200);
+    expect(r.json.display.slice(-kernelDisplay(tx)!.length)).toEqual(kernelDisplay(tx));
+    expect((await o.prep(put({ type: 'writeData', entry: { type: 'doubleHash', data: ['7b7d'] } }, huge).hash, 'approve')).status).toBe(200);
+  });
+});
+
+/* VR C11 WP2 follow-up: a kernel payment shown in another shape that has the payment's own hash */
+describe('officer intake never signs an entry that could be another one with the same hash', () => {
+  const sha = (x: Uint8Array) => createHash('sha256').update(x).digest();
+  const real = () => kernelTx([{ notAfter: Math.floor(Date.now() / 1000) + 3600 }]).body as unknown as { type: string; entry: { type: string; data: string[] } };
+  const shapes: Array<[string, string, (leaves: Buffer) => { type: string; data: string[] }]> = [
+    ['one item of 64 bytes', 'item_64_bytes', (leaves) => ({ type: 'doubleHash', data: [leaves.toString('hex')] })],
+    ['one 32-byte item of an accumulate entry', 'item_32_bytes', (leaves) => ({ type: 'accumulate', data: [sha(leaves).toString('hex')] })],
+  ];
+  for (const [name, rule, shape] of shapes) {
+    it(`${name}: neither vote is prepared, and a node that shows it after the prepare gets nothing submitted`, async () => {
+      const body = real();
+      const twin = { ...body, entry: shape(Buffer.concat(body.entry.data.map((x) => sha(Buffer.from(x, 'hex'))))) };
+      const h = await putTx(twin);
+      expect(h).toBe(hashOf({ header: { principal: PRINCIPAL }, body }));
+      for (const vote of ['approve', 'reject']) {
+        const r = await prepare(alice, { ref: h, page: HARBOR_P1, vote });
+        expect({ vote, status: r.status, error: r.json.error, rule: r.json.rule }).toEqual({ vote, status: 409, error: 'transaction_body_not_canonical', rule });
+      }
+      await putTx(body);
+      const prep = await prepare(alice, { ref: h, page: HARBOR_P1, vote: 'approve' });
+      expect(prep.status).toBe(200);
+      chain.pending.set(h, { principal: PRINCIPAL, body: twin });
+      const r = await call(port, 'POST', '/relay/officer-signature', {}, { prepareId: prep.json.prepareId, signature: await signPrepared(alice, prep.json) });
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'transaction_body_not_canonical' });
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* VR C11: a device signature on a kernel payment is taken only after the policy engine was asked again */
+/* ------------------------------------------------------------------ */
+
+describe('VR C11: a kernel payment is judged again when its device signature comes in', () => {
+  const nowS = () => Math.floor(Date.now() / 1000);
+  let asked: PolicyRequest[];
+  let port2: number, server2: http.Server;
+  let reply: () => Decision;
+  const waiting = (deviceSignature?: unknown): Decision => ({ decision: 'pending', reason: 'awaiting_personal_signature', evidence: { reasonCode: 'awaiting_personal_signature', ...(deviceSignature ? { deviceSignature } : {}) } });
+  const accepted = () => waiting({ accepted: true });
+
+  beforeEach(async () => {
+    asked = []; reply = accepted;
+    const policy = new MockPolicyClient((r) => { asked.push(r); return reply(); });
+    const orch = new Orchestrator({ pauses: NO_PAUSES, accumulate: {} as never, keyring: noKeyKeyring('FICTIONAL: no key here'), policy, store, resolver: {} as never, logger: silent, humanOnlyPages: [TREASURY_P1] });
+    const judged = createOfficerIntake({
+      humanPages: [HARBOR_P1, TREASURY_P1], chain, readPage: chain.readPage, getPolicyRequest: (h) => store.getPolicyRequest(h), landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
+      decode: () => ({ summary: { action: 'FICTIONAL', raw: {} } }), judgeKernel: (h, authority, raw) => orch.judgeKernelAgain(h, authority, raw),
+    });
+    server2 = createServer({ officerIntake: judged.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
+    port2 = await listen(server2);
+  });
+  afterEach(() => { server2.close(); });
+  const path = '/relay/officer-signature/prepare';
+  const prep = async (o: Officer, vote = 'approve', page = HARBOR_P1) => call(port2, 'POST', path, { 'x-officer-auth': await authHeader(o, 'POST', path) }, { ref: TX, page, vote, principal: PRINCIPAL });
+  const send = async (o: Officer, p: { json: any }) => call(port2, 'POST', '/relay/officer-signature', {}, { prepareId: p.json.prepareId, signature: await signPrepared(o, p.json) });
+  const put = () => putTx(kernelTx([{ notAfter: nowS() + 3600 }]).body);
+
+  it('a refusal of the rules at that moment: nothing is submitted, by name, and every approval prepared for it is dropped', async () => {
+    await put();
+    const [a, b, no] = [await prep(alice), await prep(bob), await prep(bob, 'reject')];
+    reply = () => ({ decision: 'deny', reason: 'Rule hit (FICTIONAL): the payee is on the list.' });
+    const r = await send(alice, a);
+    expect({ status: r.status, error: r.json.error, reason: r.json.reason }).toEqual({ status: 409, error: 'policy_refuses', reason: 'Rule hit (FICTIONAL): the payee is on the list.' });
+    reply = accepted;
+    expect((await send(bob, b)).status).toBe(404);
+    expect(chain.submitted).toHaveLength(0);
+    expect((await send(bob, no)).status).toBe(200); // a reject stays
+  });
+  for (const [name, answer, status, error] of [
+    ['a rule waits for its answer', () => waiting({ accepted: false, code: 'rule_waits', reason: 'the provider does not answer' }), 503, 'rule_waits'],
+    ['the hand-off was withdrawn', () => waiting({ accepted: false, code: 'handoff_withdrawn', reason: 'refused before' }), 409, 'handoff_withdrawn'],
+    ['the engine does not say that a device may sign', () => waiting(), 503, 'policy_not_decided'],
+    ['the engine cannot be reached', () => { throw new Error('down'); }, 503, 'policy_unreachable'],
+  ] as const) {
+    it(`${name}: nothing is submitted, ${error}`, async () => {
+      await put();
+      const p = await prep(alice);
+      reply = answer as () => Decision;
+      const r = await send(alice, p);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status, error });
+      expect(chain.submitted).toHaveLength(0);
+    });
+  }
+  it('near miss: the rules let it through, and they were asked at the signature with a question of its own', async () => {
+    await put();
+    const p = await prep(alice);
+    expect(asked).toHaveLength(0);
+    expect((await send(alice, p)).json).toMatchObject({ status: 'landed' });
+    const stored = (await store.getPolicyRequest(TX))!;
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ txHash: TX, account: PRINCIPAL });
+    expect(asked[0]!.requestId).not.toBe(stored.requestId);
+    expect(Date.parse(asked[0]!.expiresAt)).toBeGreaterThan(Date.now());
+  });
+  it('an engine that approves lets it through', async () => {
+    await put();
+    reply = () => ({ decision: 'approve', reason: 'ok' });
+    expect((await send(alice, await prep(alice))).status).toBe(200);
+  });
+  it('a kernel payment nobody asked the engine about yet is not signed', async () => {
+    await put();
+    store.getPolicyRequest = async () => undefined;
+    const p = await prep(alice);
+    expect(p.status).toBe(200);
+    expect((await send(alice, p)).json.error).toBe('kernel_payment_not_judged');
+    expect(chain.submitted).toHaveLength(0);
+  });
+  it('a reject is never held back', async () => {
+    await put();
+    reply = () => { throw new Error('down'); };
+    expect((await send(alice, await prep(alice, 'reject'))).status).toBe(200);
+    expect(asked).toHaveLength(0);
+  });
+  it('an ordinary transaction is not asked about again', async () => {
+    reply = () => ({ decision: 'deny', reason: 'no' });
+    expect((await send(alice, await prep(alice))).status).toBe(200);
+    expect(asked).toHaveLength(0);
+  });
+  it('a human-only seat is asked in the name of its own page', async () => {
+    await put();
+    const pr = (await store.getPolicyRequest(TX))!;
+    await store.savePolicyRequest({ ...pr, signerUrl: HARBOR_P1 });
+    await store.savePolicyRequest({ ...pr, signerUrl: TREASURY_P1 }, humanRecordId(TX, TREASURY_P1));
+    expect((await send(tess, await prep(tess, 'approve', TREASURY_P1))).status).toBe(200);
+    expect(asked.map((r) => r.signerUrl)).toEqual([TREASURY_P1]);
   });
 });

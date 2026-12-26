@@ -9,6 +9,9 @@
  *
  * The production wallet never builds such txs (it only signs votes), so this matters only to the e2e
  * harness that mints expiring txs — but it's a real upstream bug, fixed here rather than worked around.
+ *
+ * `--check` changes nothing: it exits 1 and says so when the installed library is not the repaired one. The tests ask it before they run (vitest.config.ts):
+ * without the repair every hash of a transaction with a deadline is wrong, in the tests' vectors and in the code alike, and the two agree.
  */
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 
@@ -16,6 +19,13 @@ const FILE = 'node_modules/accumulate.js/lib/encoding/encodable.js';
 const BAD = 'return uintMarshalBinary(value.getTime() / 1000);';
 const GOOD = 'return intMarshalBinary(Math.floor(value.getTime() / 1000)); // certen: signed varint + whole seconds (matches Accumulate core)';
 
+const CHECK = process.argv.includes('--check');
+if (CHECK) {
+  const lib = existsSync(FILE) ? readFileSync(FILE, 'utf8') : '';
+  if (lib.includes(GOOD) && !lib.includes(BAD)) process.exit(0);
+  console.error(`[fix-accumulate-encoding] accumulate.js is NOT REPAIRED in ${process.cwd()}: it hashes a transaction with a deadline wrongly. Run: node scripts/fix-accumulate-encoding.mjs`);
+  process.exit(1);
+}
 if (!existsSync(FILE)) {
   console.warn(`[fix-accumulate-encoding] ${FILE} not found — skipping (accumulate.js not installed?)`);
   process.exit(0);

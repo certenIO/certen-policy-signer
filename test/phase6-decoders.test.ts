@@ -8,6 +8,7 @@ import pino from 'pino';
 import { keccak_256 } from '@noble/hashes/sha3.js';
 import { keccak256Hex, buildSelectorTable, decodeCalldata } from '../src/decode/abi.js';
 import { createCertenIntentDecoder, formatUnits, type AbiPin } from '../src/decode/decoders/certen-intent.js';
+import { buildDisplay } from '../src/display.js';
 import { extractAcceptance, extractGovernance, parseAcceptanceContent } from '../src/decode/facts.js';
 import { buildRegistry } from '../src/decode/registry.js';
 import { Orchestrator } from '../src/orchestrator.js';
@@ -275,6 +276,43 @@ describe('governance operations', () => {
       { type: 'addAuthority', unrecognized: true },
     ]);
     expect(extractGovernance({ type: 'writeData' }, 'acc://x.acme/data')).toBeUndefined();
+  });
+});
+
+describe('two ABI inputs with one name lose no value', () => {
+  const PAIR = '0x' + '5a'.repeat(20);
+  const decodedOf = (inputs: Array<[string, string]>, words: string[], asset?: { symbol: string; decimals: number }) => {
+    const table = buildSelectorTable([fn('pair', inputs)]);
+    const d = createCertenIntentDecoder({ pins: [{ ...pin(PAIR, 'Pair', [], asset), table }], labels: LABELS });
+    const cd = '0x' + [...table.keys()][0] + words.join('');
+    return { summary: d.decode(intentBody([callLeg(PAIR, cd)]), CTX)!.summary, args: decodeCalldata(table, cd)!.args };
+  };
+  const twice: Array<[string, string]> = [['to', 'address'], ['amount', 'uint256'], ['to', 'address'], ['amount', 'uint256'], ['fee', 'uint256']];
+  const words = [addr(DELTA), word(7), addr(V7), word(9_000_000), word(1)];
+
+  it('each value has a key of its own; a name that is there once keeps it', () => {
+    expect(JSON.stringify(decodedOf(twice, words).args)).toBe(JSON.stringify({ 'to#0': DELTA, 'amount#1': '7', 'to#2': V7, 'amount#3': '9000000', fee: '1' }));
+    expect(JSON.stringify(decodedOf([['arg1', 'uint256'], ['', 'uint256'], ['', 'uint256']], [word(1), word(2), word(3)]).args)).toBe('{"arg1#0":"1","arg1#1":"2","arg2":"3"}');
+    expect(JSON.stringify(decodedOf([['__proto__', 'uint256'], ['x', 'uint256']], [word(1), word(2)]).args)).toBe('{"__proto__":"1","x":"2"}');
+  });
+  it.each([['of a contract', undefined], ['of a token', { symbol: 'FDBUSD', decimals: 2 }]])('every amount is priced and every value is in the sentence and on the display: %s', (_n, asset) => {
+    const { summary: s } = decodedOf(twice, words, asset);
+    expect(s.values).toEqual(['7', '9000000']);
+    for (const part of [`to#0=Delta Equipment (FICTIONAL)`, 'amount#1=7', `to#2=${V7}`, 'amount#3=9000000']) expect(s.action).toContain(part);
+    const shown = buildDisplay({ requestId: 'r', txHash: 'aa', account: 'acc://f.acme/intents', actionSummary: '', expiresAt: '', bodyType: 'writeData', ...s } as unknown as PolicyRequest);
+    expect(shown.filter(([k]) => /Payee|Amount/.test(k)).map(([k, v]) => `${k}: ${v}`)).toEqual([
+      `Payee (to#0): ${DELTA}`, `Payee (to#2): ${V7}`, `Amount (amount#1): ${asset ? '0.07 FDBUSD' : '7 (base units, asset unknown)'}`, `Amount (amount#3): ${asset ? '90,000.00 FDBUSD' : '9000000 (base units, asset unknown)'}`]);
+  });
+  it('two references are both shown', () => {
+    const { summary: s } = decodedOf([['to', 'address'], ['amount', 'uint256'], ['ref', 'bytes32'], ['ref', 'bytes32']], [addr(DELTA), word(7), REF, '22'.repeat(32)], { symbol: 'FDBUSD', decimals: 2 });
+    expect(s.action).toContain(`ref#2=0x${REF}`);
+    expect(s.action).toContain(`ref#3=0x${'22'.repeat(32)}`);
+  });
+  it('a name that would take the key of another is refused when the pin is read', () => {
+    expect(() => buildSelectorTable([fn('f', [['to', 'address'], ['to', 'address'], ['to#1', 'address']])])).toThrow(/to#1/);
+  });
+  it('a tuple or an array is not decoded, so nothing in it can be lost unseen', () => {
+    for (const type of ['tuple', 'tuple[]', 'address[]']) expect(buildSelectorTable([{ type: 'function', name: 'f', inputs: [{ name: 'x', type, components: [{ name: 'to', type: 'address' }, { name: 'to', type: 'address' }] }] }]).size).toBe(0);
   });
 });
 

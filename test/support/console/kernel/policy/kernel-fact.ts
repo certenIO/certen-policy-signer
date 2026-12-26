@@ -1,0 +1,72 @@
+/**
+ * What the service read in the transaction of a request, for the rule set (VR C11, T-131). The reading itself is in src/kernel; this directory may not
+ * import it, so the fact arrives in the context, like every other gathered fact. Absent means nobody looked: the `kernel` predicate is then unknown.
+ */
+/** One thing a call moves. */
+export interface KernelMove {
+  /** `chainId:native`, or `chainId:token`: amounts of one asset are added up over the whole payment */
+  readonly asset: string;
+  /** base units; null: it cannot be told */
+  readonly amount: string | null;
+  /** who gets it, lower case; null: it cannot be told */
+  readonly to: string | null;
+}
+export interface KernelCallFact {
+  /** which leg it is on: the index into `networks` and `deadlines` */
+  readonly leg: number;
+  /** `chainId:address` of what is called, lower case */
+  readonly target: string;
+  readonly calldata: boolean;
+  /** the call goes to the account itself */
+  readonly self: boolean;
+  readonly moves: readonly KernelMove[];
+}
+
+export type KernelFact =
+  /** not a kernel intent; when it is a data write, its content is the content of the hash */
+  | { readonly status: 'none' }
+  /** it must not be approved now, by anyone */
+  | { readonly status: 'refused'; readonly code: string; readonly detail: string }
+  /** a data write of an old signer, taken by the seat's setting: whether it is a kernel intent is not known */
+  | { readonly status: 'unchecked' }
+  | { readonly status: 'control'; readonly networks: readonly string[]; readonly deadlines: readonly string[] }
+  /** `networks` and `deadlines`: the chain id, and the end of the window in Unix seconds, of every leg. */
+  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly calls: readonly KernelCallFact[] };
+
+/** The networks a rule can name, by the names of the chain list (src/kernel/sdk/chains.ts; a test holds the two equal) and `sepolia`, to their chain ids. */
+export const NETWORK_IDS: Readonly<Record<string, string>> = {
+  'ethereum-sepolia': '11155111', sepolia: '11155111', 'base-sepolia': '84532', 'arbitrum-sepolia': '421614', 'telcoin-adiri': '2017', 'optimism-sepolia': '11155420',
+  'polygon-amoy': '80002', 'midnight-preprod': '6436002', 'midnight-preview': '6436001', 'midnight-mainnet': '6436000', 'midnight-local': '6436099',
+};
+/** The chain id a name in a rule stands for; undefined when this console does not know the name. */
+export function networkId(name: string): string | undefined {
+  const n = name.trim().toLowerCase();
+  return /^[1-9][0-9]*$/.test(n) ? n : Object.hasOwn(NETWORK_IDS, n) ? NETWORK_IDS[n] : undefined;
+}
+
+/** What `when: { kernel: … }` can name. */
+export const KERNEL_RULE_KINDS = ['payment', 'control'] as const;
+export type KernelRuleKind = (typeof KERNEL_RULE_KINDS)[number];
+
+/** The index every kernel intent starts with, `CERTEN-KERNEL-INDEX` in hex, at the start of a string anywhere in the transaction that was sent. */
+const INDEX = /"(?:0x)?43455254454e2d4b45524e454c2d494e444558/i;
+/** For a caller that gathered nothing (Simulate, `decide()`): does the request hold a kernel index? Only ever a reason to ask a person. */
+export const holdsKernelIndex = (request: object): boolean => INDEX.test(JSON.stringify((request as { transaction?: unknown }).transaction) ?? '');
+
+/** Why an `approve` of the rule set does not stand for this request, or null. A rule approves a kernel payment only when it names kernel payments. */
+export function kernelNeedsPerson(fact: KernelFact | undefined, named: KernelRuleKind | undefined, amounts: number, request: object): string | null {
+  switch (fact?.status) {
+    case undefined:
+      return holdsKernelIndex(request) ? 'it holds a kernel intent and nobody read it for the rule set' : null;
+    case 'none':
+      return null;
+    case 'refused':
+      return `this transaction cannot be approved (${fact.code})`;
+    case 'control':
+      return 'it changes who controls a kernel account, and only a person approves that';
+    case 'payment':
+      return named === 'payment' ? null : 'it is a kernel payment and the rule does not name kernel payments (kernel: payment)';
+    case 'unchecked':
+      return amounts > 0 ? null : 'the signer did not send the transaction and no amount could be read, so what it does is not known';
+  }
+}

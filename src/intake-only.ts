@@ -12,7 +12,7 @@ import { Logger } from './logger.js';
 import { RawAccumulateClient } from './accumulate/raw-client.js';
 import { readPage } from './ops/rotate.js';
 import { readAuthorities } from './ops/keypage.js';
-import { createOfficerIntake, OfficerIntake } from './officer/intake.js';
+import { createOfficerIntake, type KernelJudge, OfficerIntake } from './officer/intake.js';
 import { officerLandedHandler } from './officer/landed.js';
 import { createRelayClientsHandler, RelayClientsHandler } from './relay-clients.js';
 import { createServer } from './server.js';
@@ -35,7 +35,7 @@ export async function buildDecoders(cfg: Config, logger: Logger): Promise<Decode
   });
 }
 
-export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger): OfficerIntake {
+export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient, store: Store, decoders: DecoderRegistry, logger: Logger, judgeKernel: KernelJudge | 'no-policy-engine', refreshDisplay?: (txHash: string) => Promise<void>): OfficerIntake {
   return createOfficerIntake({
     humanPages: cfg.officer_intake.human_pages,
     chain: accumulate,
@@ -43,9 +43,12 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     // EWA SP-07 / SP-08: account-authority and cross-party proposals are judged against authority sets read now
     readAuthorities: (url) => readAuthorities(accumulate, url),
     getPolicyRequest: (h) => store.getPolicyRequest(h),
+    displayChangedAt: async (h) => (await store.listForTx(h)).flatMap((r) => (r.displayChanges ?? []).map((c) => c.at)),
     saveAwaiting: (pr) => store.savePolicyRequest(pr),
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
     labels: cfg.decoders.labels,
+    ...(judgeKernel === 'no-policy-engine' ? {} : { judgeKernel }),
+    ...(refreshDisplay ? { refreshDisplay } : {}),
     landedTimeoutMs: cfg.officer_intake.landed_timeout_ms,
     // G-69: a landed personal signature advances a human-only seat's request -- counted against the page's
     // thresholds from the chain, never ended on one signature alone.
@@ -53,7 +56,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     // seat's own book): once that authority's threshold is met on chain, the request ends with a receipt of the people's act,
     // relayed by this signer, with the time this intake sent the threshold-completing signature. This builder is the
     // intake of the FULL signer (src/index.ts) and of the intake-only process alike.
-    onLanded: officerLandedHandler({ store, getTxSignatures: (h, p) => accumulate.getTxSignatures(h, p), readPage: (pg) => readPage(accumulate, pg), logger }),
+    onLanded: officerLandedHandler({ store, getTxSignatures: (h, p) => accumulate.getTxSignatures(h, p), getAuthoritySignatures: (h, p) => accumulate.getAuthoritySignatures(h, p), readPage: (pg) => readPage(accumulate, pg), logger }),
     // G-39: open prepares and proposals live in the store, so a restart keeps them (and their expiry).
     state: store,
     logger,
@@ -78,7 +81,7 @@ export async function startIntakeOnly(cfg: Config, logger: Logger, opts: { accum
   const accumulate = opts.accumulate ?? new RawAccumulateClient(cfg.wallet.accumulate_endpoints[0], logger, undefined, { submitTimeoutMs: cfg.wallet.submit_timeout_ms });
   const store: Store = cfg.store.path ? new FileStore(cfg.store.path) : new MemoryStore();
   const decoders = await buildDecoders(cfg, logger);
-  const intake = buildOfficerIntake(cfg, accumulate, store, decoders, logger);
+  const intake = buildOfficerIntake(cfg, accumulate, store, decoders, logger, 'no-policy-engine');
   await intake.restore();
 
   let relayClients: RelayClientsHandler | undefined;

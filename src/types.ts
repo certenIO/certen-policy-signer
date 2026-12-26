@@ -305,6 +305,9 @@ export interface ResolvedTx {
   delegators?: string[];
 }
 
+/** Somebody a kernel intent calls or pays, or puts into the kernel, whom `decoders.evm_abi` does not pin on that chain. `leg` counts from 1. */
+export interface UnknownTarget { address: string; chainId: string; leg: number; role: 'target' | 'payee' | 'verifier' }
+
 /** Request sent to the org's policy engine. */
 export interface PolicyRequest {
   requestId: string;
@@ -359,8 +362,10 @@ export interface PolicyRequest {
   assets?: LegAsset[];
   /** True when any leg's target equals its `from` (the V7 calling itself). */
   selfCall?: boolean;
-  /** True only when every contract-call leg's (chainId, target) is pinned. */
+  /** True only when every contract-call leg's (chainId, target) is pinned. Of a kernel intent: every payee and every call target (src/binding/kernel-targets.ts). */
   targetKnown?: boolean;
+  /** Of a kernel intent with `targetKnown: false`: the first of those that are not pinned, and how many there are. */
+  unknownTargets?: { list: UnknownTarget[]; total: number };
   /** Typed operations for governance bodies. See `GovernanceFact`. */
   governance?: GovernanceFact;
   /** Present for a canonical acceptance WriteData. See `AcceptanceFact`. */
@@ -411,10 +416,26 @@ export interface PolicyRequest {
    */
   execution?: PolicyExecution;
   /**
+   * The transaction itself (`writeData` and `writeDataTo` only), exactly as the node returned it for `txHash`: `{ header, body }`, nothing else. The signer has
+   * hashed this very copy and got `txHash`; hash it again before you rely on it. It is what a kernel payment can be read from (VR C11 WP2). In no hash of
+   * this contract (`summaryHash`, `binding`).
+   */
+  transaction?: { header: Record<string, unknown>; body: Record<string, unknown> };
+  /** Present exactly when a `writeData` or `writeDataTo` goes without `transaction`, and says why. The signer approves no kernel intent sent this way. */
+  transactionNotSent?: TransactionNotSent;
+  /**
    * How long THIS DECISION REQUEST is valid (policy TTL, default 15 min) — NOT the tx's on-chain
    * deadline. The on-chain deadline is `header.expiresAt`.
    */
   expiresAt: string;              // ISO
+}
+
+/** Why a request has no `transaction`: it could not be shown to be the one `txHash` names (the names of src/binding/body-hash.ts), or it does not fit. */
+export interface TransactionNotSent {
+  reason: 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_hash_unverifiable' | 'transaction_hash_mismatch' | 'transaction_body_not_canonical' | 'transaction_too_large';
+  /** `transaction_too_large` only: the size of the transaction as JSON, and the limit, which is on the whole request */
+  transactionBytes?: number;
+  limitBytes?: number;
 }
 
 /**
@@ -571,6 +592,8 @@ export interface SigningRequest {
   pendingFinal?: FinalisedHold;
   /** G-69: the signatures from a human-only seat's page that the chain counts, one per seat (partial signers kept). */
   humanSignatures?: HumanSignature[];
+  /** VR C11: each time the stored display was made again for the same transaction, oldest first. An approval given before is asked for again. */
+  displayChanges?: DisplayChange[];
   /** G-69: the people ended the request with the OPPOSITE of the vote the policy decision owed. */
   humanOverride?: { owed: 'approve' | 'reject'; cast: 'approve' | 'reject' };
   /**
@@ -580,6 +603,18 @@ export interface SigningRequest {
   unprovenReads?: { count: number; rule: string; firstAt: number; lastAt: number; nextReadAt: number };
   /** VR C11 T-10: the request ended because the transaction is final, but its body did not hash to it, so it was not judged. */
   finalUnjudged?: { chainStatus: string; bodyHashed: false; rule: string; at: number };
+}
+
+/** VR C11: the stored display of a request was replaced by the one this version makes of the same transaction. */
+export interface DisplayChange {
+  /** ms since the epoch */
+  at: number;
+  /** the `summaryHash` before; null when the stored request had none */
+  from: string | null;
+  to: string;
+  reason: string;
+  /** the key hashes whose approvals the chain counted at that moment: each is asked for again */
+  approvedBefore: string[];
 }
 
 /** One seat's signature on a human-only seat's page, as read from the chain. */

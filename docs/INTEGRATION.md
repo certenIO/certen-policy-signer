@@ -197,6 +197,7 @@ POST <policy.url>    content-type: application/json
   "assets":        [{ "legIndex": 0, "chain": "base-sepolia", "chainId": 84532, "token": "0x2d9e…", "symbol": "FDBUSD", "decimals": 2 }],
   "selfCall":      false,             // true when a leg's target equals its `from` (the V7 calling itself)
   "targetKnown":   true,              // true only when EVERY contract-call leg's (chainId, target) is pinned
+  "unknownTargets": { "list": [{ "address": "0x7a10…", "chainId": "84532", "leg": 1, "role": "payee" }], "total": 1 },  // kernel payment with targetKnown false only
   "bodyType":      "writeData",       // Accumulate body type
   "configVersion": "sha256:5b1e…",    // this signer's effective config, secrets removed (also on every Receipt)
   "governance": {                     // updateKeyPage / updateAccountAuth bodies only
@@ -231,11 +232,31 @@ POST <policy.url>    content-type: application/json
   "execution": {                      // DAX-4S round 5: what actually executes, a SIBLING of `binding` (never inside it); ONE mapped leg only, else omitted
     "chainId": 84532, "source": "0x…", "target": "0x…", "value": "0", "calldata": "0x…"   // value: decimal string in wei; calldata: 0x + lower-case hex
   },
+  "transaction": {                    // writeData and writeDataTo only: the transaction itself, exactly as Accumulate holds it under txHash (below)
+    "header": { "principal": "acc://acme.acme/orders", "memo": "PO-1043" },
+    "body":   { "type": "writeData", "entry": { "type": "doubleHash", "data": ["7b22…"] } }
+  },
+  "transactionNotSent": { "reason": "transaction_too_large", "transactionBytes": 70211, "limitBytes": 65536 },   // in its place when it cannot be sent
   "display":       [["Principal", "acc://acme.acme/orders"], ["Body type", "writeData"], ["Payer", "acc://acme.acme"]],  // Phase 7: what a human is shown
   "summaryHash":   "77533e7e…",       // tcl-summary/v1 of `display` (lowercase hex); tx hash and vote are NOT inside
   "expiresAt":     "2026-07-26T12:00:00Z"         // THIS REQUEST's validity (policy TTL) — not the on-chain deadline
 }
 ```
+
+### The transaction: `transaction` and `transactionNotSent`
+
+A `writeData` or `writeDataTo` comes with the whole transaction, `{ header, body }`. The signer hashed the very copy it sends and got `txHash`. Hash it
+again yourself before you rely on it: then what you read is what a signature on `txHash` authorises. It is the only way to see what a CERTEN kernel
+payment does. It is in neither `summaryHash` nor `binding`, and you may ignore it.
+
+When it cannot be sent, `transaction` is absent and `transactionNotSent.reason` says why: `transaction_too_large` (the whole request would be over
+65,536 bytes of JSON; `transactionBytes` and `limitBytes` are given), or the name of the hash check it failed (`transaction_hash_mismatch`,
+`transaction_body_not_canonical`, `transaction_hash_unverifiable`, `transaction_body_not_shown`, `transaction_body_missing`). The signer casts no
+approve vote on a kernel intent whose transaction was not sent (`kernel_transaction_not_sent`). Allow request bodies of at least 64 KiB.
+
+Some data writes get no question and no vote, approve or reject, because another write has the same hash: an entry with an item of exactly 64 bytes, and
+an `accumulate` entry whose only item is 32 bytes, or is SHA-512(x) followed by x. The refusal is `transaction_body_not_canonical` with the `rule`
+(`item_64_bytes`, `item_32_bytes`, `item_factom_entry`). If you make data writes that this signer votes on, do not write them in those shapes.
 
 ### Wrapper mode: `wrapper` and `attachmentKind`
 
@@ -261,6 +282,35 @@ non-canonical encodings read as undecoded); any other target is read generically
 `abi: ""`, and makes `targetKnown` false. A pinned `transferWithReference(to, amount, paymentRef)` on an
 asset produces the business summary `Pay $42,500.00 FDBUSD to Delta Equipment — ref 0x9f1c2b3a…`
 (`decoders.labels` maps addresses to names). A decoded amount on a pinned call joins `values`.
+
+When a function has two inputs with one name, `args` has neither under the bare name: each is sent as `name#position`, counted from 0 (`to#0`, `to#2`). A rule about
+`to` must refuse such a call or hold for every one of them.
+
+Of a CERTEN kernel payment `targetKnown` speaks of every payee too, not only of the contracts that are called: the receiver of currency, the receiver or
+spender of a token call, every address another pinned call names, and the contract a change of control puts into the kernel. `unknownTargets` names the
+first three that are not pinned (`{ address, chainId, leg, role }`) and gives the `total`. Pin a payee by its address; `abi: []` is enough.
+
+An address also fits into `bytes32`, `bytes20` and up, `uint160`/`int160` and up, `bytes` and `string`. When a pinned contract takes such a parameter,
+`targetKnown` is true only if the pin says what the parameter is. `transfer`, `approve` and `transferFrom` need nothing. For any other function:
+
+- The parameter's name in the ABI says it, by its last word: an amount (`amount`, `value`, `wad`, `assets`, `shares`, `quantity`, `fee`, `price`, also with
+  `min`, `max`, `in`, `out`), a time (`time`, `deadline`, `expiry`) or an id (`id`, `nonce`, `ref`, `reference`, `salt`); amounts and times only for integers.
+- A name that ends in a word for a receiver (`to`, `recipient`, `receiver`, `payee`, `beneficiary`, `spender`, `account`, `owner`, ...) makes it a payee: the
+  address in it is looked up on the chain of the call, like any other.
+- For every other name write the role yourself, as one more key of that input in your ABI file: `recipient`, `amount`, `time`, `id` or `note` (`note`: any
+  other content that pays nobody). It goes before the name. A word that is not one of these stops the start.
+
+```json
+{ "type": "function", "name": "depositForBurn", "inputs": [
+  { "name": "amount", "type": "uint256" }, { "name": "destinationDomain", "type": "uint32" },
+  { "name": "mintRecipient", "type": "bytes32" }, { "name": "burnToken", "type": "address" },
+  { "name": "hookData", "type": "bytes", "role": "note" } ] }
+```
+
+Without it `targetKnown` is left out, and an engine must take the stricter outcome. Read the contract before you write a role: the signer believes it.
+
+Before the officer intake submits a person's approve of a kernel payment, it sends the stored request again (a new `requestId`). `approve` lets it through,
+and so does `pending` with `evidence.deviceSignature.accepted: true`. Everything else stops it by name, and `deny` also drops what was prepared.
 
 `selfCall` is true when any leg's target equals its `from`. `governance` carries the typed operations of
 `updateKeyPage` / `updateAccountAuth` (an operation this signer does not recognise is passed as

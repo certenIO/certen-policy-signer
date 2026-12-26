@@ -8,6 +8,7 @@
  * Driven through `buildOfficerIntake` (the wiring the FULL signer and the intake-only process both use) over a fake Accumulate client.
  * Every key is generated in memory by node:crypto and never written; every party, page and string is FICTIONAL.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { describe, it, expect, beforeAll } from 'vitest';
 import http from 'node:http';
 import { createHash, generateKeyPairSync, sign as nodeSign, type KeyObject } from 'node:crypto';
@@ -26,6 +27,7 @@ import { advanceAwaitingHuman, advancePersonalPath, type IntakeSubmission } from
 import type { PageState } from '../src/ops/rotate.js';
 import type { ChainSignature, TxSignatures } from '../src/accumulate/client.js';
 import type { Config } from '../src/config.js';
+import { readPage } from '../src/ops/rotate.js';
 import type { RawAccumulateClient } from '../src/accumulate/raw-client.js';
 import type { DecoderRegistry } from '../src/decode/registry.js';
 import { hashOf } from './support/honest-tx.js';
@@ -76,6 +78,12 @@ class FakeAcc {
     if (this.readDelayMs) await new Promise((r) => setTimeout(r, this.readDelayMs));
     return { status: 'delivered', delivered: true, signatures: [...(this.sigs.get(hash) ?? [])] };
   }
+  /** The network writes the vote of a book a little after the signature that completed it: so many reads show none yet. */
+  votesAfterReads = 0;
+  async getAuthoritySignatures(hash: string) {
+    if (this.votesAfterReads > 0) { this.votesAfterReads--; return { delivered: false, votes: [] }; }
+    return nodeVotes(this.sigs.get(hash) ?? [], (pg) => readPage(this as unknown as RawAccumulateClient, pg));
+  }
   async submit(envelope: any) {
     this.submitCalledAt.push(Date.now());
     let s = envelope.signatures[0];
@@ -83,7 +91,7 @@ class FakeAcc {
     while (s.type === 'delegated') { delegators.push(String(s.delegator)); s = s.signature; }
     const hash = String(s.transactionHash);
     const list = this.sigs.get(hash) ?? [];
-    list.push({ type: s.type, publicKeyHash: bytesToHex(sha(hexToBytes(s.publicKey))), delegators, hops: [...delegators].reverse(), signer: String(s.signer), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
+    list.push({ type: s.type, publicKeyHash: bytesToHex(sha(hexToBytes(s.publicKey))), delegators, hops: [...delegators].reverse(), signer: String(s.signer), timestamp: Number(s.timestamp), signerVersion: Number(s.signerVersion), vote: s.vote === 'reject' || s.vote === 1 ? 'reject' : 'approve' });
     this.sigs.set(hash, list);
     return { ok: true };
   }
@@ -112,7 +120,7 @@ const noDecoders = { decode: () => { throw new Error('FICTIONAL: no decoder need
 
 /** A signer process: the store, the intake built by `buildOfficerIntake` (the full signer's wiring), and its HTTP server. */
 async function boot(acc: FakeAcc, store: Store) {
-  const intake = buildOfficerIntake(cfgFor(), acc as unknown as RawAccumulateClient, store, noDecoders, silent);
+  const intake = buildOfficerIntake(cfgFor(), acc as unknown as RawAccumulateClient, store, noDecoders, silent, 'no-policy-engine');
   await intake.restore();
   const server = createServer({ officerIntake: intake.handle, orchestrator: {} as any, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger: silent });
   const port = await listen(server);
@@ -264,7 +272,9 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
     [O2]: { version: 1, threshold: 1, rejectThreshold: 0, keyHashes: ['a2'.repeat(32)], entries: [{ keyHash: 'a2'.repeat(32), delegate: null }] } as PageState,
   };
   const readPage = async (pg: string) => { const s = pages[pg]; if (!s) throw new Error(`FICTIONAL: no page ${pg}`); return s; };
-  const sig = (k: string, signer: string, vote: 'approve' | 'reject' = 'approve'): Sig => ({ type: 'ed25519', publicKeyHash: k, delegators: [OFFICERS], hops: [OFFICERS], signer, vote });
+  const sig = (k: string, signer: string, vote: 'approve' | 'reject' = 'approve'): Sig => ({ type: 'ed25519', publicKeyHash: k, delegators: [OFFICERS], hops: [OFFICERS], signer, vote, timestamp: ++clock });
+  let clock = 0;
+  const chain = (signatures: Sig[]) => ({ getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures }), getAuthoritySignatures: () => nodeVotes(signatures, readPage) });
   const sub = (k: string, page: string, at: number, vote: 'approve' | 'reject' = 'approve'): IntakeSubmission => ({ prepareId: `p-${k.slice(0, 4)}`, txHash: TX, keyHash: k, page, delegators: [OFFICERS], vote, submittedAt: at });
   const landed = (k: string, page: string, at: number, subs: IntakeSubmission[], vote: 'approve' | 'reject' = 'approve') =>
     ({ txHash: TX, authority: OFFICERS, page, delegators: [OFFICERS], keyHash: k, vote, submittedAt: at, submissions: subs });
@@ -276,7 +286,7 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
     const store = new MemoryStore();
     await keyed(store);
     const subs = [sub(A1, O1, 1_000), sub(A2, O2, 2_000)];
-    const deps = { store, readPage, getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures: [sig(A2, O2), sig(A1, O1)] }), now: () => 9_999 };
+    const deps = { store, readPage, ...chain([sig(A2, O2), sig(A1, O1)]), now: () => 9_999 };
     // officer 1's landing is noticed only after both are on chain: still officer 2's submission completed the threshold
     await advancePersonalPath(deps, landed(A1, O1, 1_000, subs));
     expect((await store.get(TX))?.status).toBe('signed');
@@ -286,7 +296,7 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
   it('a decisive signature this intake did not submit: the request ends (the people decided) but no relay time is claimed', async () => {
     const store = new MemoryStore();
     await keyed(store);
-    const deps = { store, readPage, getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures: [sig(A1, O1), sig(A2, O2)] }) };
+    const deps = { store, readPage, ...chain([sig(A1, O1), sig(A2, O2)]) };
     await advancePersonalPath(deps, landed(A2, O2, 2_000, [sub(A2, O2, 2_000)]));
     expect((await store.get(TX))?.status).toBe('signed');
     const rc = (await store.getReceipt(TX))!;
@@ -299,7 +309,7 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
     await keyed(store);
     await store.saveReceipt({ txHash: TX, decision: 'deny', reason: 'FICTIONAL refusal', policyEvidence: { blockedBy: 'decision_binding' } });
     const subs = [sub(A1, O1, 1_000), sub(A2, O2, 2_000)];
-    const deps = { store, readPage, getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures: [sig(A1, O1), sig(A2, O2)] }) };
+    const deps = { store, readPage, ...chain([sig(A1, O1), sig(A2, O2)]) };
     await advancePersonalPath(deps, landed(A2, O2, 2_000, subs));
     const req = (await store.get(TX))!;
     expect(req).toMatchObject({ status: 'signed', humanOverride: { owed: 'reject', cast: 'approve' }, lastError: 'human_override: owed reject, cast approve' });
@@ -310,7 +320,7 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
   it('never touches a request of another book, a decided request, or a human-only record', async () => {
     const store = new MemoryStore();
     await store.create({ txHash: TX, signerUrl: 'acc://fict-other-f130.acme/book/1', status: 'awaiting_policy', attempts: 0, createdAt: 1, updatedAt: 1 } as never);
-    const deps = { store, readPage, getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures: [sig(A1, O1), sig(A2, O2)] }) };
+    const deps = { store, readPage, ...chain([sig(A1, O1), sig(A2, O2)]) };
     expect(await advancePersonalPath(deps, landed(A2, O2, 2_000, [sub(A1, O1, 1), sub(A2, O2, 2)]))).toEqual([]);
     expect((await store.get(TX))?.status).toBe('awaiting_policy');
     expect(await store.getReceipt(TX)).toBeUndefined();
@@ -329,7 +339,7 @@ describe('AGT-F130: advancePersonalPath, unit', () => {
     const store = new MemoryStore();
     await keyed(store);
     expect(store.tryLock(TX)).toBe(true);
-    const deps = { store, readPage, getTxSignatures: async () => ({ status: 'delivered', delivered: true, signatures: [sig(A1, O1), sig(A2, O2)] }), lockPollMs: 5 };
+    const deps = { store, readPage, ...chain([sig(A1, O1), sig(A2, O2)]), lockPollMs: 5 };
     const running = advancePersonalPath(deps, landed(A2, O2, 2, [sub(A1, O1, 1), sub(A2, O2, 2)]));
     await new Promise((r) => setTimeout(r, 30));
     expect((await store.get(TX))?.status).toBe('awaiting_policy');   // not touched while the poll holds it

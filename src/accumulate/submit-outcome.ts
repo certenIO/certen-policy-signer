@@ -29,6 +29,8 @@ export interface OwnSignatureQuery {
   delegators: string[];
   /** The vote the submitted signature casts. A signature from the same key with another vote is not it. */
   vote: Vote;
+  /** The timestamp it was made with. A key can give the same vote twice; a signature that does not state this timestamp is not this one. */
+  timestamp?: number;
   /** How long to keep looking. */
   timeoutMs: number;
   pollMs?: number;
@@ -54,6 +56,7 @@ export async function awaitOwnSignature(q: OwnSignatureQuery): Promise<SubmitOut
       // The chain omits an accept vote (Accept(0) marshals as absent), so an absent vote is an approve.
       const hit = sigs.signatures.some((s) => s.publicKeyHash.toLowerCase() === key
         && (s.vote ?? 'approve') === q.vote
+        && (q.timestamp === undefined || s.timestamp === q.timestamp)
         && JSON.stringify(s.delegators.map((x) => x.toLowerCase()).sort()) === want);
       if (hit) return 'landed';
     }

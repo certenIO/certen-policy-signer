@@ -8,6 +8,7 @@
  * the orchestrator (approve, deny, pending, G-65, already-decided), the landed hook, and a FileStore restart.
  * All parties FICTIONAL: summit-inspection-tcl1 is the second inspection firm, with only book/1 and people.
  */
+import { nodeVotes } from './support/node-votes.js';
 import { describe, it, expect, vi } from 'vitest';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -211,6 +212,7 @@ describe('orchestrator: a human-only seat never signs', () => {
     expect(decide).toHaveBeenCalledTimes(1);
     s.acc.pending.get(TX)!.executed = true;
     (s.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'delivered', delivered: true, signatures: [] });
+    (s.acc as unknown as { getAuthoritySignatures: unknown }).getAuthoritySignatures = async () => ({ delivered: true, votes: [] });
     // DAX-F213 (lead QA): nobody on the page signed, so it is not `signed`: `final`, the decision kept, the vote not submitted
     expect((await s.go()).status).toBe('final');
     expect(await s.store.getReceipt(hid())).toMatchObject({ decision: 'approve', voteNotSubmitted: { chainStatus: 'executed' } });
@@ -257,7 +259,9 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     const onChain: ReturnType<typeof sig>[] = [];
     const st = seat({ policy: new MockPolicyClient({ decision: o.decision, reason: 'FICTIONAL seat rule' }), readPage: async () => o.page, ...(o.store ? { store: o.store } : {}) });
     (st.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'pending', delivered: false, signatures: [...onChain] });
-    return { ...st, onChain, tally: () => advanceAwaitingHuman({ store: st.store, getTxSignatures: async () => ({ status: 'pending', delivered: false, signatures: [...onChain] }), readPage: async () => o.page }, TX, SUMMIT_P1) };
+    const getAuthoritySignatures = () => nodeVotes(onChain, async () => o.page);
+    (st.acc as unknown as { getAuthoritySignatures: unknown }).getAuthoritySignatures = getAuthoritySignatures;
+    return { ...st, onChain, tally: () => advanceAwaitingHuman({ store: st.store, getTxSignatures: async () => ({ status: 'pending', delivered: false, signatures: [...onChain] }), getAuthoritySignatures, readPage: async () => o.page }, TX, SUMMIT_P1) };
   }
 
   it('one signature on a 2-of-3 page does not end it; the partial signer is kept; the second ends it', async () => {
@@ -349,6 +353,7 @@ describe('the people\u2019s signatures, counted from the chain, end the request;
     (second.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'pending', delivered: false, signatures: [...second.onChain] });
     const st2 = seat({ policy, store: reopened, readPage: async () => pageOf(2) });
     (st2.acc as unknown as { getTxSignatures: unknown }).getTxSignatures = async () => ({ status: 'pending', delivered: false, signatures: [...second.onChain] });
+    (st2.acc as unknown as { getAuthoritySignatures: unknown }).getAuthoritySignatures = () => nodeVotes(second.onChain, async () => pageOf(2));
     expect((await st2.go()).status).toBe('signed');
     expect(decide).not.toHaveBeenCalled();
     expect((await new FileStore(path).get(hid()))?.status).toBe('signed');

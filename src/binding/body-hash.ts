@@ -15,10 +15,22 @@
  *   transaction_body_not_shown     the node gave a remote body: a hash without the transaction (the name src/binding/leg-deadline.ts gives it)
  *   transaction_hash_unverifiable  the body cannot be encoded (a body type or field the encoder does not know): its hash cannot be computed
  *   transaction_hash_mismatch      the body hashes to something other than the hash to be signed
- *   transaction_body_not_canonical the body carries something the hash does not cover, or carries it in another form
+ *   transaction_body_not_canonical the body carries something the hash does not cover, or carries it in another form; or its hash is also the hash of
+ *                                  another transaction, whose contents it does not show (`rule`, see TWO READINGS)
+ *
+ * TWO READINGS OF ONE HASH. A data write is hashed as H(H(body without its entry) | entry hash), and an entry hash is a Merkle root over H(item) with
+ * nothing to tell a leaf from a node; the entry's type is not in it. So a node can show a payment in a shape that says nothing of it, under the
+ * payment's own hash. These shapes are refused, whatever they hold, because the shape alone cannot say which of the two transactions would run:
+ *   item_64_bytes      an item of 64 bytes is also the node above two other items (at any depth: a node is always H of 64 bytes)
+ *   item_32_bytes      the only item of an `accumulate` entry, of 32 bytes, is also the root of a `doubleHash` entry, H(root)
+ *   item_factom_entry  the only item of an `accumulate` entry, SHA-512(x) | x, is also the factom entry x
+ *   body_64_bytes      a body that encodes to 64 bytes is also the body hash of a data write (the network runs no such body)
+ * There is no other pair: two entries of one hash differ first where one has an item and the other a node, a root or a factom entry. The shape that
+ * does show its contents is accepted: its other reading is one of these four, which no kernel reads and this signer never signs.
  * Pure: no clock, no network.
  */
-import { core } from '../accumulate/sdk.js';
+import { createHash } from 'node:crypto';
+import { core, encoding } from '../accumulate/sdk.js';
 
 export type BodyHashRule = 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_hash_unverifiable' | 'transaction_hash_mismatch' | 'transaction_body_not_canonical';
 export interface BodyHashRefusal { lastError: BodyHashRule; reason: string; evidence: Record<string, unknown> }
@@ -74,8 +86,30 @@ const normalHash = (h: unknown): string | undefined => {
   return /^[0-9a-f]{64}$/.test(s) ? s : undefined;
 };
 
+const DATA_WRITES = ['writeData', 'writeDataTo', 'syntheticWriteData', 'systemWriteData'];
+export type TwoReadingsRule = 'item_64_bytes' | 'item_32_bytes' | 'item_factom_entry' | 'body_64_bytes';
+
+/** Why this body's hash is also the hash of another body, or undefined (TWO READINGS, above). `body` is the encoder's copy, what was hashed. */
+function twoReadings(body: Record<string, unknown>, bodyBytes: number): { rule: TwoReadingsRule; at: string; detail: string } | undefined {
+  if (!DATA_WRITES.includes(body['type'] as string)) {
+    return bodyBytes === 64 ? { rule: 'body_64_bytes', at: '/body', detail: 'the body encodes to exactly 64 bytes, so the same hash can stand for a data write' } : undefined;
+  }
+  const entry = body['entry'] as { type: string; data: unknown };
+  if (!Array.isArray(entry.data)) return undefined; // a factom entry: one shape, and its hash is of more than 64 bytes
+  const items = entry.data.map((x) => (typeof x === 'string' ? x : '')); // an empty item is undefined in the encoder's copy
+  const at64 = items.findIndex((x) => x.length === 128);
+  if (at64 >= 0) return { rule: 'item_64_bytes', at: `/body/entry/data/${at64}`, detail: `item ${at64} is exactly 64 bytes, so the same hash can stand for other items, a payment included` };
+  if (entry.type !== 'accumulate' || items.length !== 1) return undefined;
+  const only = Buffer.from(items[0]!, 'hex');
+  if (only.length === 32) return { rule: 'item_32_bytes', at: '/body/entry/data/0', detail: 'the only item is exactly 32 bytes, so the same hash can stand for another entry, a payment included' };
+  if (only.length > 64 && createHash('sha512').update(only.subarray(64)).digest().equals(only.subarray(0, 64))) {
+    return { rule: 'item_factom_entry', at: '/body/entry/data/0', detail: 'the only item is the hash preimage of a factom entry, so the same hash stands for that entry' };
+  }
+  return undefined;
+}
+
 /** The hash Accumulate gives this transaction, or a refusal saying why it cannot be computed. */
-export function transactionHashOf(rawTransaction: unknown): { ok: true; hash: string; encoded: unknown } | { ok: false; rule: 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_hash_unverifiable'; detail: string } {
+export function transactionHashOf(rawTransaction: unknown): { ok: true; hash: string; encoded: { body: Record<string, unknown> }; bodyBytes: number } | { ok: false; rule: 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_hash_unverifiable'; detail: string } {
   if (!isObj(rawTransaction) || !isObj(rawTransaction['header']) || !isObj(rawTransaction['body'])) {
     return { ok: false, rule: 'transaction_body_missing', detail: 'the node gave no transaction with a header and a body' };
   }
@@ -83,7 +117,7 @@ export function transactionHashOf(rawTransaction: unknown): { ok: true; hash: st
   if (rawTransaction['body']['type'] === 'remote') return { ok: false, rule: 'transaction_body_not_shown', detail: 'the node returned a remote body, a hash without its contents' };
   try {
     const tx = new core.Transaction(rawTransaction);
-    return { ok: true, hash: hex(tx.hash()), encoded: nodeForm(tx.asObject()) };
+    return { ok: true, hash: hex(tx.hash()), encoded: nodeForm(tx.asObject()) as { body: Record<string, unknown> }, bodyBytes: encoding.encode(tx.body).length };
   } catch (e) {
     return { ok: false, rule: 'transaction_hash_unverifiable', detail: (e as Error).message.slice(0, 200) };
   }
@@ -109,6 +143,14 @@ export function bodyHashRefusal(txHash: string, rawTransaction: unknown): BodyHa
       lastError: 'transaction_body_not_canonical',
       reason: `refusing to sign: the body the node returned differs at ${at.slice(0, 200)} from what its hash covers`,
       evidence: { txHash, at: at.slice(0, 200) },
+    };
+  }
+  const two = twoReadings(got.encoded.body, got.bodyBytes);
+  if (two !== undefined) {
+    return {
+      lastError: 'transaction_body_not_canonical',
+      reason: `refusing to sign: ${two.detail} (${two.rule})`,
+      evidence: { txHash, at: two.at, rule: two.rule },
     };
   }
   return undefined;

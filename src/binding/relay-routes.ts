@@ -94,6 +94,8 @@ export async function relayAccountRoute(reader: CountedReader, route: AccountRou
   if (route === 'authorities') {
     const a = await reader.authorities(account);
     const headers = headersOf(reader);
+    // VR T-217: which Grants hold a kernel account is asked of a grantor who may have none: `no such account` is told apart from `could not be read`
+    if (a === null && DATA_ACCOUNT.test(account) && (await reader.absent?.(account)) === true) return { status: 200, headers, body: { authorities: [], absent: true } };
     return a === null ? { status: 502, body: { error: 'unreadable' }, headers } : { status: 200, headers, body: { authorities: a } };
   }
   if (route === 'history') {

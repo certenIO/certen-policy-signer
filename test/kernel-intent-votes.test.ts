@@ -82,6 +82,7 @@ async function expectRefused(tx: RawTx, p: Policy, lastError: string, status: st
 const HASH_CHECK_NAME: Record<string, string> = {
   'an item that is not hex': 'transaction_body_not_canonical',
   'an index of odd hex length': 'transaction_body_not_canonical',
+  'an item of exactly 64 bytes': 'transaction_body_not_canonical', // its hash is also the hash of other items
   'a batch of transactions with the payment inside': 'transaction_hash_unverifiable',
 };
 
@@ -175,7 +176,8 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
   const cases: Array<[string, RawTx, number?]> = [
     ['plain text', writeOf([hex('hello')])],
     ['bytes that are no text', writeOf(['00ff00ff'])],
-    ['one item of 64 bytes', writeOf(['ab'.repeat(64)])],
+    ['one item of 63 bytes', writeOf(['ab'.repeat(63)])],
+    ['one item of 65 bytes', writeOf(['ab'.repeat(65)])],
     ['text that mentions the magic, not at its start', writeOf([hex('see CERTEN-KERNEL-INDEX')])],
     ['the kernel memo without the magic', writeOf([hex('note')], undefined, { memo: 'CERTEN_KERNEL_V1' })],
     ['all but the last byte of the magic', writeOf([MAGIC.slice(0, -2)])],
@@ -196,6 +198,7 @@ describe('ordinary writes keep their behaviour: the magic decides, not a failure
   const unprovable: Array<[string, RawTx, string]> = [
     ['an item that is not hex', writeOf(['zz']), 'transaction_body_not_canonical'],
     ['an empty entry', writeOf([]), 'transaction_hash_unverifiable'],
+    ['one item of 64 bytes: its hash is also the hash of two other items', writeOf(['ab'.repeat(64)]), 'transaction_body_not_canonical'],
     ['an unknown body type', { header: { principal: 'acc://fic.acme/x' }, body: { type: 'somethingNew' } }, 'transaction_hash_unverifiable'],
   ];
   for (const [name, tx, error] of unprovable) {

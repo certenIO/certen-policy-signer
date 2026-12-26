@@ -4,7 +4,7 @@ import { AccumulateClient } from './accumulate/client.js';
 import { sha256Hex } from './accumulate/signing.js';
 import { Keyring } from './signer/keyring.js';
 import { PolicyClient } from './policy/policy.js';
-import { Store, humanRecordId } from './store/store.js';
+import { Store, TERMINAL, humanRecordId, keyOf } from './store/store.js';
 import { Resolver } from './resolver.js';
 import { Logger } from './logger.js';
 import { VoteBackend, VoteResult, DirectVoteBackend } from './vote/backend.js';
@@ -18,7 +18,7 @@ import { WrapperRegistry, wrapperOwning } from './registry/wrappers.js';
 import { PageState } from './ops/rotate.js';
 import { checkKeyPageChange, KeyPageRefusal } from './ops/keypage-guard.js';
 import { finaliseHold, recordHold } from './store/pending-hold.js';
-import { advanceAwaitingHuman } from './officer/landed.js';
+import { advanceAwaitingHuman, endByPeoplesVote, sentByIntake } from './officer/landed.js';
 import { AuthorityVote } from './accumulate/client.js';
 import { WrapperCheck, targetsWrapper } from './delegation/wrapper.js';
 import { isAdiUrl } from './core/grant-profile.js';
@@ -28,7 +28,11 @@ import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
+import { unshownKernelRefusal, withDecisionTransaction } from './binding/decision-transaction.js';
 import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
+import { kernelTargets, type TargetPin } from './binding/kernel-targets.js';
+import { readKernelIntent } from './binding/kernel-entry.js';
+import type { KernelJudgement } from './officer/intake.js';
 import { refusalReceiptOf } from './binding/refusals.js';
 import { JournalError } from './binding/journal.js';
 import { policyBindingOf } from './binding/policy-binding.js';
@@ -116,6 +120,8 @@ export interface OrchestratorDeps {
    * every PolicyRequest and Receipt so a decision names the signer configuration it was taken under (A6).
    */
   configVersion?: string;
+  /** `decoders.evm_abi`: whom a kernel intent may name and be `targetKnown`. Absent: the question is not answered. */
+  pins?: readonly TargetPin[];
   /** `decoders.labels`, shown beside addresses in the Phase 7 display (`PolicyRequest.display`). */
   displayLabels?: Record<string, string>;
   /**
@@ -133,6 +139,8 @@ export interface OrchestratorDeps {
    * delegation path, a human-only page has none.
    */
   humanOnlyPages?: string[];
+  /** VR C11: the key pages of people (`officer_intake.human_pages`). A vote of a book given by one of them is a person's. */
+  peoplesPages?: string[];
   /**
    * Wrapper mode (`attachment_model: wrapper`, wrapper runbook change 2). Present = this signer is a
    * delegate on enrolled wrapper pages, and every vote's path is derived per transaction from the human
@@ -250,6 +258,35 @@ export class Orchestrator {
       guard: o?.guard !== undefined ? o.guard : this.opt.guard,
       submitRejectVote: o?.submitRejectVote ?? this.opt.submitRejectVote,
     };
+  }
+
+  /**
+   * VR C11: the policy engine is asked about a kernel payment again, with the facts of this moment, before a person's device signature approves it
+   * (officer intake). `authority` is the page the signature counts for. The answer must say yes: an approval, or a pending one that says that a device may
+   * sign (`evidence.deviceSignature`), because people decide on a page of their own. Everything else is no, by name.
+   */
+  async judgeKernelAgain(txHash: string, authority: string, rawTransaction: unknown): Promise<KernelJudgement> {
+    if (readKernelIntent(rawTransaction) === undefined) return { ok: true };
+    const stored = await this.d.store.getPolicyRequest(this.isHumanOnly(authority) ? humanRecordId(txHash, authority) : txHash);
+    if (!stored) return { ok: false, retry: true, error: 'kernel_payment_not_judged', reason: 'the policy engine was not asked about this kernel payment yet; try again in a minute' };
+    // the seat that asks: of the book the signature counts for, when this signer has one there
+    const ours = (page: string | undefined): page is string => page !== undefined && sameUrl(bookOf(page), bookOf(authority));
+    const signerUrl = this.isHumanOnly(authority) ? authority : ours(stored.signerUrl) ? stored.signerUrl : this.d.keyring.scopes().map((s) => s.page).find(ours) ?? stored.signerUrl;
+    const { targetKnown: _k, unknownTargets: _u, ...rest } = stored;
+    const request: PolicyRequest = {
+      ...rest, ...(signerUrl === undefined ? {} : { signerUrl }), requestId: randomUUID(),
+      ...(kernelTargets(rawTransaction, this.d.pins) ?? {}), ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
+      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
+    };
+    let decision;
+    try { decision = await this.rulesFor(signerUrl ?? '').policy.decide(request); }
+    catch (e) { return { ok: false, retry: true, error: 'policy_unreachable', reason: `the policy engine did not answer: ${e instanceof Error ? e.message : String(e)}` }; }
+    if (decision.decision === 'approve') return { ok: true };
+    if (decision.decision === 'deny') return { ok: false, retry: false, error: 'policy_refuses', reason: decision.reason ?? 'the policy engine refuses this payment' };
+    const device = decision.evidence?.['deviceSignature'] as { accepted?: unknown; code?: unknown; reason?: unknown } | undefined;
+    if (device?.accepted === true) return { ok: true };
+    const error = typeof device?.code === 'string' ? device.code : 'policy_not_decided';
+    return { ok: false, retry: error !== 'handoff_withdrawn', error, reason: typeof device?.reason === 'string' ? device.reason : decision.reason ?? 'the policy engine has not decided yet' };
   }
 
   /** The seat of a page: its configured one, or the one derived from the page URL. Every scope has one. */
@@ -693,6 +730,11 @@ export class Orchestrator {
       if (row?.decision && ['approved', 'denied', 'signing', 'error'].includes(row.status)) return this.closeDecidedFinal(ftx, key, row, final);
       // Held: the engine had not decided. Recorded as such, with the hold; not asked again (DAX-F100: one question, never one per poll).
       if (row?.pending) return this.closeHeldFinal(ftx, key, row, final, r.reason);
+      // Never answered by the engine, but this signer's people signed: their page's vote is what happened, not a decision taken now.
+      if (row && (await sentByIntake(store, ftx.txHash)).length) {
+        const ended = await this.endedByPeople(ftx, key, row);
+        if (ended) return ended;
+      }
       logger.info({ tx: ref.txHash, chainStatus: final.chainStatus, finalBy: final.finalBy }, 'transaction already final before this seat could vote; judging it (no vote will be submitted)');
     }
     const resolved = r.tx!;
@@ -702,12 +744,14 @@ export class Orchestrator {
     // would rewrite the decision under them (and, for a seat that requires binding, would need a second decision and a second
     // nonce); the request ends when their signature lands (officer intake) or when the transaction goes away (handled just above).
     if (priorStatus === 'awaiting_human') {
-      // ...but the chain is read on every poll (review #3): the people's signatures are counted against the
-      // page's thresholds, so a signature that landed after officer intake stopped watching still ends it.
+      // ...but the chain is read on every poll (review #3): the vote of the people's page on the record ends it,
+      // so a signature that landed after officer intake stopped watching still counts.
       logger.debug({ tx: ref.txHash }, 'awaiting a human signature through officer intake; reading the chain');
       const getTxSignatures = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
-      return (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
+      const getAuthoritySignatures = this.d.accumulate.getAuthoritySignatures?.bind(this.d.accumulate);
+      const row = (await advanceAwaitingHuman({ store, readPage: this.d.readPage, ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}), logger, now: this.now }, ref.txHash, ref.signerUrl))
         ?? (await store.get(key))!;
+      return row.status === 'awaiting_human' ? this.refreshDisplay(tx, ref, key) : row;
     }
     await store.update(key, {
       status: 'awaiting_policy', account: tx.account, signerVersion: tx.signerVersion,
@@ -781,62 +825,14 @@ export class Orchestrator {
     }
 
     // 2. Decide
-    // DAX-4S: a seat that requires binding tells the decision service the exact request the signer will bind (the ten members of the
-    // core's request hash, the validator operation id among them, plus `legCount` and the intent's `grantRef`), so a service with no
-    // chain access can build the same hash. A several-leg intent carries its `binding` too (`legCount` above 1): the decision service
-    // refuses it by name (`multi_leg_unsupported`) and so does the signer's own check; neither side silently skips it. A transaction
-    // the signer cannot read as an intent at all (no binding built) carries none, and its decision is refused later by name.
     const seat = this.seatOf(ref.signerUrl);
-    const presentedBinding = seat.binding ? buildPresentedRequest(tx, presentOptionsOf(seat.binding)) : undefined;
-    const policyReq: PolicyRequest = withDisplay({
-      requestId: randomUUID(),
-      txHash: tx.txHash,
-      operationId: tx.operationId,
-      // Which of our pages is asking. The wallet has always known -- it is how the poller found this
-      // transaction -- and until F5 simply never passed it on.
-      signerUrl: tx.signerUrl,
-      // WHO the transaction is about, when the payload named someone. Spread rather than assigned: an
-      // intent that named nobody must produce a request with NO `subject` key at all, because "absent"
-      // and "unknown" are the same state and the signer has no business inventing the difference.
-      ...(tx.summary.subject ? { subject: tx.summary.subject } : {}),
-      account: tx.account,
-      chain: tx.summary.chain,
-      actionSummary: tx.summary.action,
-      target: tx.summary.target,
-      value: tx.summary.value,
-      values: tx.summary.values,
-      // Tells the engine whether `values` is the WHOLE picture. Without it, a partial list of amounts is
-      // indistinguishable from a complete one, and the engine's own ceiling has the same blind spot ours had.
-      unpricedLegs: tx.summary.unpricedLegs,
-      calldataDecoded: tx.summary.calldataDecoded,
-      // What the call GRANTS, beside what it moves. An engine gating only on `values` auto-approves an
-      // unlimited spending authority, because an approve moves nothing at all. T18/T21.
-      grant: tx.summary.grant,
-      // The transaction's own header, read from Accumulate for every body type (task 2.5, F23): the
-      // principal, the additional authorities Accumulate will enforce (the submitter chose them — a
-      // required-party rule must check this list, A2), the ON-CHAIN deadline and the memo.
-      header: tx.header,
-      // Phase 6 seat contract §1. Spread so an absent fact is an absent key, never `undefined`.
-      bodyType: tx.bodyType,
-      ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
-      ...(tx.summary.assets ? { assets: tx.summary.assets } : {}),
-      // A body that provably carries no contract call (an acceptance, a governance body, or any non-WriteData body)
-      // has selfCall=false and targetKnown=true. An undecoded WriteData leaves both absent, so rules stay indeterminate.
-      ...(tx.summary.selfCall !== undefined ? { selfCall: tx.summary.selfCall } : noContractCall(tx) ? { selfCall: false } : {}),
-      ...(tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {}),
-      ...(tx.governance ? { governance: tx.governance } : {}),
-      ...(tx.acceptance ? { acceptance: tx.acceptance } : {}),
-      // Wrapper mode: which person's wrapper this vote is for. Each path is its own question to the engine.
-      ...(ref.delegators?.length ? { wrapper: { page: ref.delegators[0]!, path: [...ref.delegators] } } : {}),
-      ...(kind === 'wrapper_create' ? { wrapper: { page: tx.account, path: [] } } : {}),
-      ...(kind ? { attachmentKind: kind } : {}),
-      ...(presentedBinding?.ok ? { binding: policyBindingOf(presentedBinding.value) } : {}),
-      // DAX7C-F1: what actually executes, as a SIBLING of `binding` (never inside it), so a decision service can decode it instead of reading our
-      // prose. Only for ONE mapped leg, already authenticated against the commitment; omitted (never null) otherwise.
-      ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
-      // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
-      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
-    }, { labels: this.d.displayLabels });
+    const policyReq = this.policyRequestOf(tx, ref, kind);
+    // VR C11: an open question that is asked again with another display (an older signer stored it) is a change that people must be told about.
+    const before = await store.get(key);
+    if (before?.policyRequestId !== undefined) {
+      const prior = await store.getPolicyRequest(key);
+      if (prior?.requestId === before.policyRequestId) await this.noteDisplayChange(key, prior, policyReq);
+    }
     await store.update(key, { policyRequestId: policyReq.requestId });
     // Kept so a decision service can read back exactly what it was asked (`/relay/pending/:hash`, 6.4).
     // Under the work key: two wrapper paths on one tx are two questions, and one must not overwrite the
@@ -1031,7 +1027,8 @@ export class Orchestrator {
     // 3. Sign + submit (approve). The deadline is re-read against the clock now: an approval that arrived
     // after the transaction died must not become a late signature (0031).
     // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction);
+    // VR C11 WP2: and a kernel intent whose transaction was not in the question is not approved: nobody can have been shown what it does.
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? unshownKernelRefusal(policyReq, tx.rawTransaction);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
@@ -1152,6 +1149,124 @@ export class Orchestrator {
       // G-64: a refusal before any decision ends the hold too (after a decision it has already ended).
       ...finaliseHold(await this.d.store.get(this.rid(tx)), refusal.lastError, this.now()),
     });
+  }
+
+  /** The question about `tx` as this version asks it, with the display and its digest made from the transaction that was read. */
+  private policyRequestOf(tx: ResolvedTx, ref: PendingRef, kind: AttachmentKind | undefined): PolicyRequest {
+    // DAX-4S: a seat that requires binding tells the decision service the exact request the signer will bind (the ten members of the
+    // core's request hash, the validator operation id among them, plus `legCount` and the intent's `grantRef`), so a service with no
+    // chain access can build the same hash. A several-leg intent carries its `binding` too (`legCount` above 1): the decision service
+    // refuses it by name (`multi_leg_unsupported`) and so does the signer's own check; neither side silently skips it. A transaction
+    // the signer cannot read as an intent at all (no binding built) carries none, and its decision is refused later by name.
+    const seat = this.seatOf(ref.signerUrl);
+    const presentedBinding = seat.binding ? buildPresentedRequest(tx, presentOptionsOf(seat.binding)) : undefined;
+    return withDecisionTransaction(withDisplay({
+      requestId: randomUUID(),
+      txHash: tx.txHash,
+      operationId: tx.operationId,
+      // Which of our pages is asking. The wallet has always known -- it is how the poller found this
+      // transaction -- and until F5 simply never passed it on.
+      signerUrl: tx.signerUrl,
+      // WHO the transaction is about, when the payload named someone. Spread rather than assigned: an
+      // intent that named nobody must produce a request with NO `subject` key at all, because "absent"
+      // and "unknown" are the same state and the signer has no business inventing the difference.
+      ...(tx.summary.subject ? { subject: tx.summary.subject } : {}),
+      account: tx.account,
+      chain: tx.summary.chain,
+      actionSummary: tx.summary.action,
+      target: tx.summary.target,
+      value: tx.summary.value,
+      values: tx.summary.values,
+      // Tells the engine whether `values` is the WHOLE picture. Without it, a partial list of amounts is
+      // indistinguishable from a complete one, and the engine's own ceiling has the same blind spot ours had.
+      unpricedLegs: tx.summary.unpricedLegs,
+      calldataDecoded: tx.summary.calldataDecoded,
+      // What the call GRANTS, beside what it moves. An engine gating only on `values` auto-approves an
+      // unlimited spending authority, because an approve moves nothing at all. T18/T21.
+      grant: tx.summary.grant,
+      // The transaction's own header, read from Accumulate for every body type (task 2.5, F23): the
+      // principal, the additional authorities Accumulate will enforce (the submitter chose them — a
+      // required-party rule must check this list, A2), the ON-CHAIN deadline and the memo.
+      header: tx.header,
+      // Phase 6 seat contract §1. Spread so an absent fact is an absent key, never `undefined`.
+      bodyType: tx.bodyType,
+      ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
+      ...(tx.summary.assets ? { assets: tx.summary.assets } : {}),
+      // A body that provably carries no contract call (an acceptance, a governance body, or any non-WriteData body)
+      // has selfCall=false and targetKnown=true. An undecoded WriteData leaves both absent, so rules stay indeterminate.
+      ...(tx.summary.selfCall !== undefined ? { selfCall: tx.summary.selfCall } : noContractCall(tx) ? { selfCall: false } : {}),
+      ...(kernelTargets(tx.rawTransaction, this.d.pins)
+        ?? (tx.summary.targetKnown !== undefined ? { targetKnown: tx.summary.targetKnown } : noContractCall(tx) ? { targetKnown: true } : {})),
+      ...(tx.governance ? { governance: tx.governance } : {}),
+      ...(tx.acceptance ? { acceptance: tx.acceptance } : {}),
+      // Wrapper mode: which person's wrapper this vote is for. Each path is its own question to the engine.
+      ...(ref.delegators?.length ? { wrapper: { page: ref.delegators[0]!, path: [...ref.delegators] } } : {}),
+      ...(kind === 'wrapper_create' ? { wrapper: { page: tx.account, path: [] } } : {}),
+      ...(kind ? { attachmentKind: kind } : {}),
+      ...(presentedBinding?.ok ? { binding: policyBindingOf(presentedBinding.value) } : {}),
+      // DAX7C-F1: what actually executes, as a SIBLING of `binding` (never inside it), so a decision service can decode it instead of reading our
+      // prose. Only for ONE mapped leg, already authenticated against the commitment; omitted (never null) otherwise.
+      ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
+      // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
+      expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
+    }, { labels: this.d.displayLabels }, tx.rawTransaction), tx.rawTransaction);
+  }
+
+  /**
+   * VR C11: what is shown for a request that people may already have approved is about to change, for the same transaction. Written on the row before the
+   * new display is stored: officer intake reads it to ask again for each approval that was given before (src/officer/intake.ts `oldApprovals`).
+   */
+  private async noteDisplayChange(key: string, stored: PolicyRequest, next: PolicyRequest): Promise<void> {
+    if (stored.summaryHash === next.summaryHash || next.summaryHash === undefined) return;
+    const row = (await this.d.store.get(key))!; // read now: entries are only ever added
+    const changes = row.displayChanges ?? [];
+    const noted = changes.map((c) => c.from === (stored.summaryHash ?? null) && c.to === next.summaryHash).lastIndexOf(true);
+    if (noted >= 0 && !changes.slice(noted + 1).some((c) => c.to === stored.summaryHash)) return; // noted, but the store failed before the display was kept
+    const change = {
+      at: this.now(), from: stored.summaryHash ?? null, to: next.summaryHash,
+      reason: 'this version shows the same transaction differently; an approval given on the earlier display does not count for this one and is asked for again',
+      approvedBefore: (row.humanSignatures ?? []).filter((s) => s.vote === 'approve').map((s) => s.publicKeyHash),
+    };
+    this.d.logger.warn({ audit: 'stored_display_changed', tx: row.txHash, key, ...change }, 'the stored display of a request was made again');
+    await this.d.store.update(key, { displayChanges: [...changes, change] });
+  }
+
+  /**
+   * VR C11: a request that waits for a person is never asked about again, so its display is made again here, from the transaction just read (its hash was
+   * checked). Only what is shown and the transaction beside it change. A seat of this signer that has already voted keeps its request too, and officer
+   * intake may be reading that one, so it is brought up to date with it.
+   */
+  private async refreshDisplay(tx: ResolvedTx, ref: PendingRef, key: string): Promise<SigningRequest> {
+    const { store } = this.d;
+    const next = this.policyRequestOf(tx, ref, undefined);
+    const voted = (await store.listForTx(tx.txHash)).filter((r) => TERMINAL.includes(r.status)).map(keyOf);
+    for (const k of new Set([key, ...voted])) {
+      const stored = await store.getPolicyRequest(k);
+      if (!stored || stored.summaryHash === next.summaryHash) continue;
+      await this.noteDisplayChange(key, stored, next);
+      const { transaction: _t, transactionNotSent: _n, ...rest } = stored;
+      await store.savePolicyRequest(withDecisionTransaction({ ...rest, display: next.display, summaryHash: next.summaryHash }, tx.rawTransaction), k);
+    }
+    return (await store.get(key))!;
+  }
+
+  /**
+   * VR C11: the same for the requests of a transaction that nobody polls any more because this signer's seat has voted, while its people still have to:
+   * officer intake asks for it when an officer looks at a stored display that does not show the whole payment. A request that is still open is the poll's.
+   */
+  async refreshStoredDisplay(txHash: string): Promise<void> {
+    const { store } = this.d;
+    for (const row of await store.listForTx(txHash)) {
+      const key = keyOf(row);
+      if (!TERMINAL.includes(row.status) || !store.tryLock(key)) continue;
+      try {
+        const ref: PendingRef = { txHash, signerUrl: row.signerUrl, ...(row.principal ? { principal: row.principal } : {}), ...(row.delegators ? { delegators: row.delegators } : {}), ...(row.kind ? { kind: row.kind } : {}) };
+        const r = await this.d.resolver.resolve(ref);
+        if (r.kind === 'resolved') await this.refreshDisplay(r.tx, ref, key);
+      } finally {
+        store.unlock(key);
+      }
+    }
   }
 
   /**
@@ -1287,13 +1402,10 @@ export class Orchestrator {
   private async finalState(tx: ResolvedTx, chainStatus: VoteNotSubmitted['chainStatus']): Promise<VoteNotSubmitted> {
     const finalBy: string[] = [];
     if (chainStatus === 'rejected' || chainStatus === 'failed') {
-      const sigs = await this.d.accumulate.getTxSignatures?.(tx.txHash, tx.account).catch(() => undefined);
-      if (sigs && !sigs.unavailable) {
-        for (const s of sigs.signatures) {
-          if ((s.vote !== 'reject' && s.vote !== 'abstain') || !s.signer) continue;
-          const book = bookOf(s.signer);
-          if (!finalBy.some((b) => sameUrl(b, book))) finalBy.push(book);
-        }
+      // the votes of the books themselves, never the people's signatures: a person's reject that was replaced, or came after their book had voted, made nothing final
+      const votes = await this.d.accumulate.getAuthoritySignatures?.(tx.txHash, tx.account).catch(() => undefined);
+      for (const v of votes?.votes ?? []) {
+        if (v.vote !== 'accept' && v.delegators.length === 0 && !finalBy.some((b) => sameUrl(b, v.authority))) finalBy.push(v.authority);
       }
     }
     return { reason: 'transaction_final', chainStatus, finalBy, observedAt: this.now() };
@@ -1356,7 +1468,7 @@ export class Orchestrator {
   /**
    * DAX-F213 (lead QA): a human-only seat's request was `awaiting_human` (G-69) and the transaction is final. Was: `signed` when it executed
    * and `expired` otherwise, whoever ended it -- a signature that was not this seat's, an expiry that was not one.
-   *   the people's own signatures met the page's threshold on chain  -> signed / rejected, read from the chain (advanceAwaitingHuman)
+   *   the network records the vote of the people's page              -> signed / rejected, read from the chain (advanceAwaitingHuman)
    *   otherwise                                                      -> `final`: the engine's decision and reason kept, the vote not submitted
    *   the chain or the page cannot be read                           -> nothing labelled; stays awaiting_human with `final_unconfirmed`, read again
    * The engine is never asked again (DAX-F100).
@@ -1364,16 +1476,19 @@ export class Orchestrator {
   private async closeAwaitingHumanFinal(tx: ResolvedTx, key: string, row: SigningRequest, final: VoteNotSubmitted): Promise<SigningRequest> {
     const { store, logger } = this.d;
     const read = this.d.accumulate.getTxSignatures?.bind(this.d.accumulate);
+    const readVotes = this.d.accumulate.getAuthoritySignatures?.bind(this.d.accumulate);
     const readPage = this.d.readPage;
     const unconfirmed = async (why: string) => {
       logger.warn({ tx: tx.txHash, page: tx.signerUrl, why }, 'transaction final, but whether the people signed cannot be read yet; nothing recorded, read again next poll');
       return store.update(key, { lastError: `final_unconfirmed: ${why}` });
     };
-    if (!read || !readPage) return unconfirmed('no chain or page reader is configured');
+    if (!read || !readVotes || !readPage) return unconfirmed('no chain or page reader is configured');
     const sigs = await read(tx.txHash, tx.account).catch(() => undefined);
     if (!sigs || sigs.unavailable) return unconfirmed('the transaction signatures could not be read');
+    const votes = await readVotes(tx.txHash, tx.account).catch(() => undefined);
+    if (!votes || votes.unavailable) return unconfirmed('the votes of the books could not be read');
     try { await readPage(tx.signerUrl); } catch (e) { return unconfirmed(`the page could not be read (${(e as Error).message})`); }
-    const advanced = await advanceAwaitingHuman({ store, readPage, getTxSignatures: async () => sigs, logger, now: this.now }, tx.txHash, tx.signerUrl);
+    const advanced = await advanceAwaitingHuman({ store, readPage, getTxSignatures: async () => sigs, getAuthoritySignatures: async () => votes, logger, now: this.now }, tx.txHash, tx.signerUrl);
     if (advanced && advanced.status !== 'awaiting_human') return advanced;
     const cur = advanced ?? row;
     const prior = await store.getReceipt(key);
@@ -1387,8 +1502,11 @@ export class Orchestrator {
   /**
    * DAX-F213: the engine had answered `pending` (held) and the transaction is final. The hold is this seat's judgement: recorded on a receipt
    * (its reason, no decision) with the vote as not submitted, and kept as history on the request (G-64).
+   * VR C11: unless the people of this seat's book voted: then it ends by their vote (`endedByPeople`).
    */
   private async closeHeldFinal(tx: ResolvedTx, key: string, row: SigningRequest, final: VoteNotSubmitted, how: string): Promise<SigningRequest> {
+    const ended = await this.endedByPeople(tx, key, row);
+    if (ended) return ended;
     const hold = row.pending!;
     this.d.logger.info({ tx: tx.txHash, hold: hold.reason, chainStatus: final.chainStatus, finalBy: final.finalBy },
       `held, and the transaction is final (${Orchestrator.finalWords(final)}); the hold is recorded, no vote submitted`);
@@ -1399,6 +1517,24 @@ export class Orchestrator {
       voteNotSubmitted: final,
     });
     return this.d.store.update(key, { status: 'final', principal: tx.account, lastError: undefined, ...finaliseHold(row, `gone:${how}`, this.now()) });
+  }
+
+  /**
+   * VR C11: the transaction is final and this seat had not decided. When the network records the vote of the seat's book, given by its people's page, the
+   * request ends by it (`signed` / `rejected`), as it does when their signature lands. When that cannot be read the request stays open and is read again at the
+   * next poll. Undefined: no such vote is on the record.
+   */
+  private async endedByPeople(tx: ResolvedTx, key: string, row: SigningRequest): Promise<SigningRequest | undefined> {
+    const { store, logger, accumulate, readPage } = this.d;
+    const getTxSignatures = accumulate.getTxSignatures?.bind(accumulate);
+    const getAuthoritySignatures = accumulate.getAuthoritySignatures?.bind(accumulate);
+    const r = await endByPeoplesVote({ store, logger, now: this.now, ...(readPage ? { readPage } : {}), ...(getTxSignatures ? { getTxSignatures } : {}), ...(getAuthoritySignatures ? { getAuthoritySignatures } : {}) }, [...(this.d.peoplesPages ?? []), ...this.humanOnly], { ...row, account: row.account || tx.account }, key, tx.txHash, tx.account);
+    if ('read' in r) return r.read;
+    if ('none' in r) return undefined;
+    // The second look and every later one, an hour after the request came: no passing trouble of a node any more, a person has to look.
+    const lasting = !!row.lastError?.startsWith('final_unconfirmed: ') && this.now() - row.createdAt > 3_600_000;
+    logger[lasting ? 'error' : 'warn']({ tx: tx.txHash, page: tx.signerUrl, why: r.unreadable }, "transaction final, but whether this seat's people voted cannot be read yet; nothing recorded, read again next poll");
+    return store.update(key, { lastError: `final_unconfirmed: ${r.unreadable}` });
   }
 
   /** DAX-F191: is a signature by any key this signer holds on the transaction's page on the transaction? `unknown` unless the chain answered. */

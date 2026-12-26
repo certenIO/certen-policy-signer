@@ -139,6 +139,10 @@ describe('relay auth', () => {
 
 describe('relay: accumulate', () => {
   it('normalizes signatures from a recorded v3 response', () => {
+    const vote = (cause: string, v?: string) => ({ message: { type: 'signature', signature: { type: 'authority', origin: 'acc://fict-b.acme/book/1', authority: 'acc://fict-b.acme/book', delegator: ['acc://fict-p.acme/book/1'], cause, ...(v ? { vote: v } : {}) } } });
+    const votes = (...records: unknown[]) => normalizeTxRecord({ signatures: { records: [{ signatures: { records } }] } }).signatures.map((s) => s.vote);
+    expect(votes(vote('c1'), vote('c2', 'reject'), vote('c3'))).toEqual(['reject', 'accept']); // the last word of the book is last
+    expect(votes(vote('c1'), vote('c2', 'reject'), vote('c1'))).toEqual(['accept', 'reject']); // one signature listed twice
     const out = normalizeTxRecord(FIXTURE);
     expect(out).toMatchObject({
       txid: TXID, hash: 'c0ffee00'.repeat(8), status: 'pending', statusNo: 202,

@@ -11,6 +11,7 @@
  */
 import type { SubjectType } from '../core/grant-profile.js';
 import type { EvaluationStats } from './read-cache.js';
+import type { KernelAction, KernelGrantChoice } from './kernel-actions.js';
 
 export interface ResolvedSubject { adi: string; type: SubjectType }
 /** `grant` is the head Grant object as the lineage verified it, handed back to the subject resolution and never trusted from anywhere else */
@@ -35,4 +36,6 @@ export interface BindingWorld {
     /** the intent's asserted subject, or null */
     asserted: { adi: string; assertedBy: string } | null;
   }): Promise<WorldFacts>;
+  /** VR T-217: which Grant holds a payment from a kernel account, whose entry names none (kernel-actions.ts); absent: a seat that binds signs no approval of one */
+  kernelGrant?(q: { grantorAdi: string; grantorBook: string | null; actions: readonly KernelAction[] }): Promise<KernelGrantChoice>;
 }

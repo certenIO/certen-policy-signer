@@ -55,6 +55,8 @@ export interface CountedReader extends AccumulateReader {
   keyBookPages(book: string): Promise<RosterPage[] | null>;
   /** the main-chain length of an account: the one cheap probe the cache keys its facts on (one node query; null when it could not be read) */
   chainLength(account: string): Promise<number | null>;
+  /** VR T-217: true only when the node itself answers that there is no such account; false when it has one; null when it did not say */
+  absent?(account: string): Promise<boolean | null>;
   stats(): EvaluationStats;
 }
 
@@ -94,7 +96,7 @@ export class ReadCache {
   private readonly backoffBase: number;
   private readonly backoffMax: number;
 
-  constructor(query: ChainQuery, private readonly opts: ReadCacheOptions = {}) {
+  constructor(private readonly query: ChainQuery, private readonly opts: ReadCacheOptions = {}) {
     const ttl = opts.ttlMs ?? MAX_TTL_MS;
     if (!Number.isFinite(ttl) || ttl < 1 || ttl > MAX_TTL_MS) throw new Error(`read cache: ttlMs must be 1 to ${MAX_TTL_MS} (a revocation must be visible within 30 seconds), got ${ttl}`);
     this.ttlMs = ttl;
@@ -265,6 +267,15 @@ export class ReadCache {
       chainLength: async (account) => {
         const e = await validate(account);
         return e === null ? null : e.total;
+      },
+      absent: async (account) => {
+        try {
+          await this.guarded(this.query, account);
+          return false;
+        } catch (e) {
+          const x = e as { rpc?: unknown; message?: string };
+          return x?.rpc !== undefined && isDefinitiveNotFound(String(x.message ?? '')) ? true : null;
+        }
       },
       stats: () => ({ ...st }),
     };

@@ -12,7 +12,8 @@ import { describe, expect, it } from 'vitest';
 import { extractTxHeader } from '../src/accumulate/header.js';
 import { normalizeTxRecord } from '../src/accumulate/raw-client.js';
 import { legOrderRefusal } from '../src/binding/leg-order.js';
-import { buildDisplay } from '../src/display.js';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
+import { buildDisplay, tclSummaryV1 } from '../src/display.js';
 import { ORDER_TX, approveOnce, orderTxOf, unorderedCases } from './support/order-rig.js';
 import { KERNEL_ACCOUNT, KERNEL_FIXTURES, NOW_S, kernelItems, writeOf, type LegSpec, type RawTx } from './support/kernel-entry.js';
 
@@ -165,7 +166,16 @@ describe('C06-A8: without metadata, byte for byte as before', () => {
         expect({ status: out.status, lastError: out.lastError, votes: out.votes, asked: out.asked }).toEqual({ status: 'discovered', lastError: 'transaction_body_not_canonical', votes: [], asked: [] });
         expect(hash).not.toBe(ORDER_TX);
       } else {
-        expect(JSON.stringify(scrub(out, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
+        // VR C11 WP2: the request also carries the transaction itself, exactly; everything else is the golden's, byte for byte
+        const [{ transaction, ...rest }] = out.asked as [Record<string, unknown>];
+        expect([out.asked.length, transaction]).toEqual([1, tx]);
+        // review 1, D1: the pairs of a kernel intent stand after the golden's own, and the summary hash covers both. Without them it is the golden's
+        const shown = rest['display'] as [string, string][];
+        const added = kernelDisplay(tx) ?? [];
+        const before = shown.slice(0, shown.length - added.length);
+        expect([shown.slice(before.length), rest['summaryHash']]).toEqual([added, tclSummaryV1(shown)]);
+        const asBefore = { ...rest, display: before, summaryHash: tclSummaryV1(before) };
+        expect(JSON.stringify(scrub({ ...out, asked: [asBefore] }, hash))).toBe(JSON.stringify(scrub(g, ORDER_TX)));
       }
     });
   }

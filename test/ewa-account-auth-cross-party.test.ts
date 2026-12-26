@@ -57,7 +57,7 @@ class FakeChain implements IntakeChain {
   pages = new Map<string, { version: number; threshold: number; keys: string[] }>();
   authorities = new Map<string, AccountAuthority[]>();
   pending = new Map<string, { principal: string; body: any }>();
-  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer: string; vote: 'approve' }>>();
+  sigs = new Map<string, Array<{ type: string; publicKeyHash: string; delegators: string[]; hops: string[]; signer: string; vote: 'approve'; timestamp?: number; signerVersion?: number }>>();
   submitted: any[] = [];
   readPage = async (page: string): Promise<PageState> => {
     const p = this.pages.get(page.toLowerCase());
@@ -83,7 +83,7 @@ class FakeChain implements IntakeChain {
     const t0 = envelope.transaction?.[0];
     if (t0?.header?.initiator && !this.pending.has(hash)) this.pending.set(hash, { principal: String(t0.header.principal), body: t0.body });
     const list = this.sigs.get(hash) ?? [];
-    list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators: [], hops: [], signer: String(s.signer), vote: 'approve' });
+    list.push({ type: s.type, publicKeyHash: createHash('sha256').update(Buffer.from(s.publicKey, 'hex')).digest('hex'), delegators: [], hops: [], signer: String(s.signer), timestamp: Number(s.timestamp), signerVersion: Number(s.signerVersion), vote: 'approve' });
     this.sigs.set(hash, list);
     return { ok: true };
   }

@@ -202,6 +202,8 @@ resolver:
 
 # ABI pins (docs/INTEGRATION.md "Pinned contracts"). A contract-call leg whose (chain_id, address) is pinned is
 # decoded with that ABI and counts as a KNOWN target; any other target is reported `targetKnown: false`.
+# In a CERTEN kernel payment a parameter wide enough to hold an address must say what it is, by its name or an extra `role` key
+# (docs/INTEGRATION.md, "Pinned contracts"); the ERC-20 calls need nothing.
 # `abi_file` is a JSON ABI (or build artifact) relative to this file; `abi` may be given inline instead.
 # decoders:
 #   evm_abi:
@@ -376,7 +378,7 @@ admin:
 #   enabled: true
 #   token: "env:RELAY_TOKEN"            # required; its own secret, not the admin key
 #   bind: "127.0.0.1:8090"              # omit to share the health listener
-#   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }
+#   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }  # scope proof:read; transaction:read too for who approved a kernel payment
 #   evm:
 #     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL" }
 

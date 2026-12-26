@@ -156,6 +156,12 @@ export function createNodeSource(query: ChainQuery): NodeSource {
       for (const rec of records) {
         const t = rec?.value?.message?.transaction?.body?.type;
         if (typeof t !== 'string' || t.length === 0) return null;
+        // T-54: the history is what was done to the account. A transaction that failed, was rejected or expired changed nothing (its state is not
+        // kept), so it is not in it: counted, a failed authority change would refuse the account for ever. One whose end is not known (not final,
+        // or a status this signer cannot read) leaves the history unknown: unreadable, as entries() does (T-51).
+        const cls = classifyTxStatus(rec?.value?.status, rec?.value?.statusNo).cls;
+        if (cls === 'final_failure' || cls === 'final_rejected' || cls === 'final_expired') continue;
+        if (cls !== 'final_success') return null;
         types.push(t);
       }
       return { types, incomplete: false };

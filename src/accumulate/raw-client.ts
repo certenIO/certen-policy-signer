@@ -210,16 +210,18 @@ export class RawAccumulateClient implements AccumulateClient {
       if (typeof publicKey !== 'string' || publicKey === '') continue;
 
       const signerUrl = inner['signer'];
-      // Accept (0) marshals as absent; reject and abstain by name (or code, from an older encoding).
-      const rawVote = inner['vote'];
-      const vote = rawVote === 'reject' || rawVote === 1 ? 'reject' : rawVote === 'abstain' || rawVote === 2 ? 'abstain' : 'approve';
+      // A `suggest` is no vote (the network counts none), and one that cannot be read is not known: neither is an approval.
+      const vote = readVote(inner['vote']);
+      if (!vote) continue;
       signatures.push({
-        vote,
+        vote: vote === 'accept' ? 'approve' : vote,
         type: String(inner['type'] ?? 'unknown'),
         publicKeyHash: createHash('sha256').update(Buffer.from(publicKey, 'hex')).digest('hex'),
         delegators,
         hops: toHopOrder(delegators),
         ...(typeof signerUrl === 'string' && signerUrl ? { signer: signerUrl } : {}),
+        ...(Number(inner['timestamp']) > 0 ? { timestamp: Number(inner['timestamp']) } : {}),
+        ...(Number(inner['signerVersion']) > 0 ? { signerVersion: Number(inner['signerVersion']) } : {}),
       });
     }
 
@@ -570,9 +572,14 @@ export function normalizeTxRecord(rec: any): RelayTxRecord {
     }
 
     // The same signature can appear under the signer's set and the principal's set; report it once.
+    // A book that votes the same way again after another vote is a second signature (its cause is another one): the entry then stands where the later one is,
+    // so a reader who takes the last vote of a book takes the right one.
     const key = JSON.stringify(entry);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const one = `${String(inner['cause'] ?? '')} ${key}`;
+    if (seen.has(one)) continue;
+    seen.add(one);
+    const earlier = signatures.findIndex((x) => JSON.stringify(x) === key);
+    if (earlier >= 0) signatures.splice(earlier, 1);
     signatures.push(entry);
   }
 

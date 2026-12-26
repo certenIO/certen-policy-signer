@@ -29,7 +29,8 @@ export function mainChainEntryOf(record: unknown): MainChainEntry {
   if (body === null || typeof body['type'] !== 'string') return { kind: 'malformed', reason: 'transaction_body_missing' };
   if (body['type'] !== 'writeData') return { kind: 'other', type: body['type'] };
   // GR-67: a WriteData whose delivery status is not exactly 'delivered' is not an entry; it makes the account unreadable (never a shorter list)
-  if (value['status'] !== 'delivered') return { kind: 'malformed', reason: 'entry_not_delivered' };
+  // VR T-53: a node also gives the status as a number (201 is delivered); one that contradicts the name is not delivered either
+  if (value['status'] !== 'delivered' || (value['statusNo'] !== undefined && value['statusNo'] !== 201)) return { kind: 'malformed', reason: 'entry_not_delivered' };
   const txId = value['id'];
   if (typeof txId !== 'string' || !txId.startsWith('acc://')) return { kind: 'malformed', reason: 'transaction_id_missing' };
   const data = obj(body['entry'])?.['data'];
