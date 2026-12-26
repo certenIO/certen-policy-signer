@@ -1,9 +1,10 @@
 /** VR C11 review 1, D1: what the display says of a kernel intent. */
 import { describe, expect, it } from 'vitest';
 import { kernelDisplay, visible } from '../src/binding/kernel-display.js';
+import { transactionHashOf } from '../src/binding/body-hash.js';
 import { showsKernelIntent, tclSummaryV1, withDisplay } from '../src/display.js';
 import type { PolicyRequest } from '../src/types.js';
-import { encodeKernelCalls, encodeKernelControl, kernelKeccak } from './support/console/kernel/kernel/sdk/kernel/wire.js';
+import { encodeKernelCalls, encodeKernelControl, kernelAccountId, kernelEntryHash, kernelKeccak } from './support/console/kernel/kernel/sdk/kernel/wire.js';
 import { plainText } from './support/console/kernel/kernel/view.js';
 import { tclSummaryV1 as consoleSummary } from './support/console/main/handoff/summary.js';
 import { decide } from './support/decision-rig.js';
@@ -101,6 +102,21 @@ describe('kernelDisplay', () => {
     expect(differ).toEqual([]);
     expect(shownByCode).toBeGreaterThan(4096);
   });
+  it('the hashes that follow from it are shown: of each payload, of the entry and of the account, as the SDK computes them for the Console (VR C11-A1)', () => {
+    const paid = (target: string) => ({ notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelCalls([call(target, '0x', 3n)])).toString('hex') });
+    const control = { kind: 2, notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelControl([{ kind: 2, addr: a('43'), codeHash: h('44') }] as never, h('5a') as never)).toString('hex') };
+    const seen = new Set<string>();
+    for (const legs of [[paid(a('20'))], [paid(a('20')), { ...paid(a('21')), chainId: 84532 }, { ...paid(a('22')), chainId: 421614 }], [control]]) {
+      const tx = kernelTx(legs as never) as unknown as { header: { principal: string }; body: { entry: { data: string[] } } };
+      const r = rows(tx);
+      const items = tx.body.entry.data.map((d) => ('0x' + d.replace(/^0x/, '')) as `0x${string}`);
+      legs.forEach((_, i) => expect(r[`Leg ${i + 1} payload hash`]).toBe(kernelKeccak(Buffer.from(items[i + 1]!.slice(2), 'hex'))));
+      expect(r['Entry hash']).toBe(kernelEntryHash(items));
+      expect(r['Account id']).toBe(kernelAccountId(tx.header.principal));
+      seen.add(r['Entry hash']!);
+    }
+    expect(seen.size).toBe(3);
+  });
   it('one that cannot be read says so; another data write has no such pair', () => {
     for (const [, rule, tx] of undecodable()) expect(kernelDisplay(tx)?.[0]?.[1]).toContain(rule);
     expect(kernelDisplay(writeOf(['7b7d']))).toBeUndefined();
@@ -113,6 +129,9 @@ describe('the question and the summary', () => {
     const { request } = await decide(tx, { decision: 'pending' });
     expect(request.display!.slice(-kernelDisplay(tx)!.length)).toEqual(kernelDisplay(tx));
     expect(request.summaryHash).toBe(consoleSummary(request.display!));
+    // the fourth hash stands beside the display, computed here from the same bytes (C11-A1)
+    const hash = transactionHashOf(tx);
+    expect(hash.ok && request.txHash).toBe(hash.ok && hash.hash);
   });
   it('the most calls that an entry holds still fit in the question', async () => {
     const tx = pay(...Array.from({ length: 60 }, (_, i) => call(a('20'), '0xa9059cbb' + pad(a('30')) + w(BigInt(i) + (1n << 255n)), 1n << 200n, 54_321n, true)));
