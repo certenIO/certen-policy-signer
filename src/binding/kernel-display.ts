@@ -6,6 +6,7 @@
  * call, because the whole request has a size limit (decision-transaction.ts). Call data that is not one of the three ERC-20 calls is shown in full up to
  * SHOWN_BYTES, and above that by its length, its start and its keccak256. Amounts are base units: this signer knows no kernel token's decimals. Pure.
  */
+import { createHash } from 'node:crypto';
 import { keccak256 } from '../core/calldata-keccak.js';
 import type { DisplayPair } from '../display.js';
 import { readKernelIntent, type KernelLeg } from './kernel-entry.js';
@@ -19,6 +20,15 @@ const UNLIMITED = 'f'.repeat(64);
 const wordAt = (hex: string, i: number): string => hex.slice(i * 64, (i + 1) * 64);
 const num = (w: string): bigint => BigInt('0x' + w);
 const time = (s: bigint): string => (s < 253_402_300_800n ? `${new Date(Number(s) * 1000).toISOString().replace('.000Z', 'Z')} (${s})` : `${s} (Unix seconds)`);
+
+const sha256 = (...parts: Buffer[]): Buffer => { const x = createHash('sha256'); for (const p of parts) x.update(p); return x.digest(); };
+/** Accumulate's Merkle root of these hashes. */
+function rootOf(hashes: Buffer[]): Buffer {
+  if (hashes.length === 1) return hashes[0]!;
+  let left = 1;
+  while (left * 2 < hashes.length) left *= 2;
+  return sha256(rootOf(hashes.slice(0, left)), rootOf(hashes.slice(left)));
+}
 
 type Label = (v: string) => string;
 
@@ -139,6 +149,13 @@ export function kernelDisplay(rawTransaction: unknown, label: Label = (v) => v):
     out.push([`${name} can run`, `from ${time(leg.notBefore)} until ${time(leg.notAfter)}, in control epoch 0x${leg.epoch}${leg.afterTx === ZERO ? '' : `, and only after transaction 0x${leg.afterTx} has run from the same account`}`]);
     const hex = String(data[i + 1]).replace(/^0x/i, '').toLowerCase();
     out.push(...(midnight ? midnightPairs : evmPairs)(leg, name, hex, label));
+    out.push([`${name} payload hash`, `0x${leg.payloadHash}`]);
   }
+  // What is computed from the rows above, so that it can be compared with other tools and with the chain. The hash of the transaction is not a pair: it
+  // stands beside every display as `txHash` (src/display.ts), and the signature binds it.
+  const { principal } = (rawTransaction as { header: { principal: string } }).header;
+  const items = data.map((d) => sha256(Buffer.from(String(d).replace(/^0x/i, ''), 'hex')));
+  out.push(['Account id', `0x${sha256(Buffer.from(principal.slice('acc://'.length), 'utf8')).toString('hex')}`]);
+  out.push(['Entry hash', `0x${sha256(rootOf(items)).toString('hex')}`]);
   return [...out, ...besidePairs(rawTransaction)];
 }
