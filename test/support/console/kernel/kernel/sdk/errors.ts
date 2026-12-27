@@ -1,4 +1,15 @@
 import type { IntentStatusClass } from './intent-states.js';
+import { RETRYABLE_ERROR_CODES, VENDORED_ERROR_CODES } from './error-codes.js';
+import { askFirst, sentInWords, SPEAKS_OF_AN_EARLIER_ONE, type SentWrite } from './send-state.js';
+
+export interface CertenErrorOptions {
+  requestId?: string;
+  details?: unknown;
+  body?: unknown;
+  outcomeUnknown?: boolean;
+  idempotencyKey?: string;
+  sent?: readonly SentWrite[];
+}
 
 /**
  * Error taxonomy. `CertenError.code` mirrors the gateway's response.code
@@ -19,12 +30,22 @@ export class CertenError extends Error {
    * an HTML error page) and when there was no response at all.
    */
   public readonly body?: unknown;
+  /**
+   * A signature or a write may have left before this error, and the error does not say what became of it: the request itself was that write, or it was a
+   * later one of the same call. Making it again could do it twice: `guidance` says how to find out, and `sent` by which id. The rule is in `send-state.ts`.
+   */
+  public readonly outcomeUnknown: boolean;
+  /** The writes that have left, or may have, before this error, in their order. */
+  public readonly sent?: readonly SentWrite[];
+  private again?: string;
+  /** With `outcomeUnknown`: the Idempotency-Key that write carried, where the gateway answers a repeat with the same key for the first one. */
+  public readonly idempotencyKey?: string;
 
   constructor(
     message: string,
     status: number,
     code: string,
-    opts: { requestId?: string; details?: unknown; body?: unknown } = {},
+    opts: CertenErrorOptions = {},
   ) {
     super(message);
     this.name = 'CertenError';
@@ -33,32 +54,46 @@ export class CertenError extends Error {
     this.requestId = opts.requestId;
     this.details = opts.details;
     this.body = opts.body;
+    this.outcomeUnknown = opts.outcomeUnknown ?? false;
+    this.idempotencyKey = opts.idempotencyKey;
+    this.sent = opts.sent;
+  }
+
+  /** The call that this error ended had sent these before it. What could be asked for again on its own no longer can: it would make them again. */
+  followsSending(sent: readonly SentWrite[], again?: string): this {
+    if (sent.length === 0 && !this.outcomeUnknown) return this;
+    const all = [...sent, ...(this.sent ?? []).filter((w) => !sent.some((s) => s.request === w.request && s.id === w.id))];
+    return Object.assign(this, { sent: all, outcomeUnknown: this.outcomeUnknown || canSucceedLater(this.status, this.code), again: this.again ?? again });
   }
 
   /**
-   * True when repeating this identical request can eventually succeed on its own.
+   * True when sending this same request again can succeed, and cannot do a write twice.
    *
-   * Status alone gets two cases wrong, and both are decided by the CODE:
-   *
-   * - `IDEMPOTENCY_KEY_IN_FLIGHT` is a 409, which status-wise reads as "do not retry" — but the
-   *   whole point of that code is that an identical request is already running, and retrying the
-   *   SAME key is precisely the correct response. Treating it as terminal fails a request that
-   *   would have succeeded a moment later.
-   * - `PLAN_QUOTA_EXCEEDED` is a 429, which reads as "back off and retry" — but it is a quota for
-   *   the billing period, not a per-second rate. No amount of backing off clears it, so retrying
-   *   only burns the attempts a genuinely transient failure would need.
+   * For a code of the gateway's catalogue the gateway itself says it (`RETRYABLE_ERROR_CODES`), and the HTTP status does not: `WRITE_NOT_SEEN` is a 504
+   * and `PLAN_QUOTA_EXCEEDED` a 429 that no repeat clears, `IDEMPOTENCY_KEY_IN_FLIGHT` is a 409 for which the SAME key is right. A write whose outcome
+   * is not known is never retryable (`outcomeUnknown`). Only for what is left does the status decide.
    */
   get isRetryable(): boolean {
-    if (this.code === 'NETWORK_ERROR') return true;
-    // Code beats status, in both directions.
-    if (this.code === 'IDEMPOTENCY_KEY_IN_FLIGHT') return true;
-    if (this.code === 'PLAN_QUOTA_EXCEEDED') return false;
-    // A feature the operator has not switched on does not switch on by retrying, whatever the 503 says.
-    if (this.code === 'CREDIT_TOPUP_DISABLED' || this.code === 'DRIP_DISABLED') return false;
-    if (this.status >= 500 && this.status < 600) return true;
-    if (this.status === 429) return true;
-    if (this.status === 408) return true;
-    return false;
+    return !this.outcomeUnknown && canSucceedLater(this.status, this.code);
+  }
+
+  /** What to do instead of sending the request again, when that is not obvious. */
+  get guidance(): string | undefined {
+    const by = sentInWords(this.sent ?? []);
+    if (this.code === 'WRITE_NOT_SEEN') {
+      return `Sign the same request again, by the same id${by ? ` (${by})` : ''}: its transaction and hash stay the same, so it cannot run twice. Never create a new request for it: that `
+        + 'is another transaction, and could be a second payment. The status, by that id or by the transaction\'s hash, says how far it is. If the answer is '
+        + `${SPEAKS_OF_AN_EARLIER_ONE}, read the transaction by its hash first.`;
+    }
+    if (this.code === SPEAKS_OF_AN_EARLIER_ONE) {
+      return `An earlier signature of this may have been sent${by ? ` (${by})` : ''}. First read the transaction by its hash, or ask for the status by that id. Make a new request only `
+        + 'when that transaction was never signed, or is not on Accumulate and its window (expires_at), when it has one, has passed: before that, a new one can run beside it.';
+    }
+    if (!this.outcomeUnknown) {
+      return this.code === 'DRIP_UNAVAILABLE' ? 'Nothing was sent. Try later with a new Idempotency-Key (the same one is refused), or fund the account from a faucet.' : undefined;
+    }
+    if (this.again) return `This may have been sent${by ? ` (${by})` : ''}. ${this.again}`;
+    return askFirst(this.sent ?? [], this.idempotencyKey);
   }
 
   /** True for client-side input mistakes. Never auto-retry these. */
@@ -71,7 +106,7 @@ export class CertenError extends Error {
     message: string,
     status: number,
     code: string,
-    opts?: { requestId?: string; details?: unknown; body?: unknown },
+    opts?: CertenErrorOptions,
   ): CertenError {
     if (status === 401 || status === 403) return new CertenAuthError(message, status, code, opts);
     if (status === 429) return new CertenRateLimitError(message, status, code, opts);
@@ -87,6 +122,12 @@ export class CertenError extends Error {
     if (status >= 400) return new CertenBadRequestError(message, status, code, opts);
     return new CertenError(message, status, code, opts);
   }
+}
+
+/** The gateway's word for its own codes; the status for any other. A refused or missing connection (NETWORK_ERROR) can come back. */
+export function canSucceedLater(status: number, code: string): boolean {
+  if (VENDORED_ERROR_CODES.includes(code)) return RETRYABLE_ERROR_CODES.includes(code);
+  return code === 'NETWORK_ERROR' || (status >= 500 && status < 600) || status === 429 || status === 408;
 }
 
 export class CertenAuthError extends CertenError {}
@@ -106,22 +147,19 @@ export const HEADER_AUTHORITY_NOT_EXECUTABLE = 'HEADER_AUTHORITY_NOT_EXECUTABLE'
  * The gateway refused `additional_authorities` on an intent. HTTP 422.
  *
  * The gateway's operator has opted out of header authorities (`INTENT_HEADER_AUTHORITIES=reject`).
- * CERTEN's validators do count a header authority's signature and prove it (proof v2 role
- * `header-authority`), so on a gateway running `allow` the intent executes once every named book has
- * signed; this one refuses the field by name rather than dropping a co-signer the caller asked for.
+ * It refuses the field by name rather than dropping a co-signer the caller asked for. A payment from a
+ * kernel account refuses the field on every gateway (`KERNEL_AUTHORITIES_ON_ACCOUNT`).
  *
- * The remedy is not a retry. Ask the gateway's operator to allow header authorities, or make the party
- * that must co-sign an authority on the ACCOUNT (a key book on the account's authority set, e.g. via
- * `governance` `add_authority`); or, for a per-payment participant, have it accept in a separate
- * transaction first.
+ * The remedy is not a retry. Make the party that must co-sign an authority on the account that pays
+ * (`<adi>/kernel`, via `governance` `add_authority`): every payment then waits for its signature.
  */
 export class CertenHeaderAuthorityNotExecutableError extends CertenBadRequestError {
   /** What to do instead, in one paragraph. */
   get guidance(): string {
     return 'This gateway has turned off header authorities (INTENT_HEADER_AUTHORITIES=reject). '
-      + 'Ask its operator to set INTENT_HEADER_AUTHORITIES=allow, or remove additional_authorities and put '
-      + 'the party that must co-sign on the account\'s authorities instead (governance add_authority on the '
-      + 'account), or have it accept in a separate transaction before this intent is opened.';
+      + 'Remove additional_authorities and put the party that must co-sign on the account\'s authorities instead: governance '
+      + 'add_authority on the account that pays (<adi>/kernel). Every payment from it then waits for that signature. A payment from a '
+      + 'kernel account takes no additional_authorities on any gateway.';
   }
 }
 

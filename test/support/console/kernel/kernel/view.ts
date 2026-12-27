@@ -1,21 +1,25 @@
 /**
  * Everything a kernel intent says, as the officer reads it (VR C11 WP1, C11-A1). Pure: the values come from the SDK's decoder (src/kernel/read.ts) and
- * nothing here is taken from what a sender wrote about the transaction. The screen renders this and nothing else (src/web/kernel-card.ts), and an
+ * nothing here is taken from what a sender wrote about the transaction. What the seat's own release list says of a verifier stands beside it, under names that say so. The screen renders this and nothing else (src/web/kernel-card.ts), and an
  * approval carries its digest, so what is approved is what was shown.
  *
  * Every field of the decoded intent is in the view; test/kernel-view.test.ts walks the decoded intent and fails on one that is not.
  */
 import { createHash } from 'node:crypto';
-import { formatUnitsExact, readCalldata } from '../core/calldata.js';
+import { formatUnitsExact, HOLDER_STATUS_NAMES, readCalldata } from '../core/calldata.js';
 import { keccak256Hex } from '../core/calldata-keccak.js';
 import { findToken, type TokenRegistry } from '../core/calldata-registry.js';
 import { chainInfo } from './sdk/chains.js';
 import type { KernelIntentLeg } from './sdk/kernel/build.js';
 import { KERNEL_MIDNIGHT_ATTESTATION, type KernelMidnightPayment } from './sdk/kernel/midnight.js';
+import { claimsWords, type KernelClaims } from './sdk/kernel/claims.js';
 import { describeKernelOrder } from './sdk/kernel/order.js';
 import { KERNEL_ZERO_HASH, type KernelCall, type KernelOp } from './sdk/kernel/wire.js';
 import type { KernelReading } from './read.js';
+import { partitionOf } from './partition.js';
+import { isValidatorVerifier, releasedHelper, releasedRow, type KernelReleaseList } from './release.js';
 import { plainText } from './plain-text.js';
+import { isFlaggedCall, tokenCallOf } from './token-call.js';
 
 export { plainText };
 
@@ -80,6 +84,21 @@ function argumentRows(args: string[], data: string, at: { chainId: bigint; token
 
 const UNKNOWN_CALL = 'NOT KNOWN to this console. What this call does cannot be told from this screen: check the raw data below before you approve';
 
+/** transferWithReference, mint and setHolderStatus; null when the bytes are not exactly such a call. */
+function tokenCallRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry): KernelRow[] | null {
+  const d = tokenCallOf(leg, call, registry);
+  if (d.read === null) return null;
+  const { kind, beneficiary, amount } = d.read;
+  const reference = `0x${call.data.slice(-64)}`;
+  const amounts = (label: string): KernelRow[] => amountRows(leg.chainId, call.target, label, BigInt(amount), registry);
+  const rows = kind === 'erc20.transfer'
+    ? [row('Function', 'transferWithReference(address,uint256,bytes32): transfers a token and names what it pays'), row('To', beneficiary), ...amounts('Amount'), row('Payment reference', reference)]
+    : kind === 'token.mint'
+      ? [loud('Function', 'mint(address,uint256,bytes32): ISSUES NEW TOKENS. Nothing leaves this account'), row('To', beneficiary), ...amounts('Amount issued'), row('Issuance reference', reference)]
+      : [loud('Function', 'setHolderStatus(address,uint8): changes whether an account may hold the token. Nothing moves'), row('Holder', beneficiary), row('New status', `${amount} (${HOLDER_STATUS_NAMES[Number(amount)]})`)];
+  return d.listed ? rows : [...rows, loud('NOT VOUCHED FOR', `this seat's token list does not say that ${call.target} is a token with this function. What it does cannot be told from its name`)];
+}
+
 function functionRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry): KernelRow[] {
   const at = { chainId: leg.chainId, token: call.target, registry };
   const self = call.target === leg.kernel;
@@ -95,6 +114,8 @@ function functionRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenReg
       ...(amount === UNLIMITED ? [loud('UNLIMITED ALLOWANCE', 'the spender can take all of this token the account ever holds')] : []),
     ];
   }
+  const token = !self && isFlaggedCall(call.data) ? tokenCallRows(leg, call, registry) : null;
+  if (token !== null) return token;
   const known = (self ? SELF_CALLS : KNOWN_CALLS).get(call.data.slice(2, 10));
   const args = known === undefined ? null : argumentRows(known.args, call.data, at);
   if (known !== undefined && args !== null) return [loud('Function', `${known.signature}: ${known.says}`), ...args];
@@ -126,7 +147,9 @@ function totalRows(leg: KernelIntentLeg, registry: TokenRegistry): KernelRow[] {
   const tokens = new Map<string, bigint>();
   for (const c of calls) {
     const r = c.target === leg.kernel ? null : readCalldata(c.data);
-    if (r?.ok && r.shape === 'erc20' && r.kind === 'erc20.transfer') tokens.set(c.target, (tokens.get(c.target) ?? 0n) + BigInt(r.amount));
+    const named = c.target !== leg.kernel && isFlaggedCall(c.data) ? tokenCallOf(leg, c, registry).read : null;
+    const sent = r?.ok && r.shape === 'erc20' && r.kind === 'erc20.transfer' ? r.amount : named?.kind === 'erc20.transfer' ? named.amount : null;
+    if (sent !== null) tokens.set(c.target, (tokens.get(c.target) ?? 0n) + BigInt(sent));
   }
   return [
     row('Total sent in the network\'s own currency', native(leg.chainId, calls.reduce((a, c) => a + c.value, 0n))),
@@ -134,14 +157,31 @@ function totalRows(leg: KernelIntentLeg, registry: TokenRegistry): KernelRow[] {
   ];
 }
 
-function opPart(op: KernelOp, i: number, n: number): KernelPart {
+/**
+ * What the seat's list says of a verifier that belongs to one partition of Accumulate, also when it does not say to which. Of the validators' verifier, and of an attestor record
+ * of Midnight without those fields, it says nothing here, as before.
+ */
+function releaseRows(release: KernelReleaseList | null, chainId: bigint, v: { address: string; codeHash?: string }): KernelRow[] {
+  const r = release === null ? undefined : releasedRow(release, chainId, v);
+  if (r === undefined || isValidatorVerifier(r) || (r.role === undefined && r.partition === undefined && /^0x[0-9a-f]{64}$/i.test(r.address))) return [];
+  return [
+    row('Name in the release list', plainText(r.name)),
+    ...(r.role === undefined ? [] : [row('What it is for', r.role === 'payments' ? 'payments (adapter A). It stops when Accumulate changes its rules' : 'changes of who controls the account (adapter C), also when Accumulate has changed its rules. It never lets a payment through')]),
+    row('Partition of Accumulate it reads', r.partition ?? 'the release list does not name one, so it cannot be compared with the account\'s'),
+    ...(r.anchor === undefined ? [] : [row('Anchor', r.anchor.toLowerCase())]),
+  ];
+}
+
+function opPart(op: KernelOp, i: number, n: number, chainId: bigint, release: KernelReleaseList | null): KernelPart {
   const title = `Change ${i + 1} of ${n}`;
   const code = row('Code hash', op.codeHash);
-  if (op.kind === 1) return { title, rows: [loud('ADDS A VERIFIER', 'whatever this contract accepts, the account obeys. Whoever can make it accept a payment can move everything the account holds on this network'), row('Verifier', op.addr), code] };
-  if (op.kind === 2) return { title, rows: [loud('REMOVES A VERIFIER', 'this contract can no longer release payments. If no verifier that still works is left, the money cannot move'), row('Verifier', op.addr), code] };
+  const listed = releaseRows(release, chainId, op.kind === 1 ? { address: op.addr, codeHash: op.codeHash } : { address: op.addr });
+  if (op.kind === 1) return { title, rows: [loud('ADDS A VERIFIER', 'whatever this contract accepts, the account obeys. Whoever can make it accept a payment can move everything the account holds on this network'), row('Verifier', op.addr), code, ...listed] };
+  if (op.kind === 2) return { title, rows: [loud('REMOVES A VERIFIER', 'this contract can no longer release payments. If no verifier that still works is left, the money cannot move'), row('Verifier', op.addr), code, ...listed] };
+  const helper = release === null ? undefined : releasedHelper(release, chainId, { address: op.addr, codeHash: op.codeHash });
   return op.addr === '0x' + '00'.repeat(20)
     ? { title, rows: [loud('REMOVES THE HELPER', 'the account no longer answers extra questions of other contracts'), row('Helper', op.addr), code] }
-    : { title, rows: [loud('SETS THE HELPER', 'this contract answers other contracts in the account\'s name. It cannot move money itself, but others may act on what it answers'), row('Helper', op.addr), code] };
+    : { title, rows: [loud('SETS THE HELPER', 'this contract answers other contracts in the account\'s name. It cannot move money itself, but others may act on what it answers'), row('Helper', op.addr), code, ...(helper === undefined ? [] : [row('Name in the release list', plainText(helper.name))])] };
 }
 
 const NOTHING_CHANGES = 'nobody is added or removed. Every payment that is signed and not yet run stops being valid, and so does every message the account has approved';
@@ -154,18 +194,20 @@ function controlRows(leg: KernelIntentLeg, changes: number): KernelRow[] {
   ];
 }
 
-function midnightParts(leg: KernelIntentLeg): KernelPart[] {
+function midnightParts(leg: KernelIntentLeg, release: KernelReleaseList | null): KernelPart[] {
   const p = leg.midnight!;
   if (p.kind === 1) return [{ title: 'Payment', rows: midnightPaymentRows(leg.chainId, p.payment) }];
   return p.ops.map((o, i): KernelPart => {
     const title = `Change ${i + 1} of ${p.ops.length}`;
-    if (o.op === 'remove') return { title, rows: [loud('REMOVES AN ATTESTOR RECORD', 'these attestors can no longer release payments. If no record is left whose attestors can sign, the money cannot move'), row('Record', o.id)] };
+    const listed = releaseRows(release, leg.chainId, { address: o.id });
+    if (o.op === 'remove') return { title, rows: [loud('REMOVES AN ATTESTOR RECORD', 'these attestors can no longer release payments. If no record is left whose attestors can sign, the money cannot move'), row('Record', o.id), ...listed] };
     const r = p.added!;
     return {
       title,
       rows: [
         loud('ADDS AN ATTESTOR RECORD', `whoever holds keys with ${r.threshold} of ${r.powers.reduce((a, b) => a + b, 0)} votes can move everything the account holds on this network`),
         row('Record', o.id),
+        ...listed,
         row('Votes needed', String(r.threshold)),
         ...r.keys.map((k, n) => row(`Place ${n + 1}`, r.powers[n] === 0 ? `empty: no votes, key x ${k.x}, y ${k.y}` : `${r.powers[n]} vote(s), key x ${k.x}, y ${k.y}`)),
       ],
@@ -186,12 +228,12 @@ function midnightPaymentRows(chainId: bigint, p: KernelMidnightPayment): KernelR
   ];
 }
 
-function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry): KernelLegView {
+function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry, release: KernelReleaseList | null): KernelLegView {
   const control = leg.kind === 2;
   const midnight = leg.midnight;
   const changes = midnight?.kind === 2 ? midnight.ops.length : (leg.ops?.length ?? 0);
   const salt = midnight?.kind === 2 ? midnight.salt : leg.salt;
-  const parts = midnight ? midnightParts(leg) : control ? leg.ops!.map((o, k) => opPart(o, k, changes)) : leg.calls!.map((c, k) => callPart(leg, c, k, leg.calls!.length, registry));
+  const parts = midnight ? midnightParts(leg, release) : control ? leg.ops!.map((o, k) => opPart(o, k, changes, leg.chainId, release)) : leg.calls!.map((c, k) => callPart(leg, c, k, leg.calls!.length, registry));
   const failure = control ? 'All changes are made, or none.' : midnight ? 'The payment is made whole or not at all.' : 'All calls run, or none: when one fails the leg is undone.';
   return {
     title: `Leg ${i + 1} of ${n}: ${control ? 'change of control' : 'payment'} on ${chainName(leg.chainId)}`,
@@ -212,9 +254,30 @@ function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegi
   };
 }
 
-/** The view of an intent that was read. */
-export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, registry: TokenRegistry): KernelView {
-  const { intent, order, txHash } = reading;
+/** Where the account of a change of control is, for whoever compares it with what a verifier reads. A list that names no partition has nothing to compare. */
+function homeRows(release: KernelReleaseList | null, principal: string): KernelRow[] {
+  if (release === null || (release.routing === undefined && !Object.values(release.chains).some((c) => c.verifiers.some((v) => v.partition !== undefined)))) return [];
+  return [row('Partition of Accumulate the account is on', partitionOf(release.routing, principal) ?? 'not known here: the release list has no routing table that says it')];
+}
+
+/**
+ * What the payment says of itself (T-340): its Grant, subject, mandate and policy, in the words that the SDK shows to whoever signs first. It is the sender's
+ * word. Which of it is held against something is said beside it, so that nobody takes the rest for checked.
+ */
+function claimRows(claims: KernelClaims): KernelRow[] {
+  const { grant, subject, mandate, policyHash } = claims;
+  const compared = [...(grant ? ['the Grant'] : []), ...(subject ? ['the address and the type of the subject'] : [])].join(' and ');
+  const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : [])];
+  return [
+    row('Claims (written by the sender)', claimsWords(claims).join(' ')),
+    ...(compared === '' ? [] : [row('Compared with Accumulate', `${compared}, by a seat that binds its decisions to a Grant: when they are not the ones it finds itself, it does not approve. A seat without that compares nothing`)]),
+    ...(not.length === 0 ? [] : [row('Not compared with anything', not.join(', '))]),
+  ];
+}
+
+/** The view of an intent that was read. `release`: the seat's list, for what it says of the verifiers of a change of control. */
+export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, registry: TokenRegistry, release: KernelReleaseList | null = null): KernelView {
+  const { intent, order, claims, txHash } = reading;
   const n = intent.legs.length;
   const networks = [...new Set(intent.legs.map((l) => chainName(l.chainId)))].join(', ');
   const { principal, initiator, memo, metadata } = intent.header as { principal: string; initiator?: string; memo: string; metadata?: string };
@@ -223,17 +286,19 @@ export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, r
     rows: [
       row('Kind', intent.kind === 'control' ? 'CONTROL (kind 2)' : 'EXECUTE (kind 1)'),
       row('Data account it is written to', principal),
+      ...(intent.kind === 'control' ? homeRows(release, principal) : []),
       row('Order between legs', order !== null ? describeKernelOrder(order, intent.legs.map((l) => chainName(l.chainId))) : n === 1 ? 'one leg, so there is no order' : 'none: each leg runs on its own, in any order, and one that fails stops no other'),
       row('Declared effects', 'No effect declared: nothing checks afterwards that this did what was meant'),
       row('Transaction signed', txHash),
       row('Signing began with (initiator)', initiator ?? 'none'),
       row('Memo (written by the sender)', memo === '' ? 'none' : plainText(memo)),
+      ...(claims === null ? [] : claimRows(claims)),
       row('Header metadata', metadata === undefined ? 'none' : metadata),
       row('Also kept as the account\'s state', intent.writeToState ? 'yes' : 'no'),
       row('Account id', intent.accountId),
       row('Entry hash', intent.entryHash),
     ],
-    legs: intent.legs.map((l, i) => legView(l, i, n, registry)),
+    legs: intent.legs.map((l, i) => legView(l, i, n, registry, release)),
   };
 }
 

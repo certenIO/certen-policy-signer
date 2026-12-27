@@ -34,6 +34,7 @@ import {
   type KernelMidnightPayload, type KernelMidnightRecord,
 } from './midnight.js';
 import type { KernelMidnightReader } from './midnight-state.js';
+import { claimsMetadata, claimsProblem, readClaims, type KernelClaims } from './claims.js';
 import { KERNEL_ORDER_DEFAULT_LEG_S, kernelOrderMetadata, kernelOrderOf, kernelOrderProblem, kernelOrderedEnds, type KernelLegOrder } from './order.js';
 
 /** Default `minGas` when the caller sets none (INTENT_WIRE section 5). */
@@ -62,7 +63,7 @@ export interface KernelCallInput {
   data?: Hex | Uint8Array;
   /** Default 50,000 (none for a call to the kernel itself, which the kernel requires to be 0). */
   minGas?: bigint | number | string;
-  /** Default true (false for a call to the kernel itself, which the kernel requires). */
+  /** Default true (false for a call to the kernel itself, which the kernel requires). False is refused for a token's transfer or approval. */
   checkReturn?: boolean;
 }
 
@@ -122,6 +123,11 @@ export interface BuildKernelIntentParams {
    * `serviced`, not enforced.
    */
   order?: KernelLegOrder;
+  /**
+   * The Grant, subject, mandate and policy that this payment claims (kernel/claims.ts): written as the header's metadata, behind the order when
+   * there is one, so it does not go with `metadata`. The kernel does not read them.
+   */
+  claims?: KernelClaims;
   /** Seconds each leg takes, for the windows of an order. */
   orderLegSeconds?: number[];
   /**
@@ -195,9 +201,17 @@ export function checkKernelHeaderFields(header: Record<string, unknown> | undefi
   if (header.memo !== undefined && header.memo !== KERNEL_MEMO) fail(KERNEL_ERROR_CODES.header, `header.memo of a kernel intent is ${KERNEL_MEMO}`);
 }
 
+/** Token calls that answer with a bool, or with nothing: a refusal can be an answer of false. ERC-721 shares two of them and answers with nothing. */
+const TOKEN_CALLS: ReadonlyMap<string, string> = new Map(
+  ['transfer(address,uint256)', 'transferFrom(address,address,uint256)', 'approve(address,uint256)', 'increaseAllowance(address,uint256)', 'decreaseAllowance(address,uint256)']
+    .map((s) => [`0x${bytesToHex(keccak256(utf8(s)).slice(0, 4))}`, s]),
+);
+
 function buildCall(c: KernelCallInput, kernel: Hex, where: string): KernelIntentCall {
   if (!c || typeof c !== 'object') fail(KERNEL_ERROR_CODES.build, `${where} must be an object`);
   const target = address20(c.target, `${where}.target`);
+  // The kernel would let it through, and what is sent there is gone.
+  if (target === ZERO20) fail(KERNEL_ERROR_CODES.build, `${where}.target must not be the zero address: nobody holds it, and what is sent there is lost`, { rule: 'zero_target' });
   const data = hex0x(c.data === undefined ? new Uint8Array(0) : toBytes(c.data, `${where}.data`));
   const value = c.value === undefined ? 0n : uint(c.value, `${where}.value`);
   const explicit = { minGas: c.minGas !== undefined, checkReturn: c.checkReturn !== undefined };
@@ -212,6 +226,10 @@ function buildCall(c: KernelCallInput, kernel: Hex, where: string): KernelIntent
     if (!ok) fail(KERNEL_ERROR_CODES.build, `${where}: a call to the kernel itself must be approveHash or revokeHash with no value, minGas 0 and checkReturn false (the kernel reverts anything else)`, { rule: 'self_call' });
     return { target, value, data, minGas, checkReturn, explicit };
   }
+  // KERNEL_SPEC 1.5: tools set it for token transfers and approvals. Without it the kernel does not read the answer, and a token that says false leaves
+  // the payment spent with nothing moved. Other calls may turn it off: with it, a call that answers with anything but nothing or 1 is undone.
+  const token = c.checkReturn === false ? TOKEN_CALLS.get(data.slice(0, 10)) : undefined;
+  if (token !== undefined) fail(KERNEL_ERROR_CODES.build, `${where}.checkReturn must not be false for ${token}: a token that refuses with an answer of false would leave the payment spent and nothing moved`, { rule: 'token_check_return' });
   return {
     target, value, data,
     minGas: c.minGas === undefined ? KERNEL_DEFAULT_MIN_GAS : uint(c.minGas, `${where}.minGas`),
@@ -291,8 +309,16 @@ export async function buildKernelIntent(params: BuildKernelIntentParams): Promis
     const ends = kernelOrderedEnds(Number(p.notAfter ?? now + KERNEL_DEFAULT_WINDOW_AHEAD_S), now, seconds);
     p = { ...p, metadata: kernelOrderMetadata(p.order), legs: p.legs.map((leg, i) => (leg.notAfter === undefined ? { ...leg, notAfter: ends[i] } : leg)) };
   }
+  if (p.claims !== undefined) {
+    if (params.metadata !== undefined || p.header?.metadata !== undefined) fail(KERNEL_ERROR_CODES.build, 'claims are the header\'s metadata; give no metadata with them', { rule: 'claims' });
+    const problem = claimsProblem(p.claims);
+    if (problem !== null) fail(KERNEL_ERROR_CODES.build, problem, { rule: 'claims' });
+    try { p = { ...p, metadata: `0x${claimsMetadata(p.claims, p.order)}` }; } catch (e) { fail(KERNEL_ERROR_CODES.build, (e as Error).message, { rule: 'claims' }); }
+  }
   const metadata = p.metadata ?? (p.header?.metadata as Hex | undefined);
   const order = kernelOrderOf(metadata);
+  const claimed = readClaims(metadata);
+  if (claimed.state === 'unreadable') fail(KERNEL_ERROR_CODES.build, claimed.why, { rule: 'claims' });
 
   // 1. payloads, windows, kinds: everything that needs no chain.
   const drafts = p.legs.map((leg, i) => {

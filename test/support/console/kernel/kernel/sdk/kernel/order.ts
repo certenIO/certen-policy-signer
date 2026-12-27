@@ -1,13 +1,14 @@
 /**
  * The order the signers give the legs of a kernel payment on several chains (C06-A8).
  *
- * It is the metadata of the transaction's header, exactly one of two texts, so it is part of what is signed and of the transaction hash, and of
- * nothing else that is proven. Each leg waits until every leg before it is over in a final block: it ran, or its window closed, or its kernel moved
+ * It is the metadata of the transaction's header, exactly one of two texts, alone or before what the payment claims (claims.ts), so it is part of what is
+ * signed and of the transaction hash, and of nothing else that is proven. Each leg waits until every leg before it is over in a final block: it ran, or its window closed, or its kernel moved
  * to another epoch. With `stop`, the legs after one that can never run are held back and never run; with `continue`, they run all the same.
  *
  * CERTEN's relayer keeps the order: it is `serviced`, never `enforced`. No chain can see another, so whoever proves a later leg himself can run it
  * early. Metadata that begins with `certen-order` and is neither text is refused, and no relayer runs such a payment.
  */
+import { orderBesideClaims } from './claims.js';
 import { KERNEL_ERROR_CODES, kernelFail } from './wire.js';
 
 export type KernelLegOrder = 'stop' | 'continue';
@@ -33,7 +34,8 @@ const hexOf = (s: string): `0x${string}` => `0x${Array.from(new TextEncoder().en
 export const kernelOrderMetadata = (o: KernelLegOrder): `0x${string}` => hexOf(KERNEL_ORDER_TEXT[o]);
 
 /**
- * The order in the header's metadata (hex, with or without 0x): `stop`, `continue`, or null for none (no metadata, or other metadata). Refused
+ * The order in the header's metadata (hex, with or without 0x): `stop`, `continue`, or null for none (no metadata, or other metadata). The claims of the
+ * payment may follow it. Refused
  * (`KERNEL_ORDER_NOT_UNDERSTOOD`) when it begins with certen-order, in any case, and is neither text.
  */
 export function kernelOrderOf(metadata: string | null | undefined): KernelLegOrder | null {
@@ -41,11 +43,13 @@ export function kernelOrderOf(metadata: string | null | undefined): KernelLegOrd
   const hex = metadata.replace(/^0x/i, '').toLowerCase();
   if (!/^([0-9a-f]{2})*$/.test(hex)) kernelFail(KERNEL_ERROR_CODES.header, 'the metadata of the header is not hex of whole bytes');
   for (const o of ['stop', 'continue'] as const) if (`0x${hex}` === kernelOrderMetadata(o)) return o;
+  const beside = orderBesideClaims(hex);
+  if (beside) return beside;
   const head = String.fromCharCode(...(hex.slice(0, 2 * PREFIX.length).match(/../g) ?? []).map((b) => parseInt(b, 16)));
   if (head.toLowerCase() === PREFIX) {
     const text = String.fromCharCode(...(hex.slice(0, 160).match(/../g) ?? []).map((b) => parseInt(b, 16)));
     kernelFail(KERNEL_ORDER_NOT_UNDERSTOOD, `the metadata ${JSON.stringify(text)} begins with certen-order but is neither ${KERNEL_ORDER_TEXT.stop} nor `
-      + `${KERNEL_ORDER_TEXT.continue}; no relayer runs it`, { rule: 'leg_order' });
+      + `${KERNEL_ORDER_TEXT.continue}, alone or before claims that can be read; no relayer runs it`, { rule: 'leg_order' });
   }
   return null;
 }
