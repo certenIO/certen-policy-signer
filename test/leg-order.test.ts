@@ -110,6 +110,19 @@ describe('C06-A8: the order is judged before an approve', () => {
     'metadata that is a number': 'transaction_hash_unverifiable',
     'metadata that is a list': 'transaction_body_not_canonical',
   };
+  // VF-26: what a payment claims stands in the same field
+  const CLAIMS = `certen-claims/1;{"policyHash":"0x${'c0'.repeat(32)}"}`;
+  for (const [name, text] of [['claims and a space', `${CLAIMS} `], ['claims of version 2', CLAIMS.replace('/1', '/2')], ['claims in upper case', CLAIMS.toUpperCase()], ['no claim', 'certen-claims/1;{}']] as const) {
+    it(`refused, claims that cannot be read: ${name}`, async () => {
+      const r = await approveOnce(ordered(hex(text)));
+      expect({ status: r.status, lastError: r.lastError, votes: r.votes.length }).toEqual({ status: 'rejected', lastError: 'kernel_claims_not_understood', votes: 0 });
+    });
+  }
+  it('claims that can be read are approved, and shown in words to who decides', async () => {
+    expect(await approveOnce(ordered(hex(CLAIMS)))).toMatchObject({ status: 'signed' });
+    expect(kernelDisplay(ordered(hex(CLAIMS)))).toContainEqual(['Claims (of the sender; the account does not check them)', `Claims that the policy 0x${'c0'.repeat(32)} was evaluated before it was made. Nobody compares it.`]);
+    expect(kernelDisplay(ordered(hex(`${CLAIMS} `)))!.map((p) => p[0])).toContain('Header metadata');
+  });
   for (const [name, tx] of unreadable) {
     it(`refused, unreadable: ${name}`, async () => {
       expect(legOrderRefusal(tx)?.lastError).toBe('header_metadata_unreadable');

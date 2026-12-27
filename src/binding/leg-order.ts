@@ -10,9 +10,11 @@
  * - `kernel_order_not_understood`: metadata that begins with `certen-order` (any case) and is neither text, which no relayer runs; or an order on a kernel
  *   intent whose legs cannot wait for each other (two legs on one chain, where one proof opens both; a leg that does not end after the one before it);
  * - `header_metadata_unreadable`: metadata that is not hex of whole bytes, so whether it is an order cannot be known.
+ * - `kernel_claims_not_understood` (VF-26): metadata that begins like the claims of a payment (claims.ts) and cannot be read as such.
  * A reject is never refused here: it can only end the transaction. Other metadata is no order and changes nothing. The same texts and rules as the SDK's
  * kernel/order.ts and the relayer's leg_order.py. Pure.
  */
+import { readClaims } from './claims.js';
 import { readKernelIntent } from './kernel-entry.js';
 
 export type LegOrder = 'stop' | 'continue';
@@ -108,6 +110,8 @@ export function legOrderRefusal(rawTransaction: unknown): { lastError: string; r
     const what = m.lastError === 'header_metadata_unreadable' ? 'the header metadata cannot be read, so whether it declares an order cannot be known' : 'the order is not understood';
     return { lastError: m.lastError, reason: `refusing to approve: ${what} (${m.detail})` };
   }
+  const claims = readClaims(m.metadata);
+  if (claims.state === 'unreadable') return { lastError: 'kernel_claims_not_understood', reason: `refusing to approve: what the payment claims cannot be read (${claims.why})` };
   if (!m.order) return undefined;
   const kernel = readKernelIntent(rawTransaction);
   if (!kernel?.ok) return undefined;

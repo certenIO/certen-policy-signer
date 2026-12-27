@@ -11,6 +11,10 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **What a kernel payment claims (VF-26).** A payment from a kernel account can say in its header under which Grant, for which subject, by which mandate and after which policy it is made. The display and the policy request say it in
+  words. An approval is withheld when the claims cannot be read (`kernel_claims_not_understood`, machine votes and officer intake), and, at a seat with bound decisions, when they name another Grant or subject than the one that the
+  signer finds for the account itself (`grant_unverified`, `claimed_grant_differs` or `claimed_subject_differs`). A payment without claims is judged as before. A reject is never withheld for it. The mandate and the policy hash are shown and not compared.
+
 ### Added (VR T-217, a kernel payment at a seat that requires bound decisions)
 
 - Such a seat refused every payment from a kernel account (`binding_absent`). It now makes the binding from the bytes of the entry, as the approval console does (one file and one set of vectors in both), and finds the Grant that names the account by itself. An approval is signed only for that payment under that Grant; when the Grant cannot be told: `grant_unverified`. A change of who controls the account names no Grant. A call that cannot be valued is refused without `allowRaw`.

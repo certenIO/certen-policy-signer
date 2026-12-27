@@ -9,6 +9,7 @@
 import { createHash } from 'node:crypto';
 import { keccak256 } from '../core/calldata-keccak.js';
 import type { DisplayPair } from '../display.js';
+import { claimsWords, readClaims } from './claims.js';
 import { readKernelIntent, type KernelLeg } from './kernel-entry.js';
 import { readHeaderMetadata } from './leg-order.js';
 import { isMidnightChain, midnightName, readMidnightPayload } from './kernel-midnight.js';
@@ -53,6 +54,7 @@ function senderText(s: string): string {
 /**
  * What a sender sets beside the legs (gate row 31). It pays nobody, but the signature covers it, so it is shown where there is any: the labels are the
  * Console's. An order between the legs is metadata too and has its own pair (`Order`, src/display.ts).
+ * What a payment claims (VF-26: Grant, subject, mandate, policy) is said in words.
  */
 function besidePairs(rawTransaction: unknown): DisplayPair[] {
   const { header = {}, body } = rawTransaction as { header?: Record<string, unknown>; body: Record<string, unknown> };
@@ -63,7 +65,9 @@ function besidePairs(rawTransaction: unknown): DisplayPair[] {
   if (given(header['memo'])) out.push(['Memo (written by the sender)', senderText(text(header['memo']))]);
   if (given(header['initiator'])) out.push(['Signing began with (initiator)', hex(header['initiator'])]);
   const read = readHeaderMetadata(rawTransaction);
-  if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
+  const claims = readClaims(read.ok ? read.metadata : undefined);
+  if (claims.state === 'claims') out.push(['Claims (of the sender; the account does not check them)', claimsWords(claims.claims).join(' ')]);
+  else if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
   if (body['writeToState']) out.push(['Also kept as the account\'s state', 'yes']);
   return out;
 }
