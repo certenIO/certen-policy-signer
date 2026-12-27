@@ -1,7 +1,7 @@
 /**
  * VR C06-A8: the order the signers give the legs of a kernel payment on several chains.
  *
- * It is the metadata of the transaction's header, exactly one of two ASCII texts, so it is part of what is signed and of the transaction hash. Each leg
+ * It is the metadata of the transaction's header, exactly one of two ASCII texts, alone or before what the payment claims (claims.ts), so it is part of what is signed and of the transaction hash. Each leg
  * waits until every leg before it is over in a final block: it ran, or its window closed, or its kernel moved to another epoch. With `stop`, the legs
  * after one that can never run are held back and never run; with `continue`, they run all the same. CERTEN's relayer keeps the order: it is
  * `serviced`, never `enforced`, because no chain can see another.
@@ -14,7 +14,7 @@
  * A reject is never refused here: it can only end the transaction. Other metadata is no order and changes nothing. The same texts and rules as the SDK's
  * kernel/order.ts and the relayer's leg_order.py. Pure.
  */
-import { readClaims } from './claims.js';
+import { orderBesideClaims, readClaims } from './claims.js';
 import { readKernelIntent } from './kernel-entry.js';
 
 export type LegOrder = 'stop' | 'continue';
@@ -30,7 +30,7 @@ export const LEG_ORDER_SENTENCE = 'The order is serviced, not enforced: CERTEN p
 /** The order a header declares, as shown to whoever decides. */
 export interface HeaderOrder {
   onFailure: LegOrder;
-  /** the text in the header's metadata, one of `LEG_ORDER_TEXT` */
+  /** the text of the order in the header's metadata, one of `LEG_ORDER_TEXT`; the claims of the payment may stand behind it */
   text: string;
   guarantee: 'serviced';
   /** the order in words: the chains in turn, what happens when one cannot run, and that it is serviced */
@@ -59,10 +59,12 @@ export function readHeaderMetadata(rawTransaction: unknown): MetadataReading {
   const metadata = v.replace(/^0x/, '').toLowerCase();
   const text = Buffer.from(metadata, 'hex').toString('latin1');
   for (const o of ['stop', 'continue'] as const) if (text === LEG_ORDER_TEXT[o]) return { ok: true, metadata, order: o };
+  const beside = orderBesideClaims(metadata);
+  if (beside) return { ok: true, metadata, order: beside };
   if (text.slice(0, PREFIX.length).toLowerCase() === PREFIX) {
     return {
       ok: false, lastError: 'kernel_order_not_understood',
-      detail: `the metadata ${JSON.stringify(text.slice(0, 80))} begins with certen-order but is neither ${LEG_ORDER_TEXT.stop} nor ${LEG_ORDER_TEXT.continue}; no relayer runs it`,
+      detail: `the metadata ${JSON.stringify(text.slice(0, 80))} begins with certen-order but is neither ${LEG_ORDER_TEXT.stop} nor ${LEG_ORDER_TEXT.continue}, alone or before claims that can be read; no relayer runs it`,
     };
   }
   return { ok: true, metadata };

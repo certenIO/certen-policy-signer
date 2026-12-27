@@ -8,10 +8,18 @@
  * word of whoever made the payment until somebody compares it with Accumulate. There is one spelling for one set of claims. A text that begins with
  * `certen-claims` and is not that spelling is not understood, never "no claims".
  *
- * Metadata holds the claims or an order of the legs (`certen-order`), never both.
+ * The order of the legs (`certen-order`, C06-A8) stands in the same metadata. A payment with both has the order's text, `;`, and the claims' text, at most
+ * 2048 bytes in all: a reader that knows only the order refuses or holds that, because it begins with `certen-order` and is neither order. A payment with one
+ * of the two has that text alone.
  */
 export const CLAIMS_PREFIX = 'certen-claims/1;';
 export const CLAIMS_MAX_BYTES = 2048;
+
+/** The two orders of the legs, as they stand in the metadata: what happens to the later legs when one can never run. */
+export type ClaimsOrder = 'stop' | 'continue';
+const ORDERS: readonly { order: ClaimsOrder; text: string }[] = [
+  { order: 'stop', text: 'certen-order/1;on-failure=stop' }, { order: 'continue', text: 'certen-order/1;on-failure=continue' },
+];
 
 export interface KernelClaims {
   /** The Grant version. `grantor` is the ADI whose `certen-grants` account holds it. */
@@ -29,7 +37,8 @@ export interface KernelClaims {
 export type ClaimsReading =
   /** no metadata, or metadata that is something else */
   | { state: 'none' }
-  | { state: 'claims'; claims: KernelClaims; text: string }
+  /** `text` is the whole metadata; `order` is there when the legs have one */
+  | { state: 'claims'; claims: KernelClaims; order?: ClaimsOrder; text: string }
   /** it begins like claims and is none that can be relied on: not to be approved, and not to be shown as a payment without claims */
   | { state: 'unreadable'; why: string };
 
@@ -86,19 +95,21 @@ export function claimsProblem(v: unknown): string | null {
 const canonical = (v: unknown): string => (isRec(v)
   ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
 
-/** The one text of these claims. Throws a RangeError for what is none. */
-export function claimsText(claims: KernelClaims): string {
+/** The one text of these claims, behind the order of the legs when they have one. Throws a RangeError for what is none. */
+export function claimsText(claims: KernelClaims, order?: ClaimsOrder | null): string {
   const problem = claimsProblem(claims);
   if (problem !== null) throw new RangeError(`these claims cannot be written: ${problem}`);
-  const text = CLAIMS_PREFIX + canonical(claims);
+  const first = order ? ORDERS.find((o) => o.order === order) : undefined;
+  if (order && !first) throw new RangeError('these claims cannot be written: the order is stop or continue');
+  const text = (first ? `${first.text};` : '') + CLAIMS_PREFIX + canonical(claims);
   const bytes = new TextEncoder().encode(text).length;
   if (bytes > CLAIMS_MAX_BYTES) throw new RangeError(`these claims cannot be written: they are ${bytes} bytes, and at most ${CLAIMS_MAX_BYTES} fit`);
   return text;
 }
 
-/** The metadata of the header for these claims: hex without `0x`. */
-export const claimsMetadata = (claims: KernelClaims): string =>
-  Array.from(new TextEncoder().encode(claimsText(claims)), (b) => b.toString(16).padStart(2, '0')).join('');
+/** The metadata of the header for these claims, and the order of the legs when they have one: hex without `0x`. */
+export const claimsMetadata = (claims: KernelClaims, order?: ClaimsOrder | null): string =>
+  Array.from(new TextEncoder().encode(claimsText(claims, order)), (b) => b.toString(16).padStart(2, '0')).join('');
 
 /** The claims in the metadata of a header (hex, with or without `0x`). Never throws. */
 export function readClaims(metadata: unknown): ClaimsReading {
@@ -106,18 +117,33 @@ export function readClaims(metadata: unknown): ClaimsReading {
   if (typeof metadata !== 'string' || !/^(?:0x)?(?:[0-9a-fA-F]{2})+$/.test(metadata)) return { state: 'unreadable', why: 'the metadata of the header is not hex of whole bytes' };
   const bytes = Uint8Array.from((metadata.replace(/^0x/, '').match(/../g) ?? []).map((b) => parseInt(b, 16)));
   const name = CLAIMS_PREFIX.slice(0, 'certen-claims'.length);
-  if (String.fromCharCode(...bytes.subarray(0, name.length)).toLowerCase() !== name) return { state: 'none' };
-  const not = (why: string): ClaimsReading => ({ state: 'unreadable', why: `the metadata begins with ${name}, and ${why}` });
+  const latin = String.fromCharCode(...bytes.subarray(0, 64));
+  // An order alone claims nothing. A text that begins like an order and is none that is known here may hold claims, so it is not "none".
+  const begins = latin.toLowerCase().startsWith('certen-order') ? 'certen-order' : name;
+  const not = (why: string): ClaimsReading => ({ state: 'unreadable', why: `the metadata begins with ${begins}, and ${why}` });
+  let first: { order: ClaimsOrder; text: string } | undefined;
+  if (begins === 'certen-order') {
+    if (ORDERS.some((o) => o.text === latin && bytes.length === o.text.length)) return { state: 'none' };
+    first = ORDERS.find((o) => latin.startsWith(`${o.text};`));
+    if (!first) return not('is no order that is known here');
+  } else if (latin.slice(0, name.length).toLowerCase() !== name) return { state: 'none' };
   if (bytes.length > CLAIMS_MAX_BYTES) return not(`is longer than ${CLAIMS_MAX_BYTES} bytes`);
   let text: string;
   let claims: unknown;
   try { text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes); } catch { return not('is not UTF-8'); }
-  if (!text.startsWith(CLAIMS_PREFIX)) return not(`is not of the version ${CLAIMS_PREFIX.slice(0, -1)}`);
-  try { claims = JSON.parse(text.slice(CLAIMS_PREFIX.length)); } catch { return not('holds no JSON'); }
+  const said = first ? text.slice(first.text.length + 1) : text;
+  if (!said.startsWith(CLAIMS_PREFIX)) return not(first ? `after its order there are no claims of the version ${CLAIMS_PREFIX.slice(0, -1)}` : `is not of the version ${CLAIMS_PREFIX.slice(0, -1)}`);
+  try { claims = JSON.parse(said.slice(CLAIMS_PREFIX.length)); } catch { return not('holds no JSON'); }
   const problem = claimsProblem(claims);
   if (problem !== null) return not(problem);
-  if (CLAIMS_PREFIX + canonical(claims) !== text) return not('is not in its one spelling (canonical JSON)');
-  return { state: 'claims', claims: claims as KernelClaims, text };
+  if (CLAIMS_PREFIX + canonical(claims) !== said) return not('is not in its one spelling (canonical JSON)');
+  return { state: 'claims', claims: claims as KernelClaims, ...(first ? { order: first.order } : {}), text };
+}
+
+/** The order of the legs in metadata that holds claims behind it; null for every other metadata, an order alone included. */
+export function orderBesideClaims(metadata: unknown): ClaimsOrder | null {
+  const read = readClaims(metadata);
+  return read.state === 'claims' ? read.order ?? null : null;
 }
 
 /** The claims in words, one line each, for whoever signs or reads. They are said to be claims. */

@@ -128,7 +128,7 @@ describe('what the seat signs', () => {
     const true_: KernelClaims = { grant: { ...ref(g), grantor: S_GRANTOR }, subject: { adi: g.subject.adi, type: g.subject.type } };
     const claim = (c: KernelClaims) => ({ metadata: claimsMetadata(c) });
     it('the claims are read by the file that the SDK, the gateway and the bridge have', () => {
-      expect(sha(at('src', 'binding', 'claims.ts'))).toBe('22829dee42808a4fcb86e4fe49019383b94e61f0dc2739a0d745eb6506d2ff45');
+      expect(sha(at('src', 'binding', 'claims.ts'))).toBe('f1954b90a9e12853495b756c7e2e571fe1e671bb32962879fab62626c06a4a16');
     });
     it('is approved when they are the ones that the seat finds itself, or when it says nothing of them', async () => {
       expect(await decided('transfer', claim(true_))).toBe('signed');
