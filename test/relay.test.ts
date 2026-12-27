@@ -6,6 +6,7 @@
  * not assumed. Accumulate is the injected `query` seam. All tokens are obviously fake.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { AddressInfo } from 'node:net';
@@ -206,6 +207,7 @@ describe('relay: gateway proxy', () => {
       [`/v1/relay/gateway/proof/${UUID}`, `/v1/proof/${UUID}`],
       [`/v1/relay/gateway/proof/${UUID}/bundle`, `/v1/proof/${UUID}/bundle`],
       [`/v1/relay/gateway/transaction/${UUID}`, `/v1/transaction/${UUID}`],
+      [`/v1/relay/gateway/transaction/${UUID}/evidence`, `/v1/transaction/${UUID}/evidence`],
     ];
     for (const [from, to] of cases) {
       const r = await call(relayPort, 'GET', `${from}?limit=9&api_key=x`, AUTH);
@@ -227,6 +229,33 @@ describe('relay: gateway proxy', () => {
     for (const p of bad) expect((await call(relayPort, 'GET', p, AUTH)).status).toBe(400);
     expect((await call(relayPort, 'POST', `/v1/relay/gateway/proof/tx/${HASH}`, AUTH, '{}')).status).toBe(405);
     expect(gw.seen).toHaveLength(0);
+  });
+
+  it('sends one evidence file byte for byte, and only when it hashes to its name', async () => {
+    const file = Buffer.concat([Buffer.from('{ "format":"zkev/1",  "n": 1.0 }\n'), Buffer.from([0xff, 0x00, 0xfe])]); // JSON written anew, or text decoded, would change it
+    const sha = createHash('sha256').update(file).digest('hex');
+    const seen: string[] = [];
+    let answer = (): Response => new Response(file, { status: 200 });
+    const fetchImpl = (async (url: string, init: RequestInit) => { seen.push(`${String(url)} ${(init.headers as Record<string, string>)['x-api-key']} ${init.redirect}`); return answer(); }) as unknown as typeof fetch;
+    const s = createRelayServer(createRelayHandler({ token: TOKEN, query, logger: silent, gateway: { url: 'http://gateway.invalid/', apiKey: GATEWAY_KEY }, evm: [], fetchImpl }), silent);
+    const p = await listen(s);
+    const at = `/v1/relay/gateway/transaction/${UUID}/evidence/`;
+    const get = async (path: string, headers: Record<string, string> = AUTH) => { const r = await fetch(`http://127.0.0.1:${p}${path}`, { headers }); return { status: r.status, type: r.headers.get('content-type'), body: Buffer.from(await r.arrayBuffer()) }; };
+    const ok = await get(`${at}${sha}?x=1`);
+    expect([ok.status, ok.type, ok.body.equals(file)]).toEqual([200, 'application/octet-stream', true]);
+    expect(seen).toEqual([`http://gateway.invalid/v1/transaction/${UUID}/evidence/${sha} ${GATEWAY_KEY} manual`]);
+    expect((await get(`${at}${'ab'.repeat(32)}`)).status).toBe(502);
+    answer = () => new Response('{"code":"KERNEL_EVIDENCE_NOT_FOUND"}', { status: 404 });
+    expect((await get(at + sha)).status).toBe(404);
+    answer = () => new Response(Buffer.concat([file, Buffer.from(GATEWAY_KEY)]), { status: 200 });
+    const leak = await get(at + createHash('sha256').update(Buffer.concat([file, Buffer.from(GATEWAY_KEY)])).digest('hex'));
+    expect([leak.status, leak.body.includes(GATEWAY_KEY)]).toEqual([502, false]);
+    seen.length = 0;
+    for (const bad of [`${at}abc`, `${at}${sha.toUpperCase()}`, `/v1/relay/gateway/transaction/x/evidence/${sha}`]) expect((await get(bad)).status, bad).toBe(400);
+    expect((await get(`${at}${sha}/more`)).status).toBe(404);
+    expect((await get(at + sha, {})).status).toBe(401);
+    expect(seen).toEqual([]);
+    s.close();
   });
 
   it('withholds an upstream body that contains the api key', async () => {
