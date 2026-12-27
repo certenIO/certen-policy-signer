@@ -8,6 +8,8 @@
  *               what it lets go); the amount of a Midnight payment. Each is held to the limits and reserved on its own.
  *   the COVER   the one request that votes, the decision record and the signer name: the action itself when there is one, else the first action under a
  *               commitment over all of them. The transaction hash in it binds every byte of the entry.
+ *               The three calls of a token that the old path binds beside those (transferWithReference as a transfer, setHolderStatus as holder.status, mint as
+ *               token.mint; DE-107, DE-114, DE-117) are read as it reads them, by the core's decoder and with the same refusals.
  *   raw         a call nobody can value, as on the old path (DE-90, DE-91): bound only at a seat that allows raw, never within a Grant.
  *   control     a change of who controls the account. No Grant can name it and no limit holds it: people decide it.
  *
@@ -15,7 +17,8 @@
  * kind (shielded or not) and the 32 bytes (`midnightGrantAddress`). A Midnight account is named by the 20-byte kernel word of the entry's own index.
  */
 import { keccak256Hex } from '../core/calldata-keccak.js';
-import { readCalldata } from '../core/calldata.js';
+import { SELECTOR_MINT, SELECTOR_SET_HOLDER_STATUS, SELECTOR_TRANSFER_WITH_REFERENCE, decode, readCalldata } from '../core/calldata.js';
+import { TOKEN_REGISTRY_SCHEMA } from '../core/calldata-registry.js';
 import { decodeEntry } from '../core/envelope.js';
 import type { Grant } from '../core/grant-profile.js';
 import { hashRequest } from '../core/hashes.js';
@@ -60,6 +63,23 @@ const digest = (tag: string, ...parts: string[]): string => keccak256Hex(new Tex
 export const midnightGrantAddress = (shielded: boolean, hex32: string): string =>
   '0x' + digest('midnight', shielded ? 'shielded' : 'unshielded', hex32.replace(/^0x/, '').toLowerCase()).slice(-40);
 
+const FLAGGED_CALLS: readonly string[] = [SELECTOR_TRANSFER_WITH_REFERENCE, SELECTOR_SET_HOLDER_STATUS, SELECTOR_MINT];
+/** Is this one of the three calls that the core reads only at a token that somebody flagged for them? `data` is `0x` and lower-case hex. */
+export const isFlaggedCall = (data: string): boolean => FLAGGED_CALLS.includes(data.slice(2, 10));
+
+export type FlaggedCall = { ok: true; kind: 'erc20.transfer' | 'holder.status' | 'token.mint'; beneficiary: string; amount: string } | { ok: false; detail: string };
+/**
+ * One of those three calls, by its STRUCTURE: the called address is flagged for all of them, as in the signer's binding of the old path (DE-107), which has no
+ * token list either. Whether the seat's own list says that the address is such a token is asked by the console, at the approval.
+ */
+export function readFlaggedCall(chainId: number, source: string, call: { target: string; value: bigint; data: string }): FlaggedCall {
+  const token = { chainId, address: call.target, symbol: 'TOKEN', decimals: 0, paymentReference: true, holderRegistry: true, issuance: true };
+  const d = decode({ chainId, source, target: call.target, value: call.value.toString(), calldata: call.data }, { schema: TOKEN_REGISTRY_SCHEMA, tokens: [token] }, { allowRaw: false });
+  if (d.status !== 'decoded') return { ok: false, detail: d.reason + (d.detail === undefined ? '' : ' ' + d.detail) };
+  if (d.kind !== 'erc20.transfer' && d.kind !== 'holder.status' && d.kind !== 'token.mint') return { ok: false, detail: `read as ${d.kind}` };
+  return { ok: true, kind: d.kind, beneficiary: d.beneficiary, amount: d.amount };
+}
+
 type Move = { kind: string; target: string; beneficiary: string; asset: string; amount: string; unvalued?: string };
 
 function movesOf(leg: KernelLegBytes, call: { target: string; value: bigint; data: string }): Move[] {
@@ -69,6 +89,11 @@ function movesOf(leg: KernelLegBytes, call: { target: string; value: bigint; dat
   if (call.data === '0x') return [native()];
   if (target === leg.kernel) return raw('the account calls itself');
   let token: Move;
+  if (isFlaggedCall(call.data)) {
+    // with native value, a wrong length, or what the token itself refuses, it stays a call without a value, as on the old path
+    const f = readFlaggedCall(Number(leg.chainId), leg.kernel, call);
+    return f.ok ? [{ kind: f.kind, target, beneficiary: f.beneficiary, asset: target, amount: f.amount }] : raw(f.detail);
+  }
   if (call.data.slice(2, 10) === TRANSFER_FROM) {
     const w = call.data.slice(10);
     if (w.length !== 192 || !w.startsWith('0'.repeat(24)) || !w.slice(64).startsWith('0'.repeat(24))) return raw('transferFrom with other arguments than its own');

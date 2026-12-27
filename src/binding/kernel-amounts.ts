@@ -8,10 +8,13 @@
  *   - native: the sum of the `value` of its calls;
  *   - tokens: per token contract (the call's target), the sum of the amounts of its `transfer(to, amount)`, `transferFrom(from, to, amount)` and
  *     `approve(spender, amount)` calls, read strictly (exact length, address words with 12 zero bytes, nothing after);
+ * the amount of a transferWithReference and of a mint counts there too, and a setHolderStatus is a registration that moves nothing (0); the three are read by
+ * kernel-actions.ts, as the binding reads them;
  * and each of those sums is one amount the ceiling sees. A call with any other data cannot be priced: the whole payment is `unpriced`, by name, with
  * the leg, its chain and the call. It is never read as zero. A CONTROL leg changes the kernel's verifiers and moves no value: it has no amounts.
  * A Midnight leg pays one amount: NIGHT (token type zero, unshielded) is its native value, any other token its one token amount. Pure.
  */
+import { isFlaggedCall, readFlaggedCall } from './kernel-actions.js';
 import { readKernelIntent } from './kernel-entry.js';
 import { isMidnightChain, readMidnightPayload } from './kernel-midnight.js';
 
@@ -43,8 +46,19 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object
 const wordAt = (hex: string, i: number): string => hex.slice(i * 64, (i + 1) * 64);
 const num = (w: string): bigint => BigInt('0x' + w);
 
+type TokenAmount = { ok: true; amount: bigint } | { ok: false; reason: string };
+
+/** The amount of a call with data, as the ceiling counts it. */
+function callAmount(leg: { chainId: bigint; kernel: string }, call: { target: string; value: bigint; data: string }): TokenAmount {
+  if (!isFlaggedCall('0x' + call.data)) return tokenAmount(call.data);
+  if (call.target === leg.kernel) return { ok: false, reason: 'the account calls itself' };
+  const f = readFlaggedCall(Number(leg.chainId), leg.kernel, { ...call, data: '0x' + call.data });
+  if (!f.ok) return { ok: false, reason: f.detail };
+  return { ok: true, amount: f.kind === 'holder.status' ? 0n : BigInt(f.amount) };
+}
+
 /** The token amount of ERC-20 calldata (hex, no prefix), or why it is not one of the three calls. */
-function tokenAmount(data: string): { ok: true; amount: bigint } | { ok: false; reason: string } {
+function tokenAmount(data: string): TokenAmount {
   const selector = data.slice(0, 8);
   const args = data.slice(8);
   const shape = selector === SELECTOR_TRANSFER || selector === SELECTOR_APPROVE ? 2 : selector === SELECTOR_TRANSFER_FROM ? 3 : 0;
@@ -102,7 +116,7 @@ export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
     for (const [c, { target, value, data }] of [...kernelCalls(payload)].entries()) {
       native += value;
       if (data === '') continue;
-      const t = tokenAmount(data);
+      const t = callAmount(leg, { target, value, data });
       if (!t.ok) return { kind: 'unpriced', leg: i, chainId, call: c, target, reason: t.reason };
       tokens.set(target, (tokens.get(target) ?? 0n) + t.amount);
     }

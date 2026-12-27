@@ -19,7 +19,7 @@ import { singleKeyring } from '../src/signer/keyring.js';
 import { LocalSigner } from '../src/signer/signer.js';
 import { MemoryStore } from '../src/store/store.js';
 import { NO_PAUSES } from './support/no-pauses.js';
-import { NOW_S, kernelTx, word, type LegSpec, type RawTx } from './support/kernel-entry.js';
+import { KERNEL_A, NOW_S, kernelTx, word, type LegSpec, type RawTx } from './support/kernel-entry.js';
 import { hashOf } from './support/honest-tx.js';
 
 const PAGE = 'acc://fic-seat.acme/book/1';
@@ -44,6 +44,11 @@ function calls(list: Call[]): string {
 const transfer = (amount: bigint, to = TO) => 'a9059cbb' + addr(to) + word(amount);
 const approveCall = (amount: bigint, spender = TO) => '095ea7b3' + addr(spender) + word(amount);
 const transferFrom = (amount: bigint, from = FROM, to = TO) => '23b872dd' + addr(from) + addr(to) + word(amount);
+
+const REF = 'ab'.repeat(32);
+const payRef = (amount: bigint) => 'e2233eb8' + addr(TO) + word(amount) + REF;
+const mint = (amount: bigint, ref = REF) => '1e458bee' + addr(TO) + word(amount) + ref;
+const holder = (status: bigint) => '72370319' + addr(TO) + word(status);
 
 const open = NOW_S + 3600;
 const leg = (list: Call[], chainId = 11155111): LegSpec => ({ chainId, notAfter: open, payload: calls(list) });
@@ -77,6 +82,12 @@ describe('T-11: a kernel payment is held to value_ceiling', () => {
     ['near miss: ERC-20 transferFrom of 10 under 10', () => pay(leg([{ target: TOKEN, data: transferFrom(10n) }])), 10n, false],
     ['ERC-20 approve of 11 under 10', () => pay(leg([{ target: TOKEN, data: approveCall(11n) }])), 10n, true],
     ['near miss: ERC-20 approve of 10 under 10', () => pay(leg([{ target: TOKEN, data: approveCall(10n) }])), 10n, false],
+    ['transferWithReference of 11 under 10', () => pay(leg([{ target: TOKEN, data: payRef(11n) }])), 10n, true],
+    ['near miss: transferWithReference of 10 under 10', () => pay(leg([{ target: TOKEN, data: payRef(10n) }])), 10n, false],
+    ['a transfer and a transferWithReference of 6 of one token, under 10', () => pay(leg([{ target: TOKEN, data: transfer(6n) }, { target: TOKEN, data: payRef(6n) }])), 10n, true],
+    ['a mint of 11 under 10', () => pay(leg([{ target: TOKEN, data: mint(11n) }])), 10n, true],
+    ['near miss: a mint of 10 under 10', () => pay(leg([{ target: TOKEN, data: mint(10n) }])), 10n, false],
+    ['near miss: a holder registration moves nothing and passes a ceiling of 0', () => pay(leg([{ target: TOKEN, data: holder(1n) }])), 0n, false],
     ['a token amount of 2^256-1 under 10', () => pay(leg([{ target: TOKEN, data: transfer((1n << 256n) - 1n) }])), 10n, true],
     ['native value beside a small token transfer, 11 under 10', () => pay(leg([{ target: TOKEN, value: 11n, data: transfer(1n) }])), 10n, true],
     ['two native calls of 6 in one leg, under 10', () => pay(leg([{ value: 6n }, { value: 6n, target: FROM }])), 10n, true],
@@ -117,12 +128,20 @@ describe('T-11: a kernel call that cannot be priced is refused by name, never re
     ['a transfer whose address word is not an address', 'a9059cbb' + 'ff' + addr(TO).slice(2) + word(1)],
     ['a transferFrom whose second address word is not an address', '23b872dd' + addr(FROM) + 'ff' + addr(TO).slice(2) + word(1)],
     ['three bytes of data', 'a9059c'],
+    ['a transferWithReference with a byte too many', payRef(1n) + '00'],
+    ['a transferWithReference without its reference', payRef(1n).slice(0, -64)],
+    ['a mint without a reference', mint(1n, '00'.repeat(32))],
+    ['a holder status that does not exist', holder(4n)],
   ];
   for (const [name, data] of cases) {
     it(`${name}, carrying no native value, under a ceiling of 2^255`, async () => {
       expect(pick(await vote(pay(leg([{ target: TOKEN, data }])), MAX))).toEqual(unpriced);
     });
   }
+  it('a transferWithReference that carries native value, or that the account sends to itself', async () => {
+    expect(pick(await vote(pay(leg([{ target: TOKEN, value: 1n, data: payRef(1n) }])), MAX))).toEqual(unpriced);
+    expect(pick(await vote(pay(leg([{ target: KERNEL_A, data: payRef(1n) }])), MAX))).toEqual(unpriced);
+  });
   it('an unpriceable call in a later leg refuses the whole payment', async () => {
     expect(pick(await vote(pay(leg([{ value: 1n }]), leg([{ target: TOKEN, data: 'deadbeef' }], 84532)), MAX))).toEqual(unpriced);
   });

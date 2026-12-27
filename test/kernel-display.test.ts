@@ -50,6 +50,18 @@ describe('kernelDisplay', () => {
     for (const v of ['304 bytes', long.slice(0, 130), kernelKeccak(Buffer.from(long.slice(2), 'hex'))]) expect(n(7)).toContain(v);
     expect(n(8)).toContain('NOT KNOWN to this signer, on ' + KERNEL_A + ' (THIS ACCOUNT ITSELF)');
   });
+  it('a payment with a reference, a mint and a holder registration', () => {
+    const ref = 'ab'.repeat(32);
+    const r = rows(pay(
+      call(a('20'), '0xe2233eb8' + pad(a('30')) + w(7n) + ref), call(a('20'), '0x1e458bee' + pad(a('30')) + w(8n) + ref), call(a('20'), '0x72370319' + pad(a('30')) + w(1n)),
+      call(a('20'), '0xe2233eb8' + pad(a('30')) + w(7n) + ref + '00'), call(a('20'), '0x72370319' + pad(a('30')) + w(4n)), call(KERNEL_A, '0xe2233eb8' + pad(a('30')) + w(7n) + ref),
+    ));
+    const n = (i: number) => r[`Leg 1 call ${i} of 6`]!;
+    expect(n(1)).toBe(`transferWithReference: transfer 7 base units of token ${a('20')} to ${a('30')}, reference 0x${ref}; sends 0 base units of the network's own currency`);
+    expect(n(2)).toContain(`MINT 8 new base units of token ${a('20')} to ${a('30')}, reference 0x${ref}`);
+    expect(n(3)).toContain(`setHolderStatus: set ${a('30')} to 1 (Active) at token ${a('20')}`);
+    for (const i of [4, 5, 6]) expect(n(i)).toContain('NOT KNOWN to this signer');
+  });
   it('when it can run, word for word, without and with an earlier transaction', () => {
     const line = (afterTx?: string) => rows(kernelTx([{ notBefore: 1_800_000_000, notAfter: 1_800_003_600, epoch: 'e7'.repeat(32), ...(afterTx ? { afterTx } : {}) }]))['Leg 1 can run'];
     const said = `from 2027-01-15T08:00:00Z (1800000000) until 2027-01-15T09:00:00Z (1800003600), in control epoch ${h('e7')}`;
