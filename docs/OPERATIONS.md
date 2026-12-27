@@ -247,14 +247,15 @@ relay:
     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL" }
 ```
 
-Every route needs `Authorization: Bearer <token>` (constant-time compare; 401 otherwise). JSON only,
+Every route needs `Authorization: Bearer <token>` (constant-time compare; 401 otherwise). JSON only (but for an evidence file),
 `cache-control: no-store`, no CORS headers.
 
 | Route | Answers |
 |---|---|
 | `GET /v1/relay/accumulate/tx?id=acc://<hash>@<principal>` | `{txid, hash, status, statusNo, principal, header:{principal, authorities[], expireAtTime?, memo?}, body, signatures:[{signer, book, type, vote, keyHash?, delegators[], timestamp?}]}` |
 | `GET /v1/relay/accumulate/account?url=acc://…` | the account record from v3 `query` |
-| `GET /v1/relay/gateway/proof/tx/:hash[/receipt]`, `/proof/:uuid[/bundle]`, `/transaction/:uuid` | gateway status + JSON body, passed through |
+| `GET /v1/relay/gateway/proof/tx/:hash[/receipt]`, `/proof/:uuid[/bundle]`, `/transaction/:uuid[/evidence]` | gateway status + JSON body, passed through |
+| `GET /v1/relay/gateway/transaction/:uuid/evidence/:sha256` | one evidence file of a payment from a kernel account, byte for byte (`application/octet-stream`, at most 64 MiB); 502 when its bytes do not hash to its name |
 | `POST /v1/relay/evm/:chainId` | JSON-RPC (single or batch) limited to `eth_chainId`, `eth_blockNumber`, `eth_getBlockByNumber`, `eth_getBlockByHash`, `eth_getTransactionReceipt`, `eth_getTransactionByHash`, `eth_getLogs`, `eth_call`, `eth_getCode`; 1 MB cap |
 
 A forbidden RPC method answers `-32601` without forwarding; a batch holding one forbidden entry is
