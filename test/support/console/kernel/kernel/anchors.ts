@@ -6,6 +6,13 @@
  */
 export const ANCHOR_SELECTOR = 'eecdf927';
 
+/** The instruction hash of a call that is exactly `anchor(bytes32)`, lower case without 0x; else null. */
+export const anchoredHash = (data: string): string | null => (/^0xeecdf927[0-9a-f]{64}$/i.test(data) ? data.slice(10).toLowerCase() : null);
+
+/** Every instruction hash the calls of these legs anchor. */
+export const anchoredHashes = (legs: ReadonlyArray<{ calls?: ReadonlyArray<{ data: string }> }>): string[] =>
+  [...new Set(legs.flatMap((l) => (l.calls ?? []).map((c) => anchoredHash(c.data))).filter((h): h is string => h !== null))];
+
 export class AuthorizationAnchorsError extends Error {
   override name = 'AuthorizationAnchorsError';
 }

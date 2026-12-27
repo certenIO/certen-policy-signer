@@ -1238,6 +1238,13 @@ function evaluatePhase6Predicate(
       const is = k.status === 'payment' ? 'a payment of a kernel account' : k.status === 'control' ? 'a change of who controls a kernel account' : k.status === 'refused' ? `not readable as a kernel intent (${k.code})` : 'not a kernel intent';
       return { predicate, matched: k.status === when.kernel, clause: `the transaction is ${is}` };
     }
+    case 'furtherApprovers': {
+      const k = facts.kernel;
+      if (k === undefined || k.status === 'unchecked') return unknownOutcome(predicate, 'nobody read the transaction, so whether others must approve it too is not known');
+      if (k.status !== 'payment' && k.status !== 'control') return { predicate, matched: false, clause: 'the transaction is no kernel intent that can be read' };
+      const n = (k.approvers ?? []).length;
+      return { predicate, matched: (n > 0) === when.furtherApprovers, clause: n === 0 ? 'the transaction names no further approver' : `the transaction names ${n} further approver${n === 1 ? '' : 's'}` };
+    }
     case 'transactionDeclared': {
       // EWA-3 (EWA-F103 a, EWA-F116). Three-valued: declarations not read, or a body type / typed operations the request does not carry, are UNKNOWN.
       const b = bindTransactionDeclaration(when.transactionDeclared!, facts.transaction as PolicyRequest, context?.transactions);
@@ -1734,7 +1741,7 @@ function evaluateOne(ruleSet: RuleSet, req: PolicyRequest, facts: Facts, context
   // a second code path that might disagree with it.
   const explanations = ruleSet.rules.map((rule) => explainRule(rule, ruleSet, facts, context));
   const kernel = facts.kernel?.status === 'payment' || facts.kernel?.status === 'control';
-  const mayNotApprove = (rule: Rule): string | null => (rule.then === 'approve' ? kernelNeedsPerson(facts.kernel, rule.when?.kernel, facts.legs.amounts.length, req) : null);
+  const mayNotApprove = (rule: Rule): string | null => (rule.then === 'approve' ? kernelNeedsPerson(facts.kernel, rule.when, facts.legs.amounts.length, req) : null);
   const floor = new Map<string, 'held' | 'matched'>();
   for (const [i, rule] of ruleSet.rules.entries()) {
     const e = explanations[i]!;

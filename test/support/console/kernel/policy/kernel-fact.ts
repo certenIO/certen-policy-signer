@@ -61,9 +61,10 @@ export type KernelFact =
   | { readonly status: 'refused'; readonly code: string; readonly detail: string }
   /** a data write of an old signer, taken by the seat's setting: whether it is a kernel intent is not known */
   | { readonly status: 'unchecked' }
-  | { readonly status: 'control'; readonly networks: readonly string[]; readonly deadlines: readonly string[] }
+  /** `approvers`: the further key books that its header names; each must approve it too (VR T-362). Safe to show. */
+  | { readonly status: 'control'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly approvers?: readonly string[] }
   /** `networks` and `deadlines`: the chain id, and the end of the window in Unix seconds, of every leg. */
-  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly calls: readonly KernelCallFact[]; readonly decoded?: KernelDecoded };
+  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly approvers?: readonly string[]; readonly calls: readonly KernelCallFact[]; readonly decoded?: KernelDecoded };
 
 /** The networks a rule can name, by the names of the chain list (src/kernel/sdk/chains.ts; a test holds the two equal) and `sepolia`, to their chain ids. */
 export const NETWORK_IDS: Readonly<Record<string, string>> = {
@@ -85,8 +86,8 @@ const INDEX = /"(?:0x)?43455254454e2d4b45524e454c2d494e444558/i;
 /** For a caller that gathered nothing (Simulate, `decide()`): does the request hold a kernel index? Only ever a reason to ask a person. */
 export const holdsKernelIndex = (request: object): boolean => INDEX.test(JSON.stringify((request as { transaction?: unknown }).transaction) ?? '');
 
-/** Why an `approve` of the rule set does not stand for this request, or null. A rule approves a kernel payment only when it names kernel payments. */
-export function kernelNeedsPerson(fact: KernelFact | undefined, named: KernelRuleKind | undefined, amounts: number, request: object): string | null {
+/** Why an `approve` of the rule set does not stand for this request, or null. A rule approves a kernel payment only when it names kernel payments, and one that others must approve too only when it says so. */
+export function kernelNeedsPerson(fact: KernelFact | undefined, named: { readonly kernel?: KernelRuleKind; readonly furtherApprovers?: boolean } | undefined, amounts: number, request: object): string | null {
   switch (fact?.status) {
     case undefined:
       return holdsKernelIndex(request) ? 'it holds a kernel intent and nobody read it for the rule set' : null;
@@ -97,7 +98,9 @@ export function kernelNeedsPerson(fact: KernelFact | undefined, named: KernelRul
     case 'control':
       return 'it changes who controls a kernel account, and only a person approves that';
     case 'payment':
-      return named === 'payment' ? null : 'it is a kernel payment and the rule does not name kernel payments (kernel: payment)';
+      if (named?.kernel !== 'payment') return 'it is a kernel payment and the rule does not name kernel payments (kernel: payment)';
+      return (fact.approvers ?? []).length === 0 || named.furtherApprovers === true ? null
+        : `it also has to be approved by ${fact.approvers![0]!.slice(0, 200)}${fact.approvers!.length === 1 ? '' : ` and ${fact.approvers!.length - 1} more`}, and the rule does not name such payments (furtherApprovers: true)`;
     case 'unchecked':
       return amounts > 0 ? null : 'the signer did not send the transaction and no amount could be read, so what it does is not known';
   }

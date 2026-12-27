@@ -6,9 +6,11 @@
  * Every field of the decoded intent is in the view; test/kernel-view.test.ts walks the decoded intent and fails on one that is not.
  */
 import { createHash } from 'node:crypto';
+import { instructionHash, validateInstruction } from '../declare/instruction.js';
 import { formatUnitsExact, HOLDER_STATUS_NAMES, readCalldata } from '../core/calldata.js';
 import { keccak256Hex } from '../core/calldata-keccak.js';
 import { findToken, type TokenRegistry } from '../core/calldata-registry.js';
+import { anchoredHash } from './anchors.js';
 import { chainInfo } from './sdk/chains.js';
 import type { KernelIntentLeg } from './sdk/kernel/build.js';
 import { KERNEL_MIDNIGHT_ATTESTATION, type KernelMidnightPayment } from './sdk/kernel/midnight.js';
@@ -82,6 +84,41 @@ function argumentRows(args: string[], data: string, at: { chainId: bigint; token
   return rows;
 }
 
+/** What the seat knows of bank payments: the contracts it names as anchors (`chainId:address`), and the instructions declared to it, by their hash. */
+export interface BankPayments { anchors: ReadonlySet<string>; instructions: ReadonlyMap<string, unknown> }
+const NO_BANK: BankPayments = { anchors: new Set(), instructions: new Map() };
+
+/** ISO 4217: the currencies whose minor unit is not a hundredth. */
+const DECIMALS = new Map([
+  ...'BIF CLP DJF GNF ISK JPY KMF KRW PYG RWF UGX UYI VND VUV XAF XOF XPF'.split(' ').map((c) => [c, 0] as const),
+  ...'BHD IQD JOD KWD LYD OMR TND'.split(' ').map((c) => [c, 3] as const), ...'CLF UYW'.split(' ').map((c) => [c, 4] as const),
+]);
+
+/** A call of `anchor(bytes32)`: the transaction holds a hash, and an instruction declared to this seat is shown only when that is its hash. */
+function anchorRows(leg: KernelIntentLeg, call: KernelCall, hash: string, bank: BankPayments): KernelRow[] {
+  const hashRow = row('Instruction hash', `0x${hash}`);
+  if (!bank.anchors.has(`${leg.chainId}:${call.target}`)) {
+    return [loud('Function', 'anchor(bytes32): the call that a bank payment is recorded with'), hashRow, loud('NOT VOUCHED FOR', `this seat does not name ${call.target} as a contract that bank payments are recorded at. What it does cannot be told from its name`)];
+  }
+  const says = row('Function', 'anchor(bytes32): a BANK PAYMENT. It records an instruction to a bank; no token moves by this call, the bank pays');
+  const text = bank.instructions.get(hash);
+  const read = text === undefined || text === null ? null : validateInstruction(text);
+  if (read === null || !read.ok || instructionHash(read.value) !== hash) {
+    return [says, hashRow, loud('PAYEE AND AMOUNT NOT KNOWN', 'the instruction with this hash was not declared to this seat, so who is paid and how much cannot be told from this screen')];
+  }
+  const { payer, payee, amount, currency, invoiceRef, poRef, category, dueDate } = read.value;
+  if (!('bankAccountRef' in payee)) return [says, hashRow, loud('NOT A BANK PAYMENT', `the instruction with this hash is one to pay the address ${payee.v7} with a token, not one to a bank`)];
+  return [
+    says,
+    row('Paid to', plainText(`${payee.adi}, bank account ${payee.bankAccountRef}`)),
+    row('Amount', `${formatUnitsExact(String(amount), DECIMALS.get(currency) ?? 2)} ${currency}, money at a bank and no token (${amount} minor units)`),
+    row('Paid by', payer),
+    row('Paid for', plainText(`invoice ${invoiceRef}, order ${poRef}, ${category}, due ${dueDate}`)),
+    hashRow,
+    row('How this is known', 'the instruction was declared to this seat, and its own hash is the one in the transaction'),
+  ];
+}
+
 const UNKNOWN_CALL = 'NOT KNOWN to this console. What this call does cannot be told from this screen: check the raw data below before you approve';
 
 /** transferWithReference, mint and setHolderStatus; null when the bytes are not exactly such a call. */
@@ -99,7 +136,7 @@ function tokenCallRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenRe
   return d.listed ? rows : [...rows, loud('NOT VOUCHED FOR', `this seat's token list does not say that ${call.target} is a token with this function. What it does cannot be told from its name`)];
 }
 
-function functionRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry): KernelRow[] {
+function functionRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenRegistry, bank: BankPayments): KernelRow[] {
   const at = { chainId: leg.chainId, token: call.target, registry };
   const self = call.target === leg.kernel;
   if (call.data === '0x') return self ? [loud('Function', 'an empty call to the account itself, which the account refuses')] : [row('Function', 'none: a plain transfer of the network\'s own currency')];
@@ -116,6 +153,8 @@ function functionRows(leg: KernelIntentLeg, call: KernelCall, registry: TokenReg
   }
   const token = !self && isFlaggedCall(call.data) ? tokenCallRows(leg, call, registry) : null;
   if (token !== null) return token;
+  const anchored = self ? null : anchoredHash(call.data);
+  if (anchored !== null) return anchorRows(leg, call, anchored, bank);
   const known = (self ? SELF_CALLS : KNOWN_CALLS).get(call.data.slice(2, 10));
   const args = known === undefined ? null : argumentRows(known.args, call.data, at);
   if (known !== undefined && args !== null) return [loud('Function', `${known.signature}: ${known.says}`), ...args];
@@ -127,12 +166,12 @@ function native(chainId: bigint, value: bigint): string {
   return c ? `${formatUnitsExact(value.toString(), c.nativeDecimals)} ${c.nativeSymbol} (${value} base units)` : `${value} base units of the network's own currency`;
 }
 
-function callPart(leg: KernelIntentLeg, call: KernelCall, i: number, n: number, registry: TokenRegistry): KernelPart {
+function callPart(leg: KernelIntentLeg, call: KernelCall, i: number, n: number, registry: TokenRegistry, bank: BankPayments): KernelPart {
   return {
     title: `Call ${i + 1} of ${n}`,
     rows: [
       row('Contract or account called', call.target === leg.kernel ? `${call.target} (this account itself)` : call.target),
-      ...functionRows(leg, call, registry),
+      ...functionRows(leg, call, registry, bank),
       row('Value sent', native(leg.chainId, call.value)),
       row('Raw data', call.data === '0x' ? '0x (empty)' : call.data),
       row('Least gas for the call', `${call.minGas}${call.minGas === 0n ? ' (no floor is set)' : ''}`),
@@ -228,12 +267,12 @@ function midnightPaymentRows(chainId: bigint, p: KernelMidnightPayment): KernelR
   ];
 }
 
-function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry, release: KernelReleaseList | null): KernelLegView {
+function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry, release: KernelReleaseList | null, bank: BankPayments): KernelLegView {
   const control = leg.kind === 2;
   const midnight = leg.midnight;
   const changes = midnight?.kind === 2 ? midnight.ops.length : (leg.ops?.length ?? 0);
   const salt = midnight?.kind === 2 ? midnight.salt : leg.salt;
-  const parts = midnight ? midnightParts(leg, release) : control ? leg.ops!.map((o, k) => opPart(o, k, changes, leg.chainId, release)) : leg.calls!.map((c, k) => callPart(leg, c, k, leg.calls!.length, registry));
+  const parts = midnight ? midnightParts(leg, release) : control ? leg.ops!.map((o, k) => opPart(o, k, changes, leg.chainId, release)) : leg.calls!.map((c, k) => callPart(leg, c, k, leg.calls!.length, registry, bank));
   const failure = control ? 'All changes are made, or none.' : midnight ? 'The payment is made whole or not at all.' : 'All calls run, or none: when one fails the leg is undone.';
   return {
     title: `Leg ${i + 1} of ${n}: ${control ? 'change of control' : 'payment'} on ${chainName(leg.chainId)}`,
@@ -265,9 +304,9 @@ function homeRows(release: KernelReleaseList | null, principal: string): KernelR
  * word. Which of it is held against something is said beside it, so that nobody takes the rest for checked.
  */
 function claimRows(claims: KernelClaims): KernelRow[] {
-  const { grant, subject, mandate, policyHash } = claims;
+  const { grant, subject, mandate, policyHash, exception } = claims;
   const compared = [...(grant ? ['the Grant'] : []), ...(subject ? ['the address and the type of the subject'] : [])].join(' and ');
-  const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : [])];
+  const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : []), ...(exception ? ['whether the exception was ever signed'] : [])];
   return [
     row('Claims (written by the sender)', claimsWords(claims).join(' ')),
     ...(compared === '' ? [] : [row('Compared with Accumulate', `${compared}, by a seat that binds its decisions to a Grant: when they are not the ones it finds itself, it does not approve. A seat without that compares nothing`)]),
@@ -276,8 +315,8 @@ function claimRows(claims: KernelClaims): KernelRow[] {
 }
 
 /** The view of an intent that was read. `release`: the seat's list, for what it says of the verifiers of a change of control. */
-export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, registry: TokenRegistry, release: KernelReleaseList | null = null): KernelView {
-  const { intent, order, claims, txHash } = reading;
+export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, registry: TokenRegistry, release: KernelReleaseList | null = null, bank: BankPayments = NO_BANK): KernelView {
+  const { intent, order, claims, approvers, txHash } = reading;
   const n = intent.legs.length;
   const networks = [...new Set(intent.legs.map((l) => chainName(l.chainId)))].join(', ');
   const { principal, initiator, memo, metadata } = intent.header as { principal: string; initiator?: string; memo: string; metadata?: string };
@@ -287,6 +326,7 @@ export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, r
       row('Kind', intent.kind === 'control' ? 'CONTROL (kind 2)' : 'EXECUTE (kind 1)'),
       row('Data account it is written to', principal),
       ...(intent.kind === 'control' ? homeRows(release, principal) : []),
+      ...approvers.map((a, i) => loud(`Also has to be approved by${approvers.length === 1 ? '' : ` (${i + 1} of ${approvers.length})`}`, `${plainText(a)} (named in this transaction, beside the key books of the account: without its approval nothing of it runs)`)),
       row('Order between legs', order !== null ? describeKernelOrder(order, intent.legs.map((l) => chainName(l.chainId))) : n === 1 ? 'one leg, so there is no order' : 'none: each leg runs on its own, in any order, and one that fails stops no other'),
       row('Declared effects', 'No effect declared: nothing checks afterwards that this did what was meant'),
       row('Transaction signed', txHash),
@@ -298,7 +338,7 @@ export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, r
       row('Account id', intent.accountId),
       row('Entry hash', intent.entryHash),
     ],
-    legs: intent.legs.map((l, i) => legView(l, i, n, registry, release)),
+    legs: intent.legs.map((l, i) => legView(l, i, n, registry, release, bank)),
   };
 }
 

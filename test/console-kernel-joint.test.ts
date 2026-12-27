@@ -79,6 +79,7 @@ const FORMS: Array<[string, RawTx]> = [
   ['a change of control', tx([CONTROL], MEMO)],
   ['Midnight, unshielded', tx([MIDNIGHT(false)], MEMO)],
   ['Midnight, shielded', tx([MIDNIGHT(true)], MEMO)],
+  ['further approvers, behind every other field', tx([PAY, PAY2], { ...MEMO, initiator: 'a1'.repeat(32), metadata: kernelOrderMetadata('stop').replace(/^0x/, ''), authorities: ['acc://fic-other.acme/book', `acc://${'b'.repeat(300)}.acme/book`] })],
 ];
 
 describe('the Console reads what the signer sends', () => {
@@ -111,6 +112,15 @@ describe('the Console reads what the signer sends', () => {
       String(NOW_S - 60), String(NOW_S + 3600), String(NOW_S + 9000), kernelKeccak(PAY.payload), a20('20'), a20('31'), a20('30'), '1500000 base units', '(77 base units)', '(88 base units)',
       transfer, '54321', 'a call that answers false undoes this leg', 'a call that answers false counts as done',
     ]) expect(text, v).toContain(v);
+  });
+  it('the further approvers are named by both, the same ones in the same order (T-362)', async () => {
+    const r = await asked(FORMS.at(-1)![1]);
+    const named = ['acc://fic-other.acme/book', `acc://${'b'.repeat(300)}.acme/book`];
+    expect(readKernelRequest(r)).toMatchObject({ approvers: named });
+    for (const n of named) expect(shown(r)).toContain(n);
+    const lines = r.display!.filter(([l]) => l.startsWith('Also has to be approved by'));
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toEqual(['Also has to be approved by (1 of 2)', named[0]]);
   });
   it('every field of a change of control is on the screen', async () => {
     const text = shown(await asked(FORMS[8]![1]));
@@ -161,7 +171,7 @@ describe('both refuse the same', () => {
     let n = 0;
     const otherName: string[][] = [];
     for (const [name, rule, t] of undecodable()) {
-      // three of them no node can hold under a hash of their own (VR C11 T-10), and one has an item of 64 bytes, a hash with two readings: the signer asks nothing about those
+      // four of them (one names a further approver without acc://, which the encoder writes before it) no node can hold under a hash of their own (VR C11 T-10), and one has an item of 64 bytes, a hash with two readings: the signer asks nothing about those
       const { request } = await decide(t, { decision: 'pending' }).catch(() => ({ request: undefined }));
       if (request === undefined) continue;
       const c = readKernelRequest(wire(request)) as { state: string; code: string; rule?: string };
@@ -169,7 +179,7 @@ describe('both refuse the same', () => {
       if (c.rule !== rule) otherName.push([name, rule, String(c.rule)]);
       n++;
     }
-    expect(n).toBe(undecodable().length - 4);
+    expect(n).toBe(undecodable().length - 5);
     // the one rule the two readers name differently: the signer looks for the magic before the size of item 0
     expect(otherName).toEqual([['the index in second place', 'magic', 'length']]);
   });

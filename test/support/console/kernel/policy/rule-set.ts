@@ -105,6 +105,9 @@ export const PREDICATE_NAMES = [
   // VR C11 (T-131). What this console read in the transaction itself: a payment of a kernel account, or a change of who controls one.
   // An `approve` rule covers a kernel payment only when it names it here.
   'kernel',
+  // VR T-362. Whether the header of that kernel intent names further key books that must approve this one payment.
+  // An `approve` rule covers such a payment only when it says `furtherApprovers: true`.
+  'furtherApprovers',
 ] as const;
 
 export type PredicateName = (typeof PREDICATE_NAMES)[number];
@@ -177,6 +180,8 @@ export interface When {
   readonly bodyType?: string;
   /** VR C11. `payment`: the transaction is a payment of a kernel account; `control`: it changes who controls one. */
   readonly kernel?: KernelRuleKind;
+  /** VR T-362. Whether a kernel intent names further key books that must approve it too. No kernel intent matches neither value. */
+  readonly furtherApprovers?: boolean;
   readonly calldata?: 'present' | 'absent';
   /** Phase 6. `PolicyRequest.selfCall`. Absent on the wire → unknown. */
   readonly selfCall?: boolean;
@@ -470,6 +475,7 @@ const whenSchema = z
     /* ── EWA-3 ───────────────────────────────────────────────────────────────────────────────── */
     issuanceDeclared: z.boolean({ invalid_type_error: 'must be true or false' }).optional(),
     kernel: z.enum(KERNEL_RULE_KINDS, { errorMap: () => ({ message: `must be one of ${KERNEL_RULE_KINDS.join(', ')}` }) }).optional(),
+    furtherApprovers: z.boolean({ invalid_type_error: 'must be true or false' }).optional(),
     transactionDeclared: z.enum(TRANSACTION_DECLARATION_KINDS, { errorMap: () => ({ message: `must be one of ${TRANSACTION_DECLARATION_KINDS.join(', ')}` }) }).optional(),
   })
   .strict()

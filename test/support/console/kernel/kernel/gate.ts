@@ -22,6 +22,8 @@ export interface KernelContext {
   registry: TokenRegistry;
   /** the seat's bank-payment anchors, `chainId:address` (anchors.ts) */
   anchors?: ReadonlySet<string>;
+  /** the instructions declared to this seat that the request anchors, by their hash: what a bank payment pays (ReviewStore.kernelInstructions) */
+  instructions?: ReadonlyMap<string, unknown>;
   /** the seat approves only calls that it understands (SEAT_DECODED_REVIEW=required without SEAT_ALLOW_RAW): see `unlistedCall` */
   understoodOnly?: boolean;
   /** the released verifiers; null when the seat has no list */
@@ -75,7 +77,7 @@ export function kernelScreen(request: PolicyRequest, ctx: KernelContext, nowMs: 
   const reading = readKernelRequest(request);
   if (reading.state === 'none') return undefined;
   const refusal = kernelRefusalAt(reading, ctx, nowMs);
-  const view = reading.state === 'read' ? kernelView(reading, ctx.registry, ctx.release) : null;
+  const view = reading.state === 'read' ? kernelView(reading, ctx.registry, ctx.release, { anchors: ctx.anchors ?? new Set(), instructions: ctx.instructions ?? new Map() }) : null;
   const unread = reading.state === 'unreadable' ? reading : null;
   return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view), signerLines: signerLines(request) };
 }
