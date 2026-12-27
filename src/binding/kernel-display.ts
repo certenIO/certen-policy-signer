@@ -68,8 +68,10 @@ function besidePairs(rawTransaction: unknown): DisplayPair[] {
   const claims = readClaims(read.ok ? read.metadata : undefined);
   if (claims.state === 'claims') {
     out.push(['Claims (of the sender; the account does not check them)', claimsWords(claims.claims).join(' ')]);
-    const { subject, mandate, policyHash } = claims.claims;
-    const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : [])];
+    const { grant, subject, mandate, policyHash, exception } = claims.claims;
+    // Only verifyBinding compares them. The same words at every seat: a stored display is held to a fresh one (showsKernelIntent) in places that know no seat.
+    if (grant) out.push([`The Grant${subject ? ' and the subject' : ''} of these claims`, 'compared only at a seat with bound decisions; at any other seat nobody compared them']);
+    const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : []), ...(exception ? ['whether the exception was ever signed'] : [])];
     if (not.length > 0) out.push(['Not compared with anything by this signer', not.join(', ')]);
   }
   else if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);

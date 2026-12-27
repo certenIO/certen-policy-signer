@@ -14,7 +14,7 @@ Anything in that list appears here with a migration note before it ships in a re
 - **What a kernel payment claims (VF-26).** A payment from a kernel account can say in its header under which Grant, for which subject, by which mandate and after which policy it is made. The display and the policy request say it in
   words. An approval is withheld when the claims cannot be read (`kernel_claims_not_understood`, machine votes and officer intake), and, at a seat with bound decisions, when they name another Grant or subject than the one that the
   signer finds for the account itself (`grant_unverified`, `claimed_grant_differs` or `claimed_subject_differs`). A payment without claims is judged as before. A reject is never withheld for it. The type of the subject has to be that of the Grant too. The mandate,
-  the policy hash and the subject's key book and reference are shown and not compared, and the display says so.
+  the policy hash and the subject's key book and reference are shown and not compared, and the display says so. It also says that the Grant and the subject are compared only at a seat with bound decisions.
   A payment whose legs run in an order can carry claims too (`certen-order/1;on-failure=stop;certen-claims/1;{...}`): both are shown and both are judged. Any other text that begins with `certen-order` is refused as before.
 
 ### Added (VR T-217, a kernel payment at a seat that requires bound decisions)

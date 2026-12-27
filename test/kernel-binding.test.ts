@@ -154,7 +154,13 @@ describe('what the seat signs', () => {
       const { body } = vector('transfer').transaction;
       const shown = kernelDisplay({ header: { principal: ACCOUNT, ...claim(c) }, body })!;
       expect(shown).toContainEqual(['Not compared with anything by this signer', 'the key book of the subject, the reference of the subject']);
-      expect(kernelDisplay({ header: { principal: ACCOUNT, ...claim(true_) }, body })!.map((p) => p[0])).not.toContain('Not compared with anything by this signer');
+      const plain = kernelDisplay({ header: { principal: ACCOUNT, ...claim(true_) }, body })!;
+      expect(plain.map((p) => p[0])).not.toContain('Not compared with anything by this signer');
+      // A seat without bound decisions compares nothing at all, and nobody is to think that it did.
+      const only = 'compared only at a seat with bound decisions; at any other seat nobody compared them';
+      expect(plain).toContainEqual(['The Grant and the subject of these claims', only]);
+      expect(kernelDisplay({ header: { principal: ACCOUNT, ...claim({ grant: true_.grant!, exception: true }) }, body })).toEqual(expect.arrayContaining([
+        ['The Grant of these claims', only], ['Not compared with anything by this signer', 'whether the exception was ever signed']]));
     });
     it('no approval of claims that cannot be read', async () => {
       expect(await decided('transfer', { metadata: Buffer.from(`${CLAIMS_PREFIX}{}`).toString('hex') })).toBe('awaiting_policy binding: grant_unverified');
