@@ -12,7 +12,7 @@ import type { DisplayPair } from '../display.js';
 import { claimsWords, readClaims } from './claims.js';
 import { SELECTOR_MINT, SELECTOR_SET_HOLDER_STATUS, HOLDER_STATUS_NAMES } from '../core/calldata.js';
 import { isFlaggedCall, readFlaggedCall } from './kernel-actions.js';
-import { readKernelIntent, type KernelLeg } from './kernel-entry.js';
+import { kernelApprovers, readKernelIntent, type KernelLeg } from './kernel-entry.js';
 import { readHeaderMetadata } from './leg-order.js';
 import { isMidnightChain, midnightName, readMidnightPayload } from './kernel-midnight.js';
 
@@ -64,6 +64,9 @@ function besidePairs(rawTransaction: unknown): DisplayPair[] {
   const text = (v: unknown): string => (typeof v === 'string' ? v : JSON.stringify(v));
   const hex = (v: unknown): string => { const h = text(v).replace(/^0x/i, '').toLowerCase(); return /^(?:[0-9a-f]{2})+$/.test(h) ? bytesText(h) : `not readable as bytes: ${senderText(text(v))}`; };
   const out: DisplayPair[] = [];
+  // the further key books that this one payment waits for, beside those of the account itself
+  const approvers = kernelApprovers(rawTransaction);
+  for (const [i, a] of approvers.entries()) out.push([`Also has to be approved by${approvers.length === 1 ? '' : ` (${i + 1} of ${approvers.length})`}`, senderText(a)]);
   if (given(header['memo'])) out.push(['Memo (written by the sender)', senderText(text(header['memo']))]);
   if (given(header['initiator'])) out.push(['Signing began with (initiator)', hex(header['initiator'])]);
   const read = readHeaderMetadata(rawTransaction);

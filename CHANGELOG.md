@@ -11,6 +11,10 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **Further approvers of a kernel payment (T-362).** The transaction header can name key books that must approve this one payment beside those of the account (field 7, `authorities`). Such a payment was refused by name
+  (`kernel_intent_undecodable`, rule `header_field`); it is now read, and the display says of each "Also has to be approved by". 1 to 16 entries that begin with `acc://`, each at most 1,024 bytes; anything else is refused as rule `approvers`.
+  A header of exactly 64 bytes is refused as rule `header_64_bytes`: the network runs no such transaction.
+  Migration: an engine that approves kernel payments on its own must read `header.authorities` and decide what it means. The approval console asks a person unless a rule names such payments. Upgrade the console with this version: an older one refuses them.
 - **What a kernel payment claims (VF-26).** A payment from a kernel account can say in its header under which Grant, for which subject, by which mandate and after which policy it is made. The display and the policy request say it in
   words. An approval is withheld when the claims cannot be read (`kernel_claims_not_understood`, machine votes and officer intake), and, at a seat with bound decisions, when they name another Grant or subject than the one that the
   signer finds for the account itself (`grant_unverified`, `claimed_grant_differs` or `claimed_subject_differs`). A payment without claims is judged as before. A reject is never withheld for it. The type of the subject has to be that of the Grant too. The mandate,

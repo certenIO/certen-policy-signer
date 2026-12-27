@@ -21,7 +21,7 @@ const ZERO_WORD = '0'.repeat(64);
 export interface KernelLeg { chainId: bigint; kernel: string; kind: 'execute' | 'control'; payloadHash: string; notBefore: bigint; notAfter: bigint; epoch: string; afterTx: string }
 
 export type KernelRule =
-  | 'body_type' | 'body_field' | 'header_field' | 'principal' | 'entry_type' | 'item_hex' | 'item_64_bytes' | 'item_count' | 'payload_hash' | 'payload'
+  | 'body_type' | 'body_field' | 'header_field' | 'approvers' | 'header_64_bytes' | 'principal' | 'entry_type' | 'item_hex' | 'item_64_bytes' | 'item_count' | 'payload_hash' | 'payload'
   | 'control_op' | 'payment_never_runs' | 'length' | 'magic' | 'version' | 'count' | 'chain_id_zero' | 'kernel_zero' | 'kernel_high_bits' | 'kind' | 'not_after_u64' | 'window_order'
   | 'window_too_long' | 'duplicate_pair' | 'control_not_alone';
 
@@ -130,9 +130,41 @@ function isKernelUrl(url: unknown): url is string {
   return /^acc:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?:\/(?!\.+(?:\/|$))[a-z0-9\-._~$&+=:@]+)+$/.test(url);
 }
 
-/** Header fields a kernel intent may carry (D-2). Any other one means the transaction has no leaf, so approving it can only mislead. */
-const HEADER_FIELDS = new Set(['principal', 'initiator', 'memo', 'metadata']);
+/** Header fields a kernel intent may carry (D-2, and field 7 by light client STATEMENTS 20.4). Any other one means the transaction has no leaf, so approving it can only mislead. */
+const HEADER_FIELDS = new Set(['principal', 'initiator', 'memo', 'metadata', 'authorities']);
+const MAX_APPROVERS = 16;
+const MAX_APPROVER_BYTES = 1024;
 const isPresent = (v: unknown): boolean => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && v.length === 0);
+
+/** The further approvers a header names (field 7): what they are, or what is wrong with them. The rules of STATEMENTS 20.4; nothing else about an entry is judged there or here. */
+export function headerApprovers(header: Record<string, unknown>): { ok: true; approvers: string[] } | { ok: false; detail: string } {
+  const v = header['authorities'];
+  if (v === undefined || v === null) return { ok: true, approvers: [] };
+  if (!Array.isArray(v)) return { ok: false, detail: 'the further approvers are not a list' };
+  if (v.length > MAX_APPROVERS) return { ok: false, detail: `${v.length} further approvers, more than ${MAX_APPROVERS}` };
+  for (const [i, x] of v.entries()) {
+    if (typeof x !== 'string' || !/^acc:\/\//i.test(x)) return { ok: false, detail: `further approver ${i + 1} is no address of Accumulate (acc://)` };
+    if (Buffer.byteLength(x, 'utf8') > MAX_APPROVER_BYTES) return { ok: false, detail: `further approver ${i + 1} is longer than ${MAX_APPROVER_BYTES} bytes` };
+  }
+  return { ok: true, approvers: v as string[] };
+}
+
+/** How many bytes Accumulate encodes a header with these fields to: a field number, a length and the value, empty ones left out. */
+export function headerFieldsBytes(header: Record<string, unknown>): number {
+  const text = (v: unknown): number => (typeof v === 'string' ? Buffer.byteLength(v, 'utf8') : 0);
+  const hexBytes = (v: unknown): number => (typeof v === 'string' ? bare(v).length / 2 : 0);
+  const field = (n: number): number => (n === 0 ? 0 : 1 + (n < 0x80 ? 1 : n < 0x4000 ? 2 : 3) + n);
+  const initiator = typeof header['initiator'] === 'string' && /[1-9a-f]/.test(bare(header['initiator'])) ? 33 : 0;
+  const approvers = Array.isArray(header['authorities']) ? header['authorities'] : [];
+  return field(text(header['principal'])) + initiator + field(text(header['memo'])) + field(hexBytes(header['metadata'])) + approvers.reduce((n: number, a) => n + field(text(a)), 0);
+}
+
+/** The further approvers of a transaction whose kernel intent was read; none for any other. */
+export function kernelApprovers(rawTransaction: unknown): string[] {
+  const header = isObj(rawTransaction) ? rawTransaction['header'] : undefined;
+  const read = isObj(header) ? headerApprovers(header) : undefined;
+  return read?.ok ? read.approvers : [];
+}
 
 /** The kernel intent of this transaction; a named refusal for anything that carries the magic and is not one; undefined when nothing carries the magic. */
 export function readKernelIntent(rawTransaction: unknown): KernelReading | undefined {
@@ -147,7 +179,11 @@ export function readKernelIntent(rawTransaction: unknown): KernelReading | undef
   const header = isObj(rawTransaction) && isObj(rawTransaction['header']) ? rawTransaction['header'] : {};
   const extra = Object.keys(header).filter((k) => !HEADER_FIELDS.has(k) && isPresent(header[k]));
   if (extra.length > 0) return refuse('header_field', `a kernel intent's header carries no ${extra.join(', ')} (D-2)`);
+  const approvers = headerApprovers(header);
+  if (!approvers.ok) return refuse('approvers', approvers.detail);
   if (!isKernelUrl(header['principal'])) return refuse('principal', 'the principal is not a kernel account URL (K-1.1)');
+  // from KourouPatch1 on the network runs no transaction with such a header, and no proof is made for one (B-3.9)
+  if (headerFieldsBytes(header) === 64) return refuse('header_64_bytes', 'the header is exactly 64 bytes, and such a transaction never runs');
 
   const items: string[] = [];
   for (const [i, x] of data.entries()) {

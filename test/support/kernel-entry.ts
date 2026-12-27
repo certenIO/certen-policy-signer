@@ -95,6 +95,7 @@ export function undecodable(): Array<[name: string, rule: string, tx: RawTx]> {
     ['a principal outside the kernel URL grammar', 'principal', writeOf(good, 'acc://Fic-Harbor.acme/kernel')],
     ['a header that expires', 'header_field', writeOf(good, KERNEL_ACCOUNT, { expire: { atTime: '2027-02-01T00:00:00Z' } })],
     ['a header that holds the transaction', 'header_field', writeOf(good, KERNEL_ACCOUNT, { holdUntil: { minorBlock: 5 } })],
-    ['a header with extra authorities', 'header_field', writeOf(good, KERNEL_ACCOUNT, { authorities: ['acc://fic-other.acme/book'] })],
+    ['a header with a further approver that is no address of Accumulate', 'approvers', writeOf(good, KERNEL_ACCOUNT, { authorities: ['fic-other.acme/book'] })],
+    ['a header with 17 further approvers', 'approvers', writeOf(good, KERNEL_ACCOUNT, { authorities: Array(17).fill('acc://fic-other.acme/book') })],
   ];
 }

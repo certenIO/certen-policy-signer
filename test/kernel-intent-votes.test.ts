@@ -75,7 +75,7 @@ async function expectRefused(tx: RawTx, p: Policy, lastError: string, status: st
 }
 
 /**
- * VR C11 T-10: the body hash is checked straight after the read, before anything else reads the body. These three bodies cannot be shown to be the
+ * VR C11 T-10: the body hash is checked straight after the read, before anything else reads the body. These bodies cannot be shown to be the
  * transaction the hash names (the encoder reads 'zz' and an odd digit as other bytes, and knows no `batch` body), so they get the hash check's name
  * and no other verdict. Every other undecodable intent is a transaction under its own hash and keeps kernel_intent_undecodable.
  */
@@ -84,6 +84,7 @@ const HASH_CHECK_NAME: Record<string, string> = {
   'an index of odd hex length': 'transaction_body_not_canonical',
   'an item of exactly 64 bytes': 'transaction_body_not_canonical', // its hash is also the hash of other items
   'a batch of transactions with the payment inside': 'transaction_hash_unverifiable',
+  'a header with a further approver that is no address of Accumulate': 'transaction_body_not_canonical', // the encoder writes acc:// before it
 };
 
 describe('C01-A9: an undecodable kernel intent is never approved', () => {
