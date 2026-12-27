@@ -66,7 +66,12 @@ function besidePairs(rawTransaction: unknown): DisplayPair[] {
   if (given(header['initiator'])) out.push(['Signing began with (initiator)', hex(header['initiator'])]);
   const read = readHeaderMetadata(rawTransaction);
   const claims = readClaims(read.ok ? read.metadata : undefined);
-  if (claims.state === 'claims') out.push(['Claims (of the sender; the account does not check them)', claimsWords(claims.claims).join(' ')]);
+  if (claims.state === 'claims') {
+    out.push(['Claims (of the sender; the account does not check them)', claimsWords(claims.claims).join(' ')]);
+    const { subject, mandate, policyHash } = claims.claims;
+    const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : [])];
+    if (not.length > 0) out.push(['Not compared with anything by this signer', not.join(', ')]);
+  }
   else if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
   if (body['writeToState']) out.push(['Also kept as the account\'s state', 'yes']);
   return out;

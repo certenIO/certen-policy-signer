@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
 import { CLAIMS_PREFIX, claimsMetadata, type KernelClaims } from '../src/binding/claims.js';
 import { chooseKernelGrant, type KernelAction } from '../src/binding/kernel-actions.js';
 import { kernelRequestOf } from '../src/binding/kernel-request.js';
@@ -137,6 +138,7 @@ describe('what the seat signs', () => {
     it.each<[string, KernelClaims, string]>([
       ['another version', { grant: { ...true_.grant!, version: 2 } }, 'grant_unverified'], ['another hash', { grant: { ...true_.grant!, grantHash: '0x' + '0a'.repeat(32) } }, 'grant_unverified'],
       ['another grantor', { grant: { ...true_.grant!, grantor: 'acc://stranger.acme' } }, 'grant_unverified'], ['another subject', { ...true_, subject: { ...true_.subject!, adi: 'acc://stranger.acme' } }, 'grant_unverified'],
+      ['another type of the subject', { ...true_, subject: { ...true_.subject!, type: true_.subject!.type === 'agent' ? 'merchant' : 'agent' } }, 'grant_unverified'],
     ])('no approval beside a false claim: %s; a refusal is still taken', async (_n, c, want) => {
       expect(await decided('transfer', claim(c))).toContain(want);
       expect(await decided('transfer', { ...claim(c), verb: 'deny' })).toBe(await decided('transfer', { verb: 'deny' }));
@@ -145,6 +147,14 @@ describe('what the seat signs', () => {
       const none = { grants: [], grantHash: null, rules: { requireGrant: false } };
       expect(await decided('transfer', none)).toBe('signed');
       expect(await decided('transfer', { ...none, ...claim(true_) })).toContain('grant_unverified');
+    });
+    it('the reference and the key book of the subject are said not to be compared', async () => {
+      const c = { ...true_, subject: { ...true_.subject!, keyBook: `${true_.subject!.adi}/book`, id: 'approved by harbor treasury' } };
+      expect(await decided('transfer', claim(c))).toBe('signed');
+      const { body } = vector('transfer').transaction;
+      const shown = kernelDisplay({ header: { principal: ACCOUNT, ...claim(c) }, body })!;
+      expect(shown).toContainEqual(['Not compared with anything by this signer', 'the key book of the subject, the reference of the subject']);
+      expect(kernelDisplay({ header: { principal: ACCOUNT, ...claim(true_) }, body })!.map((p) => p[0])).not.toContain('Not compared with anything by this signer');
     });
     it('no approval of claims that cannot be read', async () => {
       expect(await decided('transfer', { metadata: Buffer.from(`${CLAIMS_PREFIX}{}`).toString('hex') })).toBe('awaiting_policy binding: grant_unverified');

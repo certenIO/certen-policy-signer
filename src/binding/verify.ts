@@ -212,6 +212,12 @@ export async function verifyBinding(a: {
     }
   }
 
+  // VF-26: the type that the payment gives its subject has to be the one in the Grant that was just read; without a head the core refuses below
+  const said = kernel?.ok && !control && reply['decision'] !== 'deny' ? readClaims((tx.rawTransaction as { header?: { metadata?: unknown } }).header?.metadata) : null;
+  if (said?.state === 'claims' && said.claims.subject && head !== null && said.claims.subject.type !== head.subject.type) {
+    return refuse(rfacts, 'grant_unverified', `claimed_subject_differs the payment calls ${said.claims.subject.adi} ${said.claims.subject.type}, the Grant ${head.subject.type}`);
+  }
+
   const base: Omit<BindingState, 'consumed'> = {
     // VR T-217: no Grant can name a change of who controls the account (DE-114), and it is no call that nobody understands: people read it and decide it
     requireGrant: rules.requireGrant && !control,
