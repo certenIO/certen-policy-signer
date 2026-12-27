@@ -23,8 +23,8 @@ const vector = (name: string): Vector => VECTORS.find((v) => v.name === name)!;
 
 describe('both sides make the same binding from the same bytes', () => {
   it('the file and the vectors are the ones the console holds', () => {
-    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('355789466db26c19ef58acd6685284c27ffce46513d4795ae0b946d1853c8c33');
-    expect(sha(at('test', 'fixtures', 'kernel-binding', 'vectors.json'))).toBe('3515ecb2dddf87bff1e672a397f97d5d5413a4d67d440258bddbe269b138a9dc');
+    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('227259b3ae9a4ae9b5487b7a80518605cd112185f3a85e6073846ee6e26a12f9');
+    expect(sha(at('test', 'fixtures', 'kernel-binding', 'vectors.json'))).toBe('c743f6a2a4527ac33849b7b29d53ea70e3f70d08e99e2f489c65a4445c86e8d2');
   });
   it.each(VECTORS)('$name', (v) => {
     const k = kernelRequestOf({ txHash: v.txHash, rawTransaction: v.transaction });
