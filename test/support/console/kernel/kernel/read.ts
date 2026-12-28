@@ -43,7 +43,9 @@ export type KernelReading =
   | ({ state: 'unreadable'; about: 'kernel' | 'data_write'; sent: boolean; oldSigner: boolean } & KernelRefusal)
   | { state: 'read'; txHash: string; intent: KernelIntent; order: KernelLegOrder | null; claims: KernelClaims | null;
     /** the further key books that the header names: each must approve this one payment too (field 7, VR T-362) */
-    approvers: readonly string[] };
+    approvers: readonly string[];
+    /** the verifiers the account has now, as the signer read them from the kernel itself (`kernelNow`, T-408); null when it did not say, or said it of another account */
+    now: readonly string[] | null };
 
 const MAGIC_HEX = Buffer.from(KERNEL_INDEX_MAGIC, 'ascii').toString('hex');
 /** The declaration of effects (DESIGN section 7) has no frozen format yet: a batch that carries one says something this console cannot read. */
@@ -105,6 +107,15 @@ function headerBytes(fields: Parameters<typeof encodeKernelHeader>[0], approvers
     const b = Buffer.from(a, 'utf8');
     return Buffer.concat([Buffer.from(b.length < 0x80 ? [7, b.length] : [7, (b.length & 0x7f) | 0x80, b.length >> 7]), b]);
   })]);
+}
+
+/** Said by the signer and not by the transaction, so it is taken only for the very kernel that the change is about, and only when all of it reads as addresses. */
+function verifiersNow(request: PolicyRequest, intent: KernelIntent): readonly string[] | null {
+  const said = (request as { kernelNow?: unknown }).kernelNow;
+  const [leg] = intent.legs;
+  if (intent.kind !== 'control' || leg === undefined || leg.midnight || !isObj(said) || said['chainId'] !== String(leg.chainId) || typeof said['kernel'] !== 'string' || said['kernel'].toLowerCase() !== leg.kernel) return null;
+  const v = said['verifiers'];
+  return Array.isArray(v) && v.length > 0 && v.length <= 4 && v.every((a) => typeof a === 'string' && /^0x[0-9a-f]{40}$/i.test(a)) ? (v as string[]).map((a) => a.toLowerCase()) : null;
 }
 
 function read(request: PolicyRequest): KernelReading {
@@ -204,7 +215,7 @@ function read(request: PolicyRequest): KernelReading {
   // T-340: what a payment says of its Grant and subject. A text that begins so and cannot be read is never "no claims".
   const said = readClaims(fields.metadata);
   if (said.state === 'unreadable') return no('kernel_claims_not_understood', said.why);
-  return { state: 'read', txHash: want, intent, order, claims: said.state === 'claims' ? said.claims : null, approvers: named.approvers };
+  return { state: 'read', txHash: want, intent, order, claims: said.state === 'claims' ? said.claims : null, approvers: named.approvers, now: verifiersNow(request, intent) };
 }
 
 export function readKernelRequest(request: PolicyRequest): KernelReading {
@@ -237,7 +248,7 @@ export function kernelRefusal(reading: KernelReading, nowMs: number, release: Ke
         ...(leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => (o.kind === 1 ? { op: 'add' as const, address: o.addr, codeHash: o.codeHash } : { op: 'remove' as const, address: o.addr })),
         ...(leg.midnight?.kind === 2 ? leg.midnight.ops.map((o) => ({ op: o.op, address: o.id })) : []),
       ];
-      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops });
+      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops, now: reading.now });
       if (bad !== null) return bad;
       for (const o of (leg.ops ?? []).filter((x) => x.kind === 3)) {
         const helper = helperRefusal(release, leg.chainId, { address: o.addr, codeHash: o.codeHash });

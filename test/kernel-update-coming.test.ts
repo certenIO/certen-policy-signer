@@ -14,7 +14,9 @@ import { KernelControlCheck, buildKernelControl, readKernelReleaseList } from '.
 import { loadKernelReleaseList } from '../src/config.js';
 import { MemoryStore } from '../src/store/store.js';
 import type { PolicyRequest } from '../src/types.js';
-import { decide } from './support/decision-rig.js';
+import { decide, wire } from './support/decision-rig.js';
+import { kernelScreen } from './support/console/kernel/kernel/gate.js';
+import { kernelReleaseFromEnv } from './support/console/kernel/kernel/release.js';
 import { KERNEL_A, KERNEL_FIXTURES, NOW_S, kernelTx, word } from './support/kernel-entry.js';
 
 const FILE = readFileSync(join(KERNEL_FIXTURES, 'update-coming.json'));
@@ -68,6 +70,17 @@ describe('the cases of the SDK, the console and the signer', () => {
     const r = await decide(change(c), { kernelControl: check(listOf(c), c.has ? await node({ has: c.has }) : undefined) });
     const error = { kept: undefined, unprepared: undefined, lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown' }[c.want];
     expect({ votes: r.acc.submissions.length, status: r.out.status, lastError: r.out.lastError }).toEqual(error ? { votes: 0, status: 'rejected', lastError: error } : { votes: 1, status: 'signed', lastError: undefined });
+  });
+});
+
+describe('the console reads what the signer says of the account', () => {
+  it.each(V.cases.filter((c) => c.movingTo === null && c.partition !== null))('$name: $want', async (c) => {
+    const list = { ...listOf(c), routing: { overrides: ['BVN1', 'BVN2'].map((p) => ({ account: `acc://bvn-${p}.acme`, partition: p })), routes: [{ partition: c.partition!.toUpperCase() }] } };
+    const { request } = await decide(change(c), { kernelControl: check(list, c.has ? await node({ has: c.has }) : undefined), decision: 'pending' });
+    const screen = kernelScreen(wire(request), { registry: { schema: 'certen.tokenreg/v1', tokens: [] }, release: kernelReleaseFromEnv({ SEAT_KERNEL_RELEASE_LIST: JSON.stringify(list) }) }, NOW_S * 1000)!;
+    // The console has more rules, and one of them can come first.
+    if (c.want === 'kept' || c.want === 'unprepared') expect(screen.refusal?.code ?? 'ok').not.toMatch(/^update_coming/);
+    else expect([c.want === 'lost' ? 'update_coming' : 'update_coming_unknown', 'control_pair_order']).toContain(screen.refusal?.code);
   });
 });
 

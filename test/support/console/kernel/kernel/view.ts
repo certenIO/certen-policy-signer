@@ -19,7 +19,7 @@ import { describeKernelOrder } from './sdk/kernel/order.js';
 import { KERNEL_ZERO_HASH, type KernelCall, type KernelOp } from './sdk/kernel/wire.js';
 import type { KernelReading } from './read.js';
 import { partitionOf } from './partition.js';
-import { isValidatorVerifier, releasedHelper, releasedRow, type KernelReleaseList } from './release.js';
+import { isValidatorVerifier, leavesForUpdate, releasedHelper, releasedRow, type KernelReleaseList } from './release.js';
 import { plainText } from './plain-text.js';
 import { isFlaggedCall, tokenCallOf } from './token-call.js';
 
@@ -225,11 +225,25 @@ function opPart(op: KernelOp, i: number, n: number, chainId: bigint, release: Ke
 
 const NOTHING_CHANGES = 'nobody is added or removed. Every payment that is signed and not yet run stops being valid, and so does every message the account has approved';
 
-function controlRows(leg: KernelIntentLeg, changes: number): KernelRow[] {
+/** T-408: the set before and after, when the signer said what the kernel answered. It is the signer's word: nothing in the transaction says it. */
+function setRows(leg: KernelIntentLeg, now: readonly string[], account: string, release: KernelReleaseList | null): KernelRow[] {
+  const name = (a: string): string => { const r = release === null ? undefined : releasedRow(release, leg.chainId, { address: a }); return r === undefined ? `${a} (not on the list of released verifiers)` : `${plainText(r.name)} (${a})`; };
+  const ops = (leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => ({ op: o.kind === 1 ? 'add' as const : 'remove' as const, address: o.addr }));
+  const after = new Set(now);
+  for (const o of ops) { if (o.op === 'add') after.add(o.address); else after.delete(o.address); }
+  const left = release === null ? 'kept' : leavesForUpdate(release, { chainId: leg.chainId, account, ops, now });
+  return [
+    row('The verifiers it has now', `${now.map(name).join(', ')}, as the kernel answered the signer of this seat`),
+    row('The verifiers it has after this', after.size === 0 ? 'none' : [...after].map(name).join(', ')),
+    ...(left === 'unprepared' ? [loud('NOT READY FOR THE NEXT RULES OF ACCUMULATE', 'it has no verifier for them, before this change or after it. From KourouPatch1 on it could neither pay nor be changed. The pair for them has to be added before that')] : []),
+  ];
+}
+
+function controlRows(leg: KernelIntentLeg, changes: number, now: readonly string[] | null, account: string, release: KernelReleaseList | null): KernelRow[] {
   const what = leg.midnight ? 'attestors' : 'verifiers';
   return [
     loud('THIS CHANGES WHO CONTROLS THE MONEY', changes === 0 ? NOTHING_CHANGES : `it changes the ${what} this account obeys. ${leg.midnight ? 'Whoever holds enough of the attestors\' keys can move what the account holds, and without them it stands still' : 'A verifier is a contract that decides whether a payment is genuine'}. Every payment signed before and not yet run stops being valid`),
-    row(`The ${what} it has now`, 'not known here: this console reads no network, so it cannot name the set that results'),
+    ...(now !== null ? setRows(leg, now, account, release) : [row(`The ${what} it has now`, 'not known here: this console reads no network, so it cannot name the set that results')]),
   ];
 }
 
@@ -267,7 +281,7 @@ function midnightPaymentRows(chainId: bigint, p: KernelMidnightPayment): KernelR
   ];
 }
 
-function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry, release: KernelReleaseList | null, bank: BankPayments): KernelLegView {
+function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegistry, release: KernelReleaseList | null, bank: BankPayments, account: string, now: readonly string[] | null): KernelLegView {
   const control = leg.kind === 2;
   const midnight = leg.midnight;
   const changes = midnight?.kind === 2 ? midnight.ops.length : (leg.ops?.length ?? 0);
@@ -279,7 +293,7 @@ function legView(leg: KernelIntentLeg, i: number, n: number, registry: TokenRegi
     rows: [
       row('Network', chainName(leg.chainId)),
       row(control ? 'Account changed (kernel)' : 'Paid from (kernel)', midnight ? `${midnight.address} (named ${leg.kernel} in the index)` : leg.kernel),
-      ...(control ? controlRows(leg, changes) : midnight ? [] : totalRows(leg, registry)),
+      ...(control ? controlRows(leg, changes, now, account, release) : midnight ? [] : totalRows(leg, registry)),
       row('Can run from', time(leg.notBefore)),
       row('Deadline', time(leg.notAfter)),
       row('Only after', leg.afterTx === KERNEL_ZERO_HASH ? `nothing: it waits for no earlier payment (${leg.afterTx})` : `the payment of transaction ${leg.afterTx} has run from this same account. If that never runs, this never runs`),
@@ -338,7 +352,7 @@ export function kernelView(reading: Extract<KernelReading, { state: 'read' }>, r
       row('Account id', intent.accountId),
       row('Entry hash', intent.entryHash),
     ],
-    legs: intent.legs.map((l, i) => legView(l, i, n, registry, release, bank)),
+    legs: intent.legs.map((l, i) => legView(l, i, n, registry, release, bank, principal, reading.now)),
   };
 }
 
