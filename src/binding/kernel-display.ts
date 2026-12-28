@@ -3,12 +3,15 @@
  * nothing else, and `summaryHash` commits to it, so a kernel payment that is shown as "Body type: writeData" must not be signed.
  *
  * Built from the bytes the signed hash covers, by this signer's own reader (kernel-entry.ts); no name or number a sender wrote is taken over. One pair per
- * call, because the whole request has a size limit (decision-transaction.ts). Call data that is not one of the three ERC-20 calls is shown in full up to
+ * call, because the whole request has a size limit (decision-transaction.ts). Call data that is none of the ERC-20 calls or the token calls below is shown in full up to
  * SHOWN_BYTES, and above that by its length, its start and its keccak256. Amounts are base units: this signer knows no kernel token's decimals. Pure.
  */
 import { createHash } from 'node:crypto';
 import { keccak256 } from '../core/calldata-keccak.js';
 import type { DisplayPair } from '../display.js';
+import { claimsWords, readClaims } from './claims.js';
+import { SELECTOR_MINT, SELECTOR_SET_HOLDER_STATUS, HOLDER_STATUS_NAMES } from '../core/calldata.js';
+import { isFlaggedCall, readFlaggedCall } from './kernel-actions.js';
 import { readKernelIntent, type KernelLeg } from './kernel-entry.js';
 import { readHeaderMetadata } from './leg-order.js';
 import { isMidnightChain, midnightName, readMidnightPayload } from './kernel-midnight.js';
@@ -53,6 +56,7 @@ function senderText(s: string): string {
 /**
  * What a sender sets beside the legs (gate row 31). It pays nobody, but the signature covers it, so it is shown where there is any: the labels are the
  * Console's. An order between the legs is metadata too and has its own pair (`Order`, src/display.ts).
+ * What a payment claims (VF-26: Grant, subject, mandate, policy) is said in words.
  */
 function besidePairs(rawTransaction: unknown): DisplayPair[] {
   const { header = {}, body } = rawTransaction as { header?: Record<string, unknown>; body: Record<string, unknown> };
@@ -63,12 +67,21 @@ function besidePairs(rawTransaction: unknown): DisplayPair[] {
   if (given(header['memo'])) out.push(['Memo (written by the sender)', senderText(text(header['memo']))]);
   if (given(header['initiator'])) out.push(['Signing began with (initiator)', hex(header['initiator'])]);
   const read = readHeaderMetadata(rawTransaction);
-  if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
+  const claims = readClaims(read.ok ? read.metadata : undefined);
+  if (claims.state === 'claims') {
+    out.push(['Claims (of the sender; the account does not check them)', claimsWords(claims.claims).join(' ')]);
+    const { grant, subject, mandate, policyHash, exception } = claims.claims;
+    // Only verifyBinding compares them. The same words at every seat: a stored display is held to a fresh one (showsKernelIntent) in places that know no seat.
+    if (grant) out.push([`The Grant${subject ? ' and the subject' : ''} of these claims`, 'compared only at a seat with bound decisions; at any other seat nobody compared them']);
+    const not = [...(subject?.keyBook ? ['the key book of the subject'] : []), ...(subject?.id ? ['the reference of the subject'] : []), ...(mandate ? ['the mandate'] : []), ...(policyHash ? ['the policy hash'] : []), ...(exception ? ['whether the exception was ever signed'] : [])];
+    if (not.length > 0) out.push(['Not compared with anything by this signer', not.join(', ')]);
+  }
+  else if (given(header['metadata']) && !(read.ok && read.order)) out.push(['Header metadata', hex(header['metadata'])]);
   if (body['writeToState']) out.push(['Also kept as the account\'s state', 'yes']);
   return out;
 }
 
-function callText(leg: KernelLeg, target: string, data: string, label: Label): string {
+function callText(leg: KernelLeg, target: string, value: bigint, data: string, label: Label): string {
   const on = target === leg.kernel ? `${target} (THIS ACCOUNT ITSELF)` : label(target);
   if (data === '') return `no function, on ${on}`;
   const args = data.slice(8);
@@ -80,6 +93,13 @@ function callText(leg: KernelLeg, target: string, data: string, label: Label): s
     if (selector === 'a9059cbb' && args.length === 128) return `transfer ${num(word(1))} base units of token ${on} to ${at(0)}`;
     if (selector === '095ea7b3' && args.length === 128) return `ALLOWANCE: ${at(0)} may take ${word(1) === UNLIMITED ? 'WITHOUT LIMIT' : `up to ${num(word(1))} base units`} of token ${on} later, without asking again`;
     if (selector === '23b872dd' && args.length === 192 && address(1)) return `transferFrom: move ${num(word(2))} base units of token ${on} from ${at(0)} to ${at(1)}`;
+  }
+  if (target !== leg.kernel && isFlaggedCall('0x' + data)) {
+    // the names say what the function is called; that the contract is a token which means it so, no signer knows (the Console asks its token list)
+    const f = readFlaggedCall(Number(leg.chainId), leg.kernel, { target, value, data: '0x' + data });
+    if (f.ok && selector === SELECTOR_SET_HOLDER_STATUS) return `setHolderStatus: set ${label(f.beneficiary)} to ${f.amount} (${HOLDER_STATUS_NAMES[Number(f.amount)]}) at token ${on}`;
+    if (f.ok && selector === SELECTOR_MINT) return `MINT ${f.amount} new base units of token ${on} to ${label(f.beneficiary)}, reference 0x${word(2)}`;
+    if (f.ok) return `transferWithReference: transfer ${f.amount} base units of token ${on} to ${label(f.beneficiary)}, reference 0x${word(2)}`;
   }
   return `NOT KNOWN to this signer, on ${on}: data ${bytesText(data)}`;
 }
@@ -107,7 +127,7 @@ function evmPairs(leg: KernelLeg, name: string, hex: string, label: Label): Disp
     const data = hex.slice((at + 6) * 64, (at + 6) * 64 + size * 2);
     at += 6 + Math.ceil(size / 32);
     native += value;
-    rows.push([`${name} call ${i + 1} of ${n}`, `${callText(leg, target, data, label)}; sends ${value} base units of the network's own currency${minGas === 0n ? '' : `; at least ${minGas} gas`}${check === 1n ? '; undone when the call answers false' : ''}`]);
+    rows.push([`${name} call ${i + 1} of ${n}`, `${callText(leg, target, value, data, label)}; sends ${value} base units of the network's own currency${minGas === 0n ? '' : `; at least ${minGas} gas`}${check === 1n ? '; undone when the call answers false' : ''}`]);
   }
   out.push([`${name} sends in all`, `${native} base units of the network's own currency, beside the tokens named in its calls`]);
   return [...out, ...rows];

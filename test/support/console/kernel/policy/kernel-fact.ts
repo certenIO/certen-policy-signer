@@ -2,6 +2,8 @@
  * What the service read in the transaction of a request, for the rule set (VR C11, T-131). The reading itself is in src/kernel; this directory may not
  * import it, so the fact arrives in the context, like every other gathered fact. Absent means nobody looked: the `kernel` predicate is then unknown.
  */
+import type { LegCall, PolicyRequest } from '../contract/signer-types.js';
+
 /** One thing a call moves. */
 export interface KernelMove {
   /** `chainId:native`, or `chainId:token`: amounts of one asset are added up over the whole payment */
@@ -22,6 +24,36 @@ export interface KernelCallFact {
   readonly moves: readonly KernelMove[];
 }
 
+/**
+ * VR C11 (T-336). The calls of the payment in the form the rules about declared payments, registrations and mints read, taken from the transaction by the
+ * seat's own lists (src/kernel/decoded.ts). `calls` is null when one of them is no call that the lists know: then nothing is said about the others either.
+ */
+export interface KernelDecoded {
+  /** `legIndex`: the place of the call in `calls` of the fact */
+  readonly calls: readonly LegCall[] | null;
+  /** one amount for each thing that is moved, `0` for a call that moves nothing */
+  readonly values: readonly string[];
+  readonly unread: number;
+}
+
+/**
+ * The request as those rules read it: for a kernel payment with what this console read in the transaction, in the place of everything the signer says about its
+ * calls; every other request unchanged. The transaction hash covers what was read, so it needs no binding to vouch for it, and an acceptance is not one of its calls.
+ */
+export function asDecoded(req: PolicyRequest, kernel: KernelFact | undefined): PolicyRequest {
+  if (kernel?.status !== 'payment' || kernel.decoded === undefined) return req;
+  const { calls, values, unread } = kernel.decoded;
+  const { calldataDecoded: _c, values: _vs, value: _v, unpricedLegs: _u, binding: _b, acceptance: _a, ...rest } = req;
+  return {
+    ...rest, values: [...values], ...(unread > 0 ? { unpricedLegs: unread } : {}),
+    calldataDecoded: calls === null ? 'a call that no list of this seat knows' : [...calls],
+  };
+}
+
+/** How the payee of a declared bank payment is named among the payees: it has no address. */
+export const BANK_PAYEE = 'bank:';
+export const bankPayee = (payee: { adi?: string; bankAccountRef?: string } | undefined): string => BANK_PAYEE + JSON.stringify([payee?.adi ?? '', payee?.bankAccountRef ?? '']);
+
 export type KernelFact =
   /** not a kernel intent; when it is a data write, its content is the content of the hash */
   | { readonly status: 'none' }
@@ -31,7 +63,7 @@ export type KernelFact =
   | { readonly status: 'unchecked' }
   | { readonly status: 'control'; readonly networks: readonly string[]; readonly deadlines: readonly string[] }
   /** `networks` and `deadlines`: the chain id, and the end of the window in Unix seconds, of every leg. */
-  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly calls: readonly KernelCallFact[] };
+  | { readonly status: 'payment'; readonly networks: readonly string[]; readonly deadlines: readonly string[]; readonly calls: readonly KernelCallFact[]; readonly decoded?: KernelDecoded };
 
 /** The networks a rule can name, by the names of the chain list (src/kernel/sdk/chains.ts; a test holds the two equal) and `sepolia`, to their chain ids. */
 export const NETWORK_IDS: Readonly<Record<string, string>> = {

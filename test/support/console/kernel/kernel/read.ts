@@ -13,21 +13,22 @@
  * A transaction that is not a kernel intent is hashed again too (tx-hash.ts): one that is not `txHash` is refused, whatever it holds.
  *
  * The names are the signer's where it has one (VR C01-A9): `kernel_intent_undecodable` with the rule, `transaction_body_not_shown`,
- * `transaction_hash_mismatch`, `kernel_order_not_understood`, `header_metadata_unreadable`, `leaf_expiry_passed`. Pure; never throws.
+ * `transaction_hash_mismatch`, `kernel_order_not_understood`, `kernel_claims_not_understood`, `header_metadata_unreadable`, `leaf_expiry_passed`. Pure; never throws.
  */
 import { TEXT_REPLACED } from '../review/storable.js';
 import type { PolicyRequest } from '../contract/signer-types.js';
-import { isReleased, type KernelReleaseList } from './release.js';
+import { helperRefusal, verifierRefusal, type KernelReleaseList, type VerifierRefusal } from './release.js';
 import { decodeKernelIntent, type KernelIntent } from './sdk/kernel/build.js';
 import { KERNEL_MIDNIGHT_MAX_SHIELDED } from './sdk/kernel/midnight.js';
+import { readClaims, type KernelClaims } from './sdk/kernel/claims.js';
 import { kernelOrderOf, kernelOrderProblem, type KernelLegOrder } from './sdk/kernel/order.js';
 import { dataWriteHash } from './tx-hash.js';
 import { KERNEL_INDEX_MAGIC, KERNEL_MEMO, encodeKernelHeader, kernelTxHash, kernelUrlProblem, readKernelIndex } from './sdk/kernel/wire.js';
 
 export type KernelRefusalCode =
   | 'kernel_transaction_not_sent' | 'transaction_not_sent' | 'text_not_storable' | 'transaction_hash_unverifiable' | 'transaction_type_mismatch' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
-  | 'transaction_account_mismatch' | 'kernel_intent_undecodable' | 'kernel_order_not_understood' | 'header_metadata_unreadable'
-  | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'verifier_not_released';
+  | 'transaction_account_mismatch' | 'kernel_intent_undecodable' | 'kernel_order_not_understood' | 'kernel_claims_not_understood' | 'header_metadata_unreadable'
+  | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'helper_not_released' | 'decode_required' | VerifierRefusal['code'];
 
 export interface KernelRefusal {
   code: KernelRefusalCode;
@@ -39,7 +40,7 @@ export interface KernelRefusal {
 export type KernelReading =
   | { state: 'none' }
   | ({ state: 'unreadable'; about: 'kernel' | 'data_write'; sent: boolean; oldSigner: boolean } & KernelRefusal)
-  | { state: 'read'; txHash: string; intent: KernelIntent; order: KernelLegOrder | null };
+  | { state: 'read'; txHash: string; intent: KernelIntent; order: KernelLegOrder | null; claims: KernelClaims | null };
 
 const MAGIC_HEX = Buffer.from(KERNEL_INDEX_MAGIC, 'ascii').toString('hex');
 /** The declaration of effects (DESIGN section 7) has no frozen format yet: a batch that carries one says something this console cannot read. */
@@ -184,7 +185,10 @@ function read(request: PolicyRequest): KernelReading {
   }
   const problem = order === null ? null : kernelOrderProblem(intent.legs);
   if (problem !== null) return no('kernel_order_not_understood', `the legs cannot keep their order: ${problem}`);
-  return { state: 'read', txHash: want, intent, order };
+  // T-340: what a payment says of its Grant and subject. A text that begins so and cannot be read is never "no claims".
+  const said = readClaims(fields.metadata);
+  if (said.state === 'unreadable') return no('kernel_claims_not_understood', said.why);
+  return { state: 'read', txHash: want, intent, order, claims: said.state === 'claims' ? said.claims : null };
 }
 
 export function readKernelRequest(request: PolicyRequest): KernelReading {
@@ -200,7 +204,7 @@ export function readKernelRequest(request: PolicyRequest): KernelReading {
 /**
  * Why this kernel intent must not be approved at `nowMs`, or null. The deadline is the signer's rule (C01-A9, leg-deadline.ts): no approval at or after
  * the earliest `notAfter` of any leg. A change of control is held to the published list of verifiers, and without a list it is refused (kernel-spec
- * INTENT_WIRE section 5): whoever a new verifier obeys can move everything the account holds. `uncheckedDataWrites` is the seat's setting for an old
+ * INTENT_WIRE section 5): whoever a new verifier obeys can move everything the account holds. What the list says of a pair and of a partition is held too (release.ts), and a helper to its `helpers`. `uncheckedDataWrites` is the seat's setting for an old
  * signer (old-signer.ts): it takes away one refusal, the one of a data write that came without its transaction and without a word about it.
  */
 export function kernelRefusal(reading: KernelReading, nowMs: number, release: KernelReleaseList | null, uncheckedDataWrites = false): KernelRefusal | null {
@@ -213,12 +217,16 @@ export function kernelRefusal(reading: KernelReading, nowMs: number, release: Ke
   if (kind === 'control') {
     if (release === null) return { code: 'release_list_missing', detail: 'this console has no list of released verifiers (SEAT_KERNEL_RELEASE_LIST), so a change of who controls the money cannot be checked' };
     for (const leg of legs) {
-      const added = [
-        ...(leg.ops ?? []).filter((o) => o.kind === 1).map((o) => ({ address: o.addr, codeHash: o.codeHash })),
-        ...(leg.midnight?.kind === 2 ? leg.midnight.ops.filter((o) => o.op === 'add').map((o) => ({ address: o.id })) : []),
+      const ops = [
+        ...(leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => (o.kind === 1 ? { op: 'add' as const, address: o.addr, codeHash: o.codeHash } : { op: 'remove' as const, address: o.addr })),
+        ...(leg.midnight?.kind === 2 ? leg.midnight.ops.map((o) => ({ op: o.op, address: o.id })) : []),
       ];
-      const bad = added.find((v) => !isReleased(release, leg.chainId, v));
-      if (bad !== undefined) return { code: 'verifier_not_released', detail: `${bad.address} is not on the list of released verifiers for chain ${leg.chainId}` };
+      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops });
+      if (bad !== null) return bad;
+      for (const o of (leg.ops ?? []).filter((x) => x.kind === 3)) {
+        const helper = helperRefusal(release, leg.chainId, { address: o.addr, codeHash: o.codeHash });
+        if (helper !== null) return helper;
+      }
     }
   }
   return null;

@@ -20,6 +20,8 @@ import { bytesToHex, concatBytes, hexToBytes, utf8 } from '../bytes.js';
 
 /** Header memo of a kernel intent. A discovery hint only: validators also watch the data accounts of kernels they know. */
 export const KERNEL_MEMO = 'CERTEN_KERNEL_V1';
+/** The single item of the warm-up entry. Not a kernel index, not 64 bytes, not four items (validators' CERTEN_INTENT recogniser). */
+export const KERNEL_WARM_UP_ITEM = 'CERTEN kernel account warm-up';
 /** Word 0 of the index: these 19 ASCII bytes, then 13 zero bytes. */
 export const KERNEL_INDEX_MAGIC = 'CERTEN-KERNEL-INDEX';
 export const KERNEL_INDEX_VERSION = 1;

@@ -16,6 +16,7 @@
  *      function returns, which is before any signature. A refusal changes nothing: no consumption, no vote, no cancel.
  * A failure to read the world or to write the journal is a refusal, never an allow.
  */
+import { readClaims } from './claims.js';
 import { bindDecision, type BindingState } from '../core/decision-binding.js';
 import { HASH_RE } from '../core/bytes.js';
 import { isHash } from '../core/decision-identity.js';
@@ -94,6 +95,23 @@ export type BindingOutcome = BoundDecision | ({ ok: false; reason: string; detai
 const refuse = (facts: RefusalFacts, reason: string, detail?: string, cause?: string): BindingOutcome => ({ ok: false, reason, ...(detail === undefined ? {} : { detail }), ...(cause === undefined ? {} : { cause }), ...facts });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** How what the payment claims differs from the Grant that holds its account, or undefined. Claims that cannot be read differ. */
+function claimsDiffer(rawTransaction: unknown, found: Extract<KernelGrantChoice, { ok: true }>, grantorAdi: string | undefined): string | undefined {
+  const metadata = isObj(rawTransaction) && isObj(rawTransaction['header']) ? rawTransaction['header']['metadata'] : undefined;
+  const read = readClaims(metadata);
+  if (read.state === 'none') return undefined;
+  if (read.state === 'unreadable') return `claims_unreadable ${read.why}`;
+  const { grant, subject } = read.claims;
+  if (grant !== undefined) {
+    const f = found.grantRef;
+    if (f === null || grant.grantor !== grantorAdi?.toLowerCase() || grant.grantId !== f.grantId || grant.version !== f.version || grant.grantHash !== f.grantHash) {
+      return `claimed_grant_differs the payment names ${grant.grantId} version ${grant.version} of ${grant.grantor}; ${f === null ? 'no Grant of this seat holds its account' : `its account is held by ${f.grantId} version ${f.version}`}`;
+    }
+  }
+  if (subject !== undefined && subject.adi !== found.subject) return `claimed_subject_differs the payment names ${subject.adi}, the Grant ${found.subject ?? 'nobody'}`;
+  return undefined;
+}
+
 export async function verifyBinding(a: {
   reply: Record<string, unknown>;
   tx: Pick<ResolvedTx, 'txHash' | 'rawTransaction' | 'summary'>;
@@ -149,6 +167,10 @@ export async function verifyBinding(a: {
     if (choice?.ok) {
       grantRef = choice.grantRef;
       grantRefHash = choice.grantRef?.grantHash ?? null;
+      // VF-26: the payment may say itself which Grant and which subject it is for. The seat does not take that word, and does not sign beside it either:
+      // an approval of a payment that names another Grant or subject than the one found here would confirm a false claim.
+      const differs = reply['decision'] === 'deny' ? undefined : claimsDiffer(tx.rawTransaction, choice, grantorAdi);
+      if (differs !== undefined) return refuse(rfacts, 'grant_unverified', differs);
       if (choice.subject !== null && payerAdi !== null && payerAdi === grantorAdi?.toLowerCase()) assertedSubject = { adi: choice.subject, assertedBy: payerAdi };
     } else if (reply['decision'] !== 'deny') return refuse(rfacts, 'grant_unverified', choice === undefined ? 'no_world_configured' : `${choice.reason} ${choice.detail}`);
   }
@@ -188,6 +210,12 @@ export async function verifyBinding(a: {
         headDetail = `world_error:${(e as Error).message}`;
       }
     }
+  }
+
+  // VF-26: the type that the payment gives its subject has to be the one in the Grant that was just read; without a head the core refuses below
+  const said = kernel?.ok && !control && reply['decision'] !== 'deny' ? readClaims((tx.rawTransaction as { header?: { metadata?: unknown } }).header?.metadata) : null;
+  if (said?.state === 'claims' && said.claims.subject && head !== null && said.claims.subject.type !== head.subject.type) {
+    return refuse(rfacts, 'grant_unverified', `claimed_subject_differs the payment calls ${said.claims.subject.adi} ${said.claims.subject.type}, the Grant ${head.subject.type}`);
   }
 
   const base: Omit<BindingState, 'consumed'> = {

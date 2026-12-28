@@ -88,6 +88,12 @@ export function readCapped(req: http.IncomingMessage, cap: number): Promise<stri
   });
 }
 
+/** The gateway sends no larger evidence file. */
+const MAX_EVIDENCE_FILE = 64 * 1024 * 1024;
+const EVIDENCE_TIMEOUT_MS = 120_000;
+/** One evidence file of a kernel payment, by the SHA-256 of its bytes. */
+const EVIDENCE_FILE = /^\/v1\/relay\/gateway\/transaction\/([^/]+)\/evidence\/([^/]+)$/;
+
 type GatewayRoute = { re: RegExp; param: 'hash' | 'uuid'; to: (p: string) => string };
 /**
  * The gateway paths the relay will fetch — exactly these (api-gateway src/routes/proof.routes.ts and
@@ -99,15 +105,19 @@ export const GATEWAY_ROUTES: readonly GatewayRoute[] = [
   { re: /^\/v1\/relay\/gateway\/proof\/([^/]+)\/bundle$/, param: 'uuid', to: (p) => `/v1/proof/${p}/bundle` },
   { re: /^\/v1\/relay\/gateway\/proof\/([^/]+)$/, param: 'uuid', to: (p) => `/v1/proof/${p}` },
   { re: /^\/v1\/relay\/gateway\/transaction\/([^/]+)$/, param: 'uuid', to: (p) => `/v1/transaction/${p}` },
+  // the list of the evidence files of a kernel payment; the files themselves are sent byte for byte (see EVIDENCE_FILE)
+  { re: /^\/v1\/relay\/gateway\/transaction\/([^/]+)\/evidence$/, param: 'uuid', to: (p) => `/v1/transaction/${p}/evidence` },
 ];
 
 export type Upstream = (url: string, init: RequestInit, maxBytes?: number) => Promise<{ status: number; body: unknown } | { error: string }>;
 
+interface UpstreamDeps { fetchImpl?: typeof fetch; timeoutMs?: number; logger: Logger; gatewayApiKey?: string }
+
 /**
- * The one way the relay reaches an upstream: no redirects followed, a timeout, JSON only, and a response
- * that echoes the gateway api key is withheld. With `maxBytes`, a longer answer is dropped while it is read. Shared by the hub relay and the decision-service relay.
+ * The one way the relay reaches an upstream: no redirects followed, a timeout, and a response that echoes the gateway api key is withheld. With `maxBytes`, a
+ * longer answer is dropped while it is read. The answer is the bytes as they came.
  */
-export function makeUpstream(d: { fetchImpl?: typeof fetch; timeoutMs?: number; logger: Logger; gatewayApiKey?: string }): Upstream {
+function makeUpstreamBytes(d: UpstreamDeps): (url: string, init: RequestInit, maxBytes?: number) => Promise<{ status: number; bytes: Buffer } | { error: string }> {
   const doFetch = d.fetchImpl ?? fetch;
   const timeoutMs = d.timeoutMs ?? 15_000;
   return async (url, init, maxBytes) => {
@@ -120,9 +130,9 @@ export function makeUpstream(d: { fetchImpl?: typeof fetch; timeoutMs?: number; 
       return { error: 'upstream unreachable' };
     }
     if (r.status >= 300 && r.status < 400) return { error: 'upstream redirected; not followed' };
-    let text: string;
+    let bytes: Buffer;
     try {
-      if (maxBytes === undefined) text = await r.text();
+      if (maxBytes === undefined) bytes = Buffer.from(await r.arrayBuffer());
       else {
         const parts: Uint8Array[] = [];
         let size = 0;
@@ -131,13 +141,24 @@ export function makeUpstream(d: { fetchImpl?: typeof fetch; timeoutMs?: number; 
           if (size > maxBytes) return { error: 'upstream response too large' };
           parts.push(part);
         }
-        text = Buffer.concat(parts).toString('utf8');
+        bytes = Buffer.concat(parts);
       }
     } catch (e) {
       d.logger.warn({ err: (e as Error).name }, 'relay: upstream broke off');
       return { error: 'upstream unreachable' };
     }
-    if (d.gatewayApiKey && text.includes(d.gatewayApiKey)) return { error: 'upstream response withheld' };
+    if (d.gatewayApiKey && bytes.includes(d.gatewayApiKey)) return { error: 'upstream response withheld' };
+    return { status: r.status, bytes };
+  };
+}
+
+/** The same for JSON, which is all that every route but the evidence file takes. Shared by the hub relay and the decision-service relay. */
+export function makeUpstream(d: UpstreamDeps): Upstream {
+  const read = makeUpstreamBytes(d);
+  return async (url, init, maxBytes) => {
+    const r = await read(url, init, maxBytes);
+    if ('error' in r) return r;
+    const text = new TextDecoder().decode(r.bytes);
     if (text === '') return { status: r.status, body: null };
     try { return { status: r.status, body: JSON.parse(text) }; }
     catch { return { error: 'upstream returned non-JSON' }; }
@@ -148,6 +169,8 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
   if (!d.token) throw new Error('relay: refusing to start without a token');
   const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
+
+  const fileOf = makeUpstreamBytes({ fetchImpl: d.fetchImpl, timeoutMs: EVIDENCE_TIMEOUT_MS, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
 
   return async (req, res, url) => {
     const path = url.pathname;
@@ -181,6 +204,20 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
     // --- Gateway ---
     if (path.startsWith(`${RELAY_PREFIX}/gateway/`)) {
       if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      const ef = EVIDENCE_FILE.exec(path);
+      if (ef) {
+        const [, id, sha] = ef as unknown as [string, string, string];
+        if (!UUID.test(id)) return send(res, 400, { error: 'id must be a UUID' });
+        if (!/^[0-9a-f]{64}$/.test(sha)) return send(res, 400, { error: 'an evidence file is named by its SHA-256, 64 lowercase hex characters' });
+        if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
+        const file = await fileOf(`${d.gateway.url.replace(/\/+$/, '')}/v1/transaction/${id.toLowerCase()}/evidence/${sha}`, { method: 'GET', headers: { 'x-api-key': d.gateway.apiKey } }, MAX_EVIDENCE_FILE);
+        if ('error' in file) return send(res, 502, { error: file.error });
+        if (file.status !== 200) return send(res, file.status, { error: 'the gateway did not send the evidence file' });
+        if (createHash('sha256').update(file.bytes).digest('hex') !== sha) return send(res, 502, { error: 'the evidence file does not hash to its name' });
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+        res.end(file.bytes);
+        return;
+      }
       let target: string | undefined;
       let bad: string | undefined;
       for (const r of GATEWAY_ROUTES) {

@@ -35,8 +35,8 @@ export const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'dax4s-o
 
 export type Body = ReturnType<typeof intentBody>;
 /** The hash an honest node gives `body` at `principal` (with the header deadline, when one is given): the default transaction of a rig (VR C11 T-10). */
-export const txOf = (body: Body, principal = `${PRINCIPAL}/tokens`, header?: string): string =>
-  hashOf({ header: { principal, ...(header ? { expire: { atTime: header } } : {}) }, body });
+const headerOf = (principal: string, expire?: string, metadata?: string) => ({ principal, ...(metadata ? { metadata } : {}), ...(expire ? { expire: { atTime: expire } } : {}) });
+export const txOf = (body: Body, principal = `${PRINCIPAL}/tokens`, header?: string, metadata?: string): string => hashOf({ header: headerOf(principal, header, metadata), body });
 export const requestHashOf = (body: Body, tx = txOf(body)): string => {
   const b = buildPresentedRequest({ txHash: tx, rawTransaction: { body }, summary: { action: 'x' } });
   if (!b.ok) throw new Error(b.detail);
@@ -54,6 +54,8 @@ export interface RigOpts {
   world?: BindingWorld;
   submitRejectVote?: boolean;
   tx?: string;
+  /** the header's metadata, as hex */
+  metadata?: string;
   votes?: ConstructorParameters<typeof Orchestrator>[0]['votes'];
   /** the seat id and page of this service (default: the shared SEAT and SIGNER) */
   seat?: string;
@@ -99,8 +101,8 @@ export function rig(o: RigOpts) {
   const pauses = new PauseStore({ journal, statePath: join(dir, 'pause-state.json'), seats: [seat], nowSeconds: nowS });
   const acc = new MockAccumulateClient();
   const principal = o.principal ?? `${PRINCIPAL}/tokens`;
-  const tx = o.tx ?? txOf(o.body, principal, o.header);
-  acc.addPending(tx, { body: o.body, principal, ...(o.header ? { rawTransaction: { header: { principal, expire: { atTime: o.header } }, body: o.body } } : {}) });
+  const tx = o.tx ?? txOf(o.body, principal, o.header, o.metadata);
+  acc.addPending(tx, { body: o.body, principal, ...(o.header || o.metadata ? { rawTransaction: { header: headerOf(principal, o.header, o.metadata), body: o.body } } : {}) });
   const store = o.store ?? new MemoryStore();
   const policy = new MockPolicyClient(o.reply);
   const loaded = { ...RULES, ...(o.rules ?? {}) }.policyHash;

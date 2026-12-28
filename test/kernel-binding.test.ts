@@ -6,6 +6,8 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { kernelDisplay } from '../src/binding/kernel-display.js';
+import { CLAIMS_PREFIX, claimsMetadata, type KernelClaims } from '../src/binding/claims.js';
 import { chooseKernelGrant, type KernelAction } from '../src/binding/kernel-actions.js';
 import { kernelRequestOf } from '../src/binding/kernel-request.js';
 import { relayAccountRoute } from '../src/binding/relay-routes.js';
@@ -23,8 +25,8 @@ const vector = (name: string): Vector => VECTORS.find((v) => v.name === name)!;
 
 describe('both sides make the same binding from the same bytes', () => {
   it('the file and the vectors are the ones the console holds', () => {
-    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('355789466db26c19ef58acd6685284c27ffce46513d4795ae0b946d1853c8c33');
-    expect(sha(at('test', 'fixtures', 'kernel-binding', 'vectors.json'))).toBe('3515ecb2dddf87bff1e672a397f97d5d5413a4d67d440258bddbe269b138a9dc');
+    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('227259b3ae9a4ae9b5487b7a80518605cd112185f3a85e6073846ee6e26a12f9');
+    expect(sha(at('test', 'fixtures', 'kernel-binding', 'vectors.json'))).toBe('c743f6a2a4527ac33849b7b29d53ea70e3f70d08e99e2f489c65a4445c86e8d2');
   });
   it.each(VECTORS)('$name', (v) => {
     const k = kernelRequestOf({ txHash: v.txHash, rawTransaction: v.transaction });
@@ -106,14 +108,14 @@ describe('what the seat signs', () => {
   const rules = { requireGrant: true, grantorAdi: S_GRANTOR, grantorBook: S_BOOK };
   type RigRules = Parameters<typeof rig>[0]['rules'];
   /** the seat with one decision of the console about vector `name`: what became of it */
-  async function decided(name: string, o: { hash?: string; grantHash?: string | null; verb?: 'approve' | 'deny'; grants?: Grant[]; rules?: RigRules; world?: ReturnType<typeof grantScene>['world'] | null } = {}) {
+  async function decided(name: string, o: { hash?: string; grantHash?: string | null; verb?: 'approve' | 'deny'; grants?: Grant[]; rules?: RigRules; world?: ReturnType<typeof grantScene>['world'] | null; metadata?: string } = {}) {
     const { body } = vector(name).transaction;
-    const tx = txOf(body, ACCOUNT);
+    const tx = txOf(body, ACCOUNT, undefined, o.metadata);
     const k = kernelRequestOf({ txHash: tx, rawTransaction: { header: { principal: ACCOUNT }, body } });
     if (!k?.ok) throw new Error('vector');
     const world = o.world === undefined ? scene(...(o.grants ?? [kernelGrant()])).world : o.world;
     const reply = approveFor(intentBody(), { requestHash: o.hash ?? k.binding.requestHash, grantHash: o.grantHash === undefined ? hashGrant(kernelGrant()) : o.grantHash }, o.verb ?? 'approve');
-    const r = rig({ body, principal: ACCOUNT, rules: { ...rules, ...o.rules }, ...(world ? { world } : {}), reply });
+    const r = rig({ body, principal: ACCOUNT, ...(o.metadata ? { metadata: o.metadata } : {}), rules: { ...rules, ...o.rules }, ...(world ? { world } : {}), reply });
     const out = await r.handle();
     return `${out.status} ${out.lastError ?? ''}`.trim();
   }
@@ -121,6 +123,48 @@ describe('what the seat signs', () => {
   it('an approval of the payment it read, under the Grant that holds the account', async () => {
     expect(await decided('transfer')).toBe('signed');
     expect(await decided('transferFrom and approve')).toBe('signed');
+  });
+  describe('VF-26: a payment that says itself which Grant and which subject it is for', () => {
+    const g = kernelGrant();
+    const true_: KernelClaims = { grant: { ...ref(g), grantor: S_GRANTOR }, subject: { adi: g.subject.adi, type: g.subject.type } };
+    const claim = (c: KernelClaims) => ({ metadata: claimsMetadata(c) });
+    it('the claims are read by the file that the SDK, the gateway and the bridge have', () => {
+      expect(sha(at('src', 'binding', 'claims.ts'))).toBe('f1954b90a9e12853495b756c7e2e571fe1e671bb32962879fab62626c06a4a16');
+    });
+    it('is approved when they are the ones that the seat finds itself, or when it says nothing of them', async () => {
+      expect(await decided('transfer', claim(true_))).toBe('signed');
+      expect(await decided('transfer', claim({ policyHash: '0x' + 'c0'.repeat(32) }))).toBe('signed');
+    });
+    it.each<[string, KernelClaims, string]>([
+      ['another version', { grant: { ...true_.grant!, version: 2 } }, 'grant_unverified'], ['another hash', { grant: { ...true_.grant!, grantHash: '0x' + '0a'.repeat(32) } }, 'grant_unverified'],
+      ['another grantor', { grant: { ...true_.grant!, grantor: 'acc://stranger.acme' } }, 'grant_unverified'], ['another subject', { ...true_, subject: { ...true_.subject!, adi: 'acc://stranger.acme' } }, 'grant_unverified'],
+      ['another type of the subject', { ...true_, subject: { ...true_.subject!, type: true_.subject!.type === 'agent' ? 'merchant' : 'agent' } }, 'grant_unverified'],
+    ])('no approval beside a false claim: %s; a refusal is still taken', async (_n, c, want) => {
+      expect(await decided('transfer', claim(c))).toContain(want);
+      expect(await decided('transfer', { ...claim(c), verb: 'deny' })).toBe(await decided('transfer', { verb: 'deny' }));
+    });
+    it('no approval of a claimed Grant at a seat that finds none for the account', async () => {
+      const none = { grants: [], grantHash: null, rules: { requireGrant: false } };
+      expect(await decided('transfer', none)).toBe('signed');
+      expect(await decided('transfer', { ...none, ...claim(true_) })).toContain('grant_unverified');
+    });
+    it('the reference and the key book of the subject are said not to be compared', async () => {
+      const c = { ...true_, subject: { ...true_.subject!, keyBook: `${true_.subject!.adi}/book`, id: 'approved by harbor treasury' } };
+      expect(await decided('transfer', claim(c))).toBe('signed');
+      const { body } = vector('transfer').transaction;
+      const shown = kernelDisplay({ header: { principal: ACCOUNT, ...claim(c) }, body })!;
+      expect(shown).toContainEqual(['Not compared with anything by this signer', 'the key book of the subject, the reference of the subject']);
+      const plain = kernelDisplay({ header: { principal: ACCOUNT, ...claim(true_) }, body })!;
+      expect(plain.map((p) => p[0])).not.toContain('Not compared with anything by this signer');
+      // A seat without bound decisions compares nothing at all, and nobody is to think that it did.
+      const only = 'compared only at a seat with bound decisions; at any other seat nobody compared them';
+      expect(plain).toContainEqual(['The Grant and the subject of these claims', only]);
+      expect(kernelDisplay({ header: { principal: ACCOUNT, ...claim({ grant: true_.grant!, exception: true }) }, body })).toEqual(expect.arrayContaining([
+        ['The Grant of these claims', only], ['Not compared with anything by this signer', 'whether the exception was ever signed']]));
+    });
+    it('no approval of claims that cannot be read', async () => {
+      expect(await decided('transfer', { metadata: Buffer.from(`${CLAIMS_PREFIX}{}`).toString('hex') })).toBe('awaiting_policy binding: grant_unverified');
+    });
   });
   it('no approval of another payment, of one action of several, or under another Grant', async () => {
     expect(await decided('transfer', { hash: vector('native value').binding.requestHash })).toContain('request_mismatch');

@@ -1,5 +1,5 @@
 /**
- * VR C11 WP2: a request made by this signer, read by the Console's own kernel reader. The Console's files are byte copies of the branch vr/c11-kernel-view
+ * VR C11 WP2: a request made by this signer, read by the Console's own kernel reader. The Console's files are byte copies of the branch vr/c11-t340
  * (test/support/console/PIN.json): its reader, its view and the SDK decoder it pinned. Nothing of the signer's reader takes part in the Console's side.
  */
 import { createHash } from 'node:crypto';
@@ -28,7 +28,7 @@ const REMOVED: KernelOp = { kind: 2, addr: a20('43'), codeHash: h32('44') };
 const HELPER: KernelOp = { kind: 3, addr: a20('45'), codeHash: h32('46') };
 const CTX: KernelContext = {
   registry: { schema: 'certen.tokenreg/v1', tokens: [] },
-  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }] } } },
+  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }], helpers: [{ address: HELPER.addr, codeHash: HELPER.codeHash, name: 'H' }] } } },
 };
 
 interface Leg { chainId: bigint; kernel: string; kind: 1 | 2; payload: Uint8Array; notAfter?: bigint }

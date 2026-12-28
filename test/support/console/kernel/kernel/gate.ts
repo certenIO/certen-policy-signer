@@ -7,8 +7,10 @@
  * A denial is never judged here.
  */
 import type { PolicyRequest } from '../contract/signer-types.js';
+import { isFlaggedCall } from '../binding/kernel-actions.js';
 import type { TokenRegistry } from '../core/calldata-registry.js';
-import { kernelRefusal, readKernelRequest, type KernelRefusal } from './read.js';
+import { tokenCallOf } from './token-call.js';
+import { kernelRefusal, readKernelRequest, type KernelReading, type KernelRefusal } from './read.js';
 import type { KernelReleaseList } from './release.js';
 import { kernelDigest, kernelView, plainText, type KernelView } from './view.js';
 import { isDisplay, verifiedSummaryHash } from '../handoff/summary.js';
@@ -18,6 +20,10 @@ export interface KernelContext {
   uncheckedDataWrites?: boolean;
   /** the seat's token list: names and decimals of tokens */
   registry: TokenRegistry;
+  /** the seat's bank-payment anchors, `chainId:address` (anchors.ts) */
+  anchors?: ReadonlySet<string>;
+  /** the seat approves only calls that it understands (SEAT_DECODED_REVIEW=required without SEAT_ALLOW_RAW): see `unlistedCall` */
+  understoodOnly?: boolean;
   /** the released verifiers; null when the seat has no list */
   release: KernelReleaseList | null;
 }
@@ -43,12 +49,33 @@ function signerLines(request: PolicyRequest): KernelScreen['signerLines'] {
   return { pairs: request.display.map(([l, x]) => [plainText(l), plainText(x)] as const), summary: v.ok ? 'verified' : v.refusal };
 }
 
+/**
+ * A transferWithReference, a mint or a setHolderStatus is bound by its structure alone (kernel-actions.ts): that the contract is a token which means it so is
+ * the statement of this seat's token list, as on the old path (DE-107, DE-114, DE-117). At a seat that approves only what it understands, a call of the three
+ * that the list does not vouch for is held by the old name.
+ */
+function unlistedCall(reading: KernelReading, ctx: KernelContext): KernelRefusal | null {
+  if (ctx.understoodOnly !== true || reading.state !== 'read') return null;
+  for (const [i, leg] of reading.intent.legs.entries()) {
+    for (const [k, call] of (leg.calls ?? []).entries()) {
+      if (call.target === leg.kernel || !isFlaggedCall(call.data)) continue;
+      const d = tokenCallOf(leg, call, ctx.registry);
+      if (!d.listed) return { code: 'decode_required', detail: `leg ${i + 1}, call ${k + 1}: this seat's token list does not say that ${call.target} is a token with this call (${d.reason})` };
+    }
+  }
+  return null;
+}
+
+/** Why this must not be approved now, or null: what can be told from the intent, then what this seat's token list has to say. */
+export const kernelRefusalAt = (reading: KernelReading, ctx: KernelContext, nowMs: number): KernelRefusal | null =>
+  kernelRefusal(reading, nowMs, ctx.release, ctx.uncheckedDataWrites) ?? unlistedCall(reading, ctx);
+
 /** The screen of a kernel intent, or of a data write whose content is not known to be the content of its hash; undefined for every other request. */
 export function kernelScreen(request: PolicyRequest, ctx: KernelContext, nowMs: number): KernelScreen | undefined {
   const reading = readKernelRequest(request);
   if (reading.state === 'none') return undefined;
-  const refusal = kernelRefusal(reading, nowMs, ctx.release, ctx.uncheckedDataWrites);
-  const view = reading.state === 'read' ? kernelView(reading, ctx.registry) : null;
+  const refusal = kernelRefusalAt(reading, ctx, nowMs);
+  const view = reading.state === 'read' ? kernelView(reading, ctx.registry, ctx.release) : null;
   const unread = reading.state === 'unreadable' ? reading : null;
   return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view), signerLines: signerLines(request) };
 }
