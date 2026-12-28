@@ -95,6 +95,12 @@ export type BindingOutcome = BoundDecision | ({ ok: false; reason: string; detai
 const refuse = (facts: RefusalFacts, reason: string, detail?: string, cause?: string): BindingOutcome => ({ ok: false, reason, ...(detail === undefined ? {} : { detail }), ...(cause === undefined ? {} : { cause }), ...facts });
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
+/** The Grant that the payment names, when it is one of this grantor: it tells Grants apart that hold the payment equally. Whether the claim is true is compared afterwards. */
+function claimedGrantId(rawTransaction: unknown, grantorAdi: string): string | null {
+  const read = readClaims(isObj(rawTransaction) && isObj(rawTransaction['header']) ? rawTransaction['header']['metadata'] : undefined);
+  return read.state === 'claims' && read.claims.grant?.grantor === grantorAdi.toLowerCase() ? read.claims.grant.grantId : null;
+}
+
 /** How what the payment claims differs from the Grant that holds its account, or undefined. Claims that cannot be read differ. */
 function claimsDiffer(rawTransaction: unknown, found: Extract<KernelGrantChoice, { ok: true }>, grantorAdi: string | undefined): string | undefined {
   const metadata = isObj(rawTransaction) && isObj(rawTransaction['header']) ? rawTransaction['header']['metadata'] : undefined;
@@ -160,7 +166,7 @@ export async function verifyBinding(a: {
   if (kernel?.ok && !control) {
     let choice: KernelGrantChoice | undefined;
     try {
-      if (grantorAdi !== undefined && (rules.grantorAdi === undefined || grantorBook !== null)) choice = await runtime.world?.kernelGrant?.({ grantorAdi, grantorBook, actions: kernel.binding.actions });
+      if (grantorAdi !== undefined && (rules.grantorAdi === undefined || grantorBook !== null)) choice = await runtime.world?.kernelGrant?.({ grantorAdi, grantorBook, actions: kernel.binding.actions, claimed: claimedGrantId(tx.rawTransaction, grantorAdi) });
     } catch (e) {
       choice = { ok: false, reason: 'kernel_grants_unreadable', detail: (e as Error).message };
     }

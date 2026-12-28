@@ -25,7 +25,7 @@ const vector = (name: string): Vector => VECTORS.find((v) => v.name === name)!;
 
 describe('both sides make the same binding from the same bytes', () => {
   it('the file and the vectors are the ones the console holds', () => {
-    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('227259b3ae9a4ae9b5487b7a80518605cd112185f3a85e6073846ee6e26a12f9');
+    expect(sha(at('src', 'binding', 'kernel-actions.ts'))).toBe('2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be');
     expect(sha(at('test', 'fixtures', 'kernel-binding', 'vectors.json'))).toBe('c743f6a2a4527ac33849b7b29d53ea70e3f70d08e99e2f489c65a4445c86e8d2');
   });
   it.each(VECTORS)('$name', (v) => {
@@ -72,6 +72,17 @@ describe('which Grant holds a kernel payment', () => {
     expect(await choose(scene(g, other))).toMatchObject({ grantRef: ref(g) });
     const wide = kernelGrant({ grantId: 'fic-wide', limits: [{ ...g.limits[0]!, perTransaction: '5000' }] } as Partial<Grant>);
     expect(await choose(scene(g, wide))).toMatchObject({ ok: false, reason: 'kernel_grant_ambiguous' });
+  });
+  it('of several that fit equally, the one that the payment names itself; a name that is none of them picks nothing', async () => {
+    const g = kernelGrant();
+    const wide = kernelGrant({ grantId: 'fic-wide' });
+    const other = kernelGrant({ grantId: 'fic-other', scope: { ...g.scope, beneficiaries: [{ chainId: 84532, address: '0x' + '99'.repeat(20) }] } });
+    const naming = (claimed: string | null, ...grants: Grant[]) => chooseKernelGrant(scene(...grants).cache.evaluation(), { grantorAdi: S_GRANTOR, grantorBook: S_BOOK, now: S_NOW, actions: vector('transfer').binding.actions, claimed });
+    expect(await naming('fic-wide', g, wide)).toMatchObject({ ok: true, grantRef: ref(wide) });
+    expect(await naming(g.grantId, g, wide)).toMatchObject({ ok: true, grantRef: ref(g) });
+    for (const claimed of [null, 'fic-nobody', 'fic-other']) expect(await naming(claimed, g, wide, other)).toMatchObject({ ok: false, reason: 'kernel_grant_ambiguous' });
+    // the name moves nothing where one Grant alone fits
+    expect(await naming('fic-other', g, other)).toMatchObject({ grantRef: ref(g) });
   });
   it('one that allows a part of the payment holds all of it; an account whose Grant has ended is still held by it', async () => {
     const g = kernelGrant({ scope: { ...kernelGrant().scope, actions: ['erc20.transfer'] } });
@@ -161,6 +172,14 @@ describe('what the seat signs', () => {
       expect(plain).toContainEqual(['The Grant and the subject of these claims', only]);
       expect(kernelDisplay({ header: { principal: ACCOUNT, ...claim({ grant: true_.grant!, exception: true }) }, body })).toEqual(expect.arrayContaining([
         ['The Grant of these claims', only], ['Not compared with anything by this signer', 'whether the exception was ever signed']]));
+    });
+    it('of two Grants that allow it, the claimed one is approved, and only that one; the claim of another grantor names none of them', async () => {
+      const two = { grants: [g, kernelGrant({ grantId: 'fic-wide' })] };
+      expect(await decided('transfer', two)).toContain('grant_unverified');
+      expect(await decided('transfer', { ...two, ...claim(true_) })).toBe('signed');
+      expect(await decided('transfer', { ...two, ...claim({ grant: { ...ref(two.grants[1]!), grantor: S_GRANTOR } }) })).toContain('binding: grant_');
+      expect(await decided('transfer', { ...two, ...claim({ grant: { ...true_.grant!, grantor: 'acc://stranger.acme' } }) })).toContain('grant_unverified');
+      expect(await decided('transfer', { ...two, ...claim({ grant: { ...true_.grant!, version: 7 } }) })).toContain('grant_unverified');
     });
     it('no approval of claims that cannot be read', async () => {
       expect(await decided('transfer', { metadata: Buffer.from(`${CLAIMS_PREFIX}{}`).toString('hex') })).toBe('awaiting_policy binding: grant_unverified');

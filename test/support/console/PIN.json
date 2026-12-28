@@ -12,9 +12,9 @@
     }
   },
   "kernel": {
-    "commit": "4154c3ac2180036e967270d419838cea21561e58",
+    "commit": "6b550f9f85009e16ad0ca69bf41c5dfd52b894e6",
     "files": {
-      "binding/kernel-actions.ts": "227259b3ae9a4ae9b5487b7a80518605cd112185f3a85e6073846ee6e26a12f9",
+      "binding/kernel-actions.ts": "2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
       "contract/binding/kernel-midnight.ts": "30f551d11b86d81109497f48e675d8b3ae65d80afb219ba39c9114ef3b475f69",
       "contract/binding/kernel-update.ts": "c777160e5b1f4d4da3919cca11c753f82460eef296279cc27f07d28b90eb9402",

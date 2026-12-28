@@ -152,9 +152,10 @@ export type KernelGrantReader = AccumulateReader & { /** true only when the node
  * Which Grant holds a kernel payment. The entry names none, so the account decides: a Grant whose scope names it. In force and covering every action (kind,
  * account, payee, asset) comes first; exactly one of them is taken. When none covers all, the one Grant in force that names the account is taken, and the check
  * against it says what it does not allow. An account whose only Grants have ended stays under them: it does not become an account without limits. Two Grants
- * that fit equally, or anything that cannot be read, is refused by name. Amounts play no part, so a payment over the limit of one Grant does not slip into another.
+ * that fit equally are told apart by the one that the payment names itself (`claimed`, the id in its claims of this grantor), which picks among them and adds none;
+ * without such a name they, like anything that cannot be read, are refused by name. Amounts play no part, so a payment over the limit of one Grant does not slip into another.
  */
-export async function chooseKernelGrant(reader: KernelGrantReader, a: { grantorAdi: string; grantorBook?: string | null; now: number; actions: readonly KernelAction[] }): Promise<KernelGrantChoice> {
+export async function chooseKernelGrant(reader: KernelGrantReader, a: { grantorAdi: string; grantorBook?: string | null; now: number; actions: readonly KernelAction[]; claimed?: string | null }): Promise<KernelGrantChoice> {
   const account = `${a.grantorAdi}/${GRANTS_ACCOUNT}`;
   const unreadable = (detail: string): KernelGrantChoice => ({ ok: false, reason: 'kernel_grants_unreadable', detail });
   const guarded = async <T>(f: () => Promise<T | null>): Promise<T | null> => { try { return (await f()) ?? null; } catch { return null; } };
@@ -186,7 +187,9 @@ export async function chooseKernelGrant(reader: KernelGrantReader, a: { grantorA
   }
   const live = heads.filter((h) => h.status === 'in_force' && names(h.grant));
   const fit = live.filter((h) => covers(h.grant));
-  const from = fit.length > 0 ? fit : live;
+  const equal = fit.length > 0 ? fit : live;
+  const named = equal.length > 1 ? equal.filter((h) => h.ref.grantId === a.claimed) : [];
+  const from = named.length === 1 ? named : equal;
   if (from.length > 1) return { ok: false, reason: 'kernel_grant_ambiguous', detail: `${from.map((h) => h.ref.grantId).join(', ')} ${fit.length > 0 ? 'each allow this payment' : 'name its account, and none allows all of it'}` };
   // an earlier version named the account and the head does not, or the Grant has ended: the account is still one that a Grant holds
   const one = from[0] ?? heads[0];

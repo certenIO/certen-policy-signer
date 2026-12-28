@@ -11,6 +11,9 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **Two Grants that fit a kernel payment equally are told apart by the one that the payment names itself** (`grantRef`, in its claims). Until now such a payment was held as
+  `kernel_grant_ambiguous` even when it said which Grant it was for, so an account with a second Grant over the same payee could not pay. The name only picks among Grants that hold
+  the payment anyway, and is compared as before: a false version or hash is still refused. **This changes when a signature is given.** Migration: none; upgrade it with the Console, which picks by the same file.
 - `relay.evm[]` takes a `second_rpc_url`: a node of another provider, asked when the first cannot be reached, is over its limit, or is one of another chain. All that belongs
   to one request is asked of one node. A chain without it is read as before.
 - The `env:` addresses of `relay.evm` are also resolved, and the block checked, when the relay is off but decision services (`admin.relay_clients`) or the release list read
