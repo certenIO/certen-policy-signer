@@ -4,13 +4,15 @@
  * are held to one file of cases, test/fixtures/kernel/update-coming.json.
  *
  * An adapter of statement version 4 proves nothing from the update KourouPatch1 on. A change that goes back to version 4 alone runs today, and from the update on
- * the account can neither pay nor take back the change: for good. So once a release list names a pair of version 5 (a row with a `role`) for the partition of
- * the account, a change must leave the account one of them, or the verifier that the validators still sign for. The level that runs today is not asked for:
- * the day before the update is when it matters. Pure.
+ * the account can neither pay nor take back the change: for good. So once a release list names a pair of version 5 (rows with a `role`) for the partition of
+ * the account, a change must leave the account a whole pair: the one for payments and the one for changes of control, over one anchor. Half of one is none: the one
+ * for changes of control lets no payment through, and with the one for payments alone nothing is left to change the verifiers with at the next update. The verifier
+ * of the validators counts only while the list says that somebody signs for it. The level that runs today is not asked for: the day before the update is when it
+ * matters. Pure.
  */
-export interface UpdateRow { address: string; name: string; partition?: string; role?: string }
-/** One chain of a release list. `nobodySigns`: the verifiers on it for which nobody signs any more. */
-export interface UpdateChain { verifiers: readonly UpdateRow[]; nobodySigns?: readonly string[] }
+export interface UpdateRow { address: string; name: string; partition?: string; role?: string; anchor?: string }
+/** One chain of a release list. `nobodySigns`, `somebodySigns`: the verifiers on it for which nobody signs any more, and those of the validators for which somebody does. Of one that stands in both nobody does. */
+export interface UpdateChain { verifiers: readonly UpdateRow[]; nobodySigns?: readonly string[]; somebodySigns?: readonly string[] }
 export interface UpdateChange {
   /** Null: the list does not name the chain. */
   chain: UpdateChain | null;
@@ -23,10 +25,11 @@ export interface UpdateChange {
   ops: readonly { add: boolean; address: string }[];
 }
 /**
- * `kept`: one that lasts stays, or the change takes none away, or the list has none. `unprepared`: the account had none and has none yet, and the change only
- * makes room. `lost`: it goes back to, or stays with, what proves nothing from the update on. `unknown`: that hangs on what is not known here.
+ * `kept`: a whole pair stays, or nothing that lasts is taken away, or the list has none of version 5. `elsewhere`: the list has some, but none for this partition, so nothing was
+ * compared: say it, and go on. `unprepared`: the account had no pair and has none yet, and the change only makes room. `lost`: it goes back to, or stays with, what proves nothing
+ * from the update on. `unknown`: that hangs on what is not known here. `unlisted`: the list has nothing for the chain, so nothing can be checked: as with no list.
  */
-export type ForUpdate = 'kept' | 'unprepared' | 'lost' | 'unknown';
+export type ForUpdate = 'kept' | 'elsewhere' | 'unprepared' | 'lost' | 'unknown' | 'unlisted';
 
 const low = (a: string): string => a.toLowerCase();
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
@@ -41,21 +44,31 @@ export function rowsForUpdate(chain: UpdateChain | null, homes: readonly string[
 export function forUpdate(c: UpdateChange): ForUpdate {
   const last = new Map(c.ops.map((o) => [low(o.address), o.add]));
   const homes = [c.partition, c.movingTo].filter((p): p is string => p !== null);
+  if (last.size === 0) return 'kept';
+  const rows = c.chain?.verifiers ?? [];
+  if (rows.length === 0) return 'unlisted';
+  if (rowsForUpdate(c.chain, []).length === 0) return 'kept';
   const next = rowsForUpdate(c.chain, homes);
-  if (last.size === 0 || next.length === 0) return 'kept';
-  const dead = new Set((c.chain?.nobodySigns ?? []).map(low));
-  // What the validators sign for reads no level, for as long as they sign. It is `V`, or `V` and a number, and its row names no partition.
-  const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.partition === undefined && /^v\d*$/i.test(r.name) && !dead.has(low(r.address));
-  const lasts = (a: string): boolean => next.some((r) => low(r.address) === a) || (c.chain?.verifiers ?? []).some((r) => low(r.address) === a && ofValidators(r));
+  if (next.length === 0) return 'elsewhere';
+  const dead = new Set((c.chain?.nobodySigns ?? []).map(low)), alive = new Set((c.chain?.somebodySigns ?? []).map(low));
+  // What the validators sign for reads no level. It is `V`, or `V` and a number, and its row names no partition.
+  const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.anchor === undefined && r.partition === undefined && /^v\d*$/i.test(r.name);
+  const signed = (a: string): boolean => rows.some((r) => low(r.address) === a && ofValidators(r) && alive.has(a) && !dead.has(a));
+  const lasts = (a: string): boolean => next.some((r) => low(r.address) === a) || signed(a);
+  // Of version 4, and somebody signs: it proves today, so it can still bring in a pair.
+  const today = (a: string): boolean => rows.some((r) => low(r.address) === a && !ofValidators(r) && r.role === undefined && r.anchor === undefined && !dead.has(a)
+    && (r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
+  const whole = (set: readonly string[]): boolean => set.some(signed) || next.some((a) => a.role === 'payments' && a.anchor !== undefined && set.includes(low(a.address))
+    && next.some((b) => b.role === 'control' && b.anchor !== undefined && low(b.anchor) === low(a.anchor!) && same(b.partition!, a.partition!) && set.includes(low(b.address))));
   const adds = [...last].filter(([, there]) => there).map(([a]) => a);
   const takes = [...last].some(([a, there]) => !there && lasts(a));
   const now = c.current === null ? null : c.current.map(low).filter((a) => a !== NOBODY);
-  const after = [...(now ?? []).filter((a) => last.get(a) !== false), ...adds].filter(lasts);
-  if (after.length > 0) {
+  const after = [...(now ?? []).filter((a) => last.get(a) !== false), ...adds];
+  if (whole(after)) {
     // Without the partition a pair of any one counts, and what stays can be the pair of another one.
-    const reads = new Set([...after, ...[...last.keys()].filter(lasts)].flatMap((a) => next.filter((r) => low(r.address) === a).map((r) => low(r.partition!))));
+    const reads = new Set([...after, ...last.keys()].filter(lasts).flatMap((a) => next.filter((r) => low(r.address) === a).map((r) => low(r.partition!))));
     return takes && homes.length === 0 && reads.size > 1 ? 'unknown' : 'kept';
   }
-  if (!takes && adds.length === 0) return now === null ? 'kept' : 'unprepared';
-  return now === null ? 'unknown' : 'lost';
+  if (now === null) return !takes && adds.length === 0 ? 'kept' : 'unknown';
+  return adds.length === 0 && !whole(now) && after.some(today) ? 'unprepared' : 'lost';
 }

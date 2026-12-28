@@ -13,7 +13,7 @@
  * account that gets one can stand still for good. So a change is held to the rules of the SDK (`verifierProblems`), as far as they can be known here: which verifiers an account
  * has now is known only when the signer says it (`kernelNow`). Where the account is, it works out from Accumulate's routing table, which the list carries as `routing`.
  */
-import { forUpdate } from '../contract/binding/kernel-update.js';
+import { forUpdate, type ForUpdate } from '../contract/binding/kernel-update.js';
 import { partitionOf, routes, routingProblem, samePartition, strangeMember, type KernelRoutingTable } from './partition.js';
 
 export interface KernelReleaseVerifier {
@@ -32,7 +32,7 @@ export interface KernelReleaseVerifier {
 export interface KernelReleaseList {
   release?: string;
   kernelCreationHash: string;
-  chains: Record<string, { verifiers: KernelReleaseVerifier[]; /** The helpers an account may be given. */ helpers?: KernelReleaseVerifier[]; /** The verifiers for which nobody signs any more. */ nobodySigns?: string[] }>;
+  chains: Record<string, { verifiers: KernelReleaseVerifier[]; /** The helpers an account may be given. */ helpers?: KernelReleaseVerifier[]; /** The verifiers for which nobody signs any more. */ nobodySigns?: string[]; /** The verifiers of the validators for which somebody signs: only such a one lasts when Accumulate changes its rules (T-408). */ somebodySigns?: string[] }>;
   /** `routing` of a node's answer to `network-status`. Without it nobody here can say on which partition an account is. */
   routing?: KernelRoutingTable;
 }
@@ -75,8 +75,10 @@ export function kernelReleaseFromEnv(env: Record<string, string | undefined>): K
   for (const [id, chain] of Object.entries(v['chains'])) {
     if (!/^[1-9][0-9]*$/.test(id) || !isObj(chain) || !Array.isArray(chain['verifiers'])) return bad(`chain ${id}`);
     if (chain['helpers'] !== undefined && !Array.isArray(chain['helpers'])) return bad(`chain ${id}: its helpers are no list`);
-    const dead = chain['nobodySigns'];
-    if (dead !== undefined && !(Array.isArray(dead) && dead.every((a) => typeof a === 'string' && /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(a)))) return bad(`chain ${id}: its nobodySigns is no list of addresses`);
+    for (const mark of ['nobodySigns', 'somebodySigns']) {
+      const marked = chain[mark];
+      if (marked !== undefined && !(Array.isArray(marked) && marked.every((a) => typeof a === 'string' && /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(a)))) return bad(`chain ${id}: its ${mark} is no list of addresses`);
+    }
     for (const [what, rows] of [['verifier', chain['verifiers']], ['helper', chain['helpers'] ?? []]] as [string, unknown[]][]) {
       const seen = new Map<string, boolean>();
       for (const [i, x] of rows.entries()) {
@@ -142,11 +144,14 @@ export interface VerifierChange {
   /** The verifiers the account has now, by the word of the signer. Null: it did not say. */
   now: readonly string[] | null;
 }
-export interface VerifierRefusal { code: 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown'; detail: string }
+export interface VerifierRefusal { code: 'release_list_missing' | 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown'; detail: string }
 
 /** Why this change of verifiers must not be approved, or null. */
 export function verifierRefusal(list: KernelReleaseList, change: VerifierChange): VerifierRefusal | null {
   const { chainId, account, ops } = change;
+  if (ops.length > 0 && rowsOf(list, chainId).length === 0) {
+    return { code: 'release_list_missing', detail: `this console's list of released verifiers (SEAT_KERNEL_RELEASE_LIST) names none for chain ${chainId}, so a change of who controls the money there cannot be checked` };
+  }
   const added = ops.filter((o) => o.op === 'add');
   const stranger = added.find((o) => releasedRow(list, chainId, o) === undefined);
   if (stranger !== undefined) return { code: 'verifier_not_released', detail: `${stranger.address} is not on the list of released verifiers for chain ${chainId}` };
@@ -164,23 +169,26 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
       return { code: 'verifier_partition_unknown', detail: `${word(row)} reads partition ${row.partition} of Accumulate, and ${list.routing === undefined
         ? 'this console\'s list of released verifiers has no routing table (routing), so it is not known' : `the routing table in this console's list does not say`} whether ${account} is on it` };
     }
-    if (!samePartition(home, row.partition)) return { code: 'verifier_partition', detail: `${word(row)} reads partition ${row.partition} of Accumulate, and ${account} is on ${home}: it can prove nothing that the account writes` };
+    if (!samePartition(home, row.partition)) return { code: 'verifier_partition', detail: `${word(row)} reads partition ${row.partition} of Accumulate, and ${account} is on ${home}: it can prove nothing that the account writes. If Accumulate is about to move the account to ${row.partition}, this console is not told of that, and it takes such a pair only once the account is there` };
   }
 
   // the last operation on an address is the one that counts
   const last = new Map(ops.map((o) => [o.address, o.op]));
+  /** After the change: there, not there, or not known, which is when the signer did not say what the account has. */
+  const has = (r: KernelReleaseVerifier): boolean | undefined => (last.has(low(r.address)) ? last.get(low(r.address)) === 'add' : change.now?.includes(low(r.address)));
   for (const [address, op] of last) {
     const row = releasedRow(list, chainId, { address });
     if (row?.role === undefined) continue;
     const others = rowsOf(list, chainId).filter((x) => x.role !== undefined && x.role !== row.role && low(x.anchor!) === low(row.anchor!) && samePartition(x.partition!, row.partition!));
     const names = others.map(word).join(' and ');
-    if (op === 'add' && !others.some((x) => last.get(low(x.address)) === 'add')) {
+    if (op === 'add' && !others.some((x) => has(x) === true)) {
       return { code: 'control_pair_incomplete', detail: `${word(row)} is added without ${others.length === 0 ? 'its other half, which the list of released verifiers does not name' : names}. ${row.role === 'payments'
-        ? 'When Accumulate changes its rules, the one for payments stops, and nothing is left to change the verifiers with' : 'The one for changes of control never lets a payment through'}. Both are added in one change; whether the account has the other one already is not known here` };
+        ? 'When Accumulate changes its rules, the one for payments stops, and nothing is left to change the verifiers with' : 'The one for changes of control never lets a payment through'}. Both are added in one change${change.now === null ? '; whether the account has the other one already is not known here' : ', and the account does not have the other one'}` };
     }
-    const staying = others.filter((x) => last.get(low(x.address)) !== 'remove');
+    // One that stays with another half of its own is still a pair.
+    const staying = others.filter((x) => has(x) !== false && !rowsOf(list, chainId).some((y) => y.role === row.role && low(y.address) !== address && low(y.anchor!) === low(row.anchor!) && samePartition(y.partition!, row.partition!) && has(y) === true));
     if (op === 'remove' && staying.length > 0) {
-      return { code: 'control_pair_incomplete', detail: `${word(row)} is removed and ${staying.map(word).join(' and ')} can stay without it. ${row.role === 'payments'
+      return { code: 'control_pair_incomplete', detail: `${word(row)} is removed and ${staying.map(word).join(' and ')} ${change.now === null ? 'can stay' : 'stays'} without it. ${row.role === 'payments'
         ? 'No payment gets through that one' : 'When Accumulate changes its rules, nothing is left to change the verifiers with'}. Both are removed in one change` };
     }
   }
@@ -190,17 +198,17 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
   }
   // T-408: going back to what proves nothing from Accumulate's next update on. A record of Midnight (no address of 20 bytes) reads no level.
   const left = leavesForUpdate(list, change);
-  const end = 'From KourouPatch1 on the account could neither pay nor be changed, and nobody could help it then';
-  if (left === 'lost') return { code: 'update_coming', detail: `after this change ${account} has no verifier for the next rules of Accumulate on chain ${chainId}, though the list of released verifiers names one. ${end}` };
+  const end = 'From KourouPatch1 on the account could not pay, or could never be changed again, and nobody could help it then';
+  if (left === 'lost') return { code: 'update_coming', detail: `after this change ${account} has no whole pair of verifiers for the next rules of Accumulate on chain ${chainId}, though the list of released verifiers names one: one for payments and one for changes of control, over one anchor. ${end}` };
   if (left === 'unknown') {
-    return { code: 'update_coming_unknown', detail: `it is not known whether ${account} still has a verifier for the next rules of Accumulate on chain ${chainId} after this change. ${change.now === null
+    return { code: 'update_coming_unknown', detail: `it is not known whether ${account} still has a whole pair of verifiers for the next rules of Accumulate on chain ${chainId} after this change. ${change.now === null
       ? 'The signer did not say which verifiers the account has now (kernelNow)' : 'The list of released verifiers has no routing table that says on which partition of Accumulate the account is'}. ${end}` };
   }
   return null;
 }
 
 /** What the change leaves the account with for the next update of Accumulate: the rule that the SDK and the signer hold it to as well. */
-export function leavesForUpdate(list: KernelReleaseList, change: VerifierChange): ReturnType<typeof forUpdate> {
+export function leavesForUpdate(list: KernelReleaseList, change: VerifierChange): ForUpdate {
   const ops = change.ops.filter((o) => o.address.length === 42).map((o) => ({ add: o.op === 'add', address: o.address }));
   const id = String(change.chainId);
   return forUpdate({ chain: Object.hasOwn(list.chains, id) ? list.chains[id]! : null, partition: partitionOf(list.routing, change.account), movingTo: null, current: change.now, ops });

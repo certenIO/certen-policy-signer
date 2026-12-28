@@ -29,7 +29,7 @@ import { KERNEL_INDEX_MAGIC, KERNEL_MEMO, encodeKernelHeader, kernelTxHash, kern
 export type KernelRefusalCode =
   | 'kernel_transaction_not_sent' | 'transaction_not_sent' | 'text_not_storable' | 'transaction_hash_unverifiable' | 'transaction_type_mismatch' | 'transaction_body_missing' | 'transaction_body_not_shown' | 'transaction_body_not_canonical' | 'transaction_hash_mismatch'
   | 'transaction_account_mismatch' | 'kernel_intent_undecodable' | 'kernel_order_not_understood' | 'kernel_claims_not_understood' | 'header_metadata_unreadable'
-  | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'helper_not_released' | 'decode_required' | VerifierRefusal['code'];
+  | 'kernel_payment_never_runs' | 'effects_format' | 'leaf_expiry_passed' | 'release_list_missing' | 'helper_not_released' | 'decode_required' | 'kernel_epoch_differs' | VerifierRefusal['code'];
 
 export interface KernelRefusal {
   code: KernelRefusalCode;
@@ -38,14 +38,16 @@ export interface KernelRefusal {
   detail: string;
 }
 
+export interface KernelStateNow { epoch: string; verifiers: readonly string[] }
+
 export type KernelReading =
   | { state: 'none' }
   | ({ state: 'unreadable'; about: 'kernel' | 'data_write'; sent: boolean; oldSigner: boolean } & KernelRefusal)
   | { state: 'read'; txHash: string; intent: KernelIntent; order: KernelLegOrder | null; claims: KernelClaims | null;
     /** the further key books that the header names: each must approve this one payment too (field 7, VR T-362) */
     approvers: readonly string[];
-    /** the verifiers the account has now, as the signer read them from the kernel itself (`kernelNow`, T-408); null when it did not say, or said it of another account */
-    now: readonly string[] | null };
+    /** the verifiers the account has now and the epoch it is in, as the signer read them from the kernel itself (`kernelNow`, T-408); null when it did not say, or said it of another account */
+    now: KernelStateNow | null };
 
 const MAGIC_HEX = Buffer.from(KERNEL_INDEX_MAGIC, 'ascii').toString('hex');
 /** The declaration of effects (DESIGN section 7) has no frozen format yet: a batch that carries one says something this console cannot read. */
@@ -110,12 +112,13 @@ function headerBytes(fields: Parameters<typeof encodeKernelHeader>[0], approvers
 }
 
 /** Said by the signer and not by the transaction, so it is taken only for the very kernel that the change is about, and only when all of it reads as addresses. */
-function verifiersNow(request: PolicyRequest, intent: KernelIntent): readonly string[] | null {
+function verifiersNow(request: PolicyRequest, intent: KernelIntent): KernelStateNow | null {
   const said = (request as { kernelNow?: unknown }).kernelNow;
   const [leg] = intent.legs;
   if (intent.kind !== 'control' || leg === undefined || leg.midnight || !isObj(said) || said['chainId'] !== String(leg.chainId) || typeof said['kernel'] !== 'string' || said['kernel'].toLowerCase() !== leg.kernel) return null;
-  const v = said['verifiers'];
-  return Array.isArray(v) && v.length > 0 && v.length <= 4 && v.every((a) => typeof a === 'string' && /^0x[0-9a-f]{40}$/i.test(a)) ? (v as string[]).map((a) => a.toLowerCase()) : null;
+  const v = said['verifiers'], epoch = said['epoch'];
+  if (typeof epoch !== 'string' || !/^0x[0-9a-f]{64}$/i.test(epoch)) return null;
+  return Array.isArray(v) && v.length > 0 && v.length <= 4 && v.every((a) => typeof a === 'string' && /^0x[0-9a-f]{40}$/i.test(a)) ? { epoch: epoch.toLowerCase(), verifiers: (v as string[]).map((a) => a.toLowerCase()) } : null;
 }
 
 function read(request: PolicyRequest): KernelReading {
@@ -248,7 +251,11 @@ export function kernelRefusal(reading: KernelReading, nowMs: number, release: Ke
         ...(leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => (o.kind === 1 ? { op: 'add' as const, address: o.addr, codeHash: o.codeHash } : { op: 'remove' as const, address: o.addr })),
         ...(leg.midnight?.kind === 2 ? leg.midnight.ops.map((o) => ({ op: o.op, address: o.id })) : []),
       ];
-      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops, now: reading.now });
+      // What the account has now is not what this change will meet: two that are each right alone could lock it one after the other. The signer asks again, and then it is judged.
+      if (reading.now !== null && reading.now.epoch !== leg.epoch.toLowerCase()) {
+        return { code: 'kernel_epoch_differs', detail: `this change is written for epoch ${leg.epoch} of the account, and the account is in ${reading.now.epoch}: another change comes before it, or has run since it was made. Until the account is in its epoch it cannot run, and nobody can say what it leaves` };
+      }
+      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops, now: reading.now?.verifiers ?? null });
       if (bad !== null) return bad;
       for (const o of (leg.ops ?? []).filter((x) => x.kind === 3)) {
         const helper = helperRefusal(release, leg.chainId, { address: o.addr, codeHash: o.codeHash });
