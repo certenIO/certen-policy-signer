@@ -11,6 +11,9 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **A seat rejects what a stranger parks on an account (T-437).** Such a transaction is no payment, so a seat with `binding` could not sign even a reject for it. When the Console has denied exactly that transaction, the seat now casts its
+  reject vote, with `submit_reject_vote: true`. Nothing else is ever signed for it. A Console from before this answers as before, and the seat withholds.
+- **A Grant can be signed by officers who are delegates of the grantor's page (T-429).** This signer reads such an entry. One from before this refuses the whole Grant account (`account_entry_undecodable`), so update every signer before the first one is written.
 - **Breaking: a change of the verifiers of a kernel account needs a release list (T-408).** New key `kernel.release_list_file` (or `kernel.release_list` inline). Without it such a change gets no approval, by name
   (`kernel_release_list_missing`), from the machine vote and from officer intake. Rejects and payments are as before.
   So does one on a chain for which the list names no verifier, and a change of attestors on Midnight: name every chain of your kernel accounts.

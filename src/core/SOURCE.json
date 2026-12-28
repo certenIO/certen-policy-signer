@@ -1,5 +1,5 @@
 {
-  "commit": "0f0cd967db6e960aeba18a948194d8ac51a6f220",
+  "commit": "ea13a2c210c5705592148b40ec0fef2b1fd79766",
   "dir": "packages/core/src",
   "files": {
     "bytes.ts": "a6e87147398be7fab345727dbef4f4cb1b953972dff446ccbe14d3caef61d7d7",
@@ -19,7 +19,7 @@
     "reader.ts": "239d4807f600e0dda373cfba0d81b6189d00172f37c9eba98ad1fd3a9eb7721e",
     "log.ts": "d3dfd063cf47260d3bcba847847e2c892a4f384cc1f04b6fefe2725ffd39c34c",
     "decision-identity.ts": "477872451e1cc69d979494ed67e4a69797273a6115c94eec9d8fe3e151001cdf",
-    "decision-binding.ts": "ba9c6bca3d290d1ae8043cae222b63c47fca100b0de102cf47eacecac094044a",
+    "decision-binding.ts": "78f8601c419d5abb19f414be195a9fb1eeb21f7fc8fea1c071cdd210c807987c",
     "pause.ts": "bffc72ef89f350da78e66e387fd50ff4eed123ae7065a9b98e74ee6fe6bc5035",
     "calldata-keccak.ts": "e3c6468bc4c8a6f0e18b1f857f5c62703e910a0fd6cf274631363913f903c00a",
     "calldata-registry.ts": "b54fe01fd20265fb1274958717c3eb57fa78df60e5aff779260c1cf874bbe29e",

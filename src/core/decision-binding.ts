@@ -30,9 +30,9 @@
  * A presented transaction that declares no legCount is a single action: that is for fixtures, the production caller must
  * derive legCount from the transaction's legs and always supply it.
  */
-import { CoreError, hasLoneSurrogate } from './bytes.js';
+import { CoreError, hash32, hasLoneSurrogate } from './bytes.js';
 import { ACTION_KINDS, SUBJECT_TYPES, isAdiUrl, type SubjectType } from './grant-profile.js';
-import { hashDecision, hashRequest } from './hashes.js';
+import { digestHex, hashDecision, hashRequest, taggedPreimage } from './hashes.js';
 import { closedObject, dataArray, dataObject, isHash, isIdentity, isSeatId, isTime } from './decision-identity.js';
 
 export const DECISION_SCHEMA = 'certen.decision/v1';
@@ -273,6 +273,49 @@ export function bindDecision(input: BindInput): BindResult {
     seat: decision.seat,
     state: { ...state, consumed: [...state.consumed, decision.nonce] },
     event: { kind: 'decision.consumed', payload: { requestHash: decision.requestHash, nonce: decision.nonce } },
+  };
+}
+
+/** The tag of a refusal that names a whole transaction. */
+export const REJECT_TAG = 'certen:reject:v1';
+/**
+ * What the `requestHash` of a denial holds when the transaction is no payment that a decision can be bound to (T-437, DE-118): SHA-256( lp("certen:reject:v1") || lp(transaction hash) ).
+ * The transaction hash covers the principal and the body, and the tag keeps it apart from every request hash.
+ */
+export const rejectHash = (txHash: unknown): string => digestHex(taggedPreimage(REJECT_TAG, [hash32(txHash, 'txHash')]));
+
+/**
+ * The binding of a DENIAL to a whole transaction (DE-118, DE-119): so that a seat can cast its reject vote on what a stranger parks on an account. An approval is never bound this way
+ * (`reject_only`), whatever else the record says. The caller MUST have found for itself that the transaction is no payment it can bind; one that it can bind goes to `bindDecision`.
+ * The other steps and their order are those of `bindDecision`; the record names no Grant.
+ */
+export function bindReject(input: BindInput): BindResult {
+  const inp = closedObject(input, ['state', 'now', 'decision', 'presented']);
+  if (inp === null) return refuse('binding_input_malformed', 'shape');
+  const now = inp['now'];
+  if (!isTime(now)) return refuse('binding_input_malformed', 'now');
+  const checked = validateBindingState(inp['state']);
+  if (!checked.ok) return refuse(checked.reason, checked.detail);
+  const state = checked.state;
+  if (state.expectedPolicyHash === null) return refuse('policy_pin_missing');
+  const p = closedObject(inp['presented'], ['txHash', 'seat']);
+  if (p === null || !isHash(p['txHash']) || !isSeatId(p['seat'])) return refuse('presented_malformed');
+  const d = readDecision(inp['decision']);
+  if (d === 'decision_malformed' || d === 'nonce_malformed') return refuse(d);
+  if (d.decision !== 'deny') return refuse('reject_only');
+  if (now < d.issuedAt) return refuse('decision_not_yet_valid');
+  if (now >= d.expiresAt) return refuse('decision_expired');
+  if (d.expiresAt - d.issuedAt > state.maxWindowSeconds) return refuse('decision_window_too_long');
+  if (d.requestHash !== rejectHash(p['txHash'])) return refuse('request_mismatch');
+  if (d.grantHash !== null) return refuse('grant_hash_mismatch');
+  if (d.policyHash !== state.expectedPolicyHash) return refuse('policy_hash_mismatch');
+  if (d.seat !== p['seat']) return refuse('seat_mismatch');
+  if (!state.authorizedApprovers.includes(d.approver)) return refuse('approver_not_authorized');
+  if (state.consumed.includes(d.nonce)) return refuse('decision_replayed');
+  return {
+    ok: true, verb: 'deny', requestHash: d.requestHash, decisionHash: hashDecision(d), nonce: d.nonce, grantHash: null, policyHash: d.policyHash, policyPinned: true, approver: d.approver, seat: d.seat,
+    state: { ...state, consumed: [...state.consumed, d.nonce] },
+    event: { kind: 'decision.consumed', payload: { requestHash: d.requestHash, nonce: d.nonce } },
   };
 }
 

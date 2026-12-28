@@ -17,7 +17,7 @@
  * A failure to read the world or to write the journal is a refusal, never an allow.
  */
 import { readClaims } from './claims.js';
-import { bindDecision, type BindingState } from '../core/decision-binding.js';
+import { bindDecision, bindReject, rejectHash, type BindingState } from '../core/decision-binding.js';
 import { HASH_RE } from '../core/bytes.js';
 import { isHash } from '../core/decision-identity.js';
 import { hashRequest } from '../core/hashes.js';
@@ -143,6 +143,11 @@ export async function verifyBinding(a: {
   // 0. the pin gate (DE-93): before anything of the step is read
   const pin = runtime.pins.gate(rules.seat);
   if (!pin.ok) return refuse(rfacts, pin.reason, undefined, pin.cause);
+  // T-437 (DE-118, DE-119): the denial of a transaction that is no payment this seat can bind, for example what a stranger parks on an account. This signer has just found that for itself;
+  // a payment goes on below, and so does everything that is not a denial of exactly this transaction.
+  if ((!built.ok || built.value.legCount !== 1) && rfacts.txHash !== '' && reply['decision'] === 'deny' && isObj(rec) && rec['requestHash'] === rejectHash(rfacts.txHash)) {
+    return rejectWhole({ rec, rules, runtime, now, pinned: pin.pin, gate: a.gate, facts: { requestHash: rec['requestHash'], nonce: isHash(rec['nonce']) ? rec['nonce'] : '', txHash: rfacts.txHash } });
+  }
   if (!built.ok) return refuse(rfacts, built.reason ?? 'presented_malformed', built.detail);
   const { request, principal } = built.value;
   let { grantRef, grantRefHash, assertedSubject } = built.value;
@@ -234,25 +239,49 @@ export async function verifyBinding(a: {
   if (stop !== undefined) return refuse(rfacts, stop);
 
   // 4. the core, with the nonce consumed (durable) inside the same exclusive step
+  return consuming(runtime, rfacts, (consumed) => {
+    const r = bindDecision({ state: { ...base, consumed }, now, decision: rec, presented });
+    if (!r.ok) {
+      const detail = r.detail ?? (r.reason === 'grant_unverified' ? headDetail : r.reason === 'subject_unproven' ? subjectDetail : undefined);
+      return { result: refuse(rfacts, r.reason, detail) };
+    }
+    return {
+      result: {
+        ok: true, verb: r.verb, requestHash: r.requestHash, decisionHash: r.decisionHash, nonce: r.nonce, grantHash: r.grantHash,
+        policyHash: r.policyHash, policyPinned: r.policyPinned, approver: r.approver, seat: r.seat, subject, facts,
+      },
+      consume: { requestHash: r.requestHash, nonce: r.nonce, ...(facts === null ? {} : { extra: { facts: factsRecord(facts) } }) },
+    };
+  });
+}
+
+/** The only thing that can come of it is a bound denial, so the only signature is a reject vote. No Grant and no subject are read: neither is a reason not to refuse (DE-115). */
+async function rejectWhole(a: { rec: Record<string, unknown>; rules: BindingRules; runtime: BindingRuntime; now: number; pinned: string; gate: ((subject: null) => string | undefined) | undefined; facts: RefusalFacts }): Promise<BindingOutcome> {
+  const { rec, rules, runtime, facts } = a;
+  if (rec['decision'] !== 'deny') return refuse(facts, 'decision_malformed', 'verb_mismatch');
+  const stop = a.gate?.(null);
+  if (stop !== undefined) return refuse(facts, stop);
+  const state: Omit<BindingState, 'consumed'> = {
+    requireGrant: rules.requireGrant, grantHeadHash: null, grantHeadSubject: null, expectedPolicyHash: a.pinned, authorizedApprovers: [...rules.authorizedApprovers], maxWindowSeconds: rules.maxWindowSeconds,
+  };
+  return consuming(runtime, facts, (consumed) => {
+    const r = bindReject({ state: { ...state, consumed }, now: a.now, decision: rec, presented: { txHash: facts.txHash, seat: rules.seat } });
+    if (!r.ok) return { result: refuse(facts, r.reason, r.detail) };
+    return {
+      result: { ok: true, verb: 'deny', requestHash: r.requestHash, decisionHash: r.decisionHash, nonce: r.nonce, grantHash: null, policyHash: r.policyHash, policyPinned: r.policyPinned, approver: r.approver, seat: r.seat, subject: null, facts: null },
+      consume: { requestHash: r.requestHash, nonce: r.nonce },
+    };
+  });
+}
+
+/** One exclusive step of the nonce store: what it cannot write, or does not take again yet, is a refusal by name. */
+async function consuming(runtime: BindingRuntime, facts: RefusalFacts, decide: Parameters<typeof runtime.nonces.consumeWith<BindingOutcome>>[0]): Promise<BindingOutcome> {
   try {
-    return await runtime.nonces.consumeWith<BindingOutcome>((consumed) => {
-      const r = bindDecision({ state: { ...base, consumed }, now, decision: rec, presented });
-      if (!r.ok) {
-        const detail = r.detail ?? (r.reason === 'grant_unverified' ? headDetail : r.reason === 'subject_unproven' ? subjectDetail : undefined);
-        return { result: refuse(rfacts, r.reason, detail) };
-      }
-      return {
-        result: {
-          ok: true, verb: r.verb, requestHash: r.requestHash, decisionHash: r.decisionHash, nonce: r.nonce, grantHash: r.grantHash,
-          policyHash: r.policyHash, policyPinned: r.policyPinned, approver: r.approver, seat: r.seat, subject, facts,
-        },
-        consume: { requestHash: r.requestHash, nonce: r.nonce, ...(facts === null ? {} : { extra: { facts: factsRecord(facts) } }) },
-      };
-    });
+    return await runtime.nonces.consumeWith<BindingOutcome>(decide);
   } catch (e) {
     // DAX-F191b: a released decision presented inside its wait: nothing consumed, nothing written; the caller withholds and says so
-    if (e instanceof DecisionRetryHeld) return refuse(rfacts, 'decision_retry_held', `attempt ${e.attempt} retry_after ${e.retryAfter}`);
-    if (e instanceof JournalError) return refuse(rfacts, e.reason === 'decision_replayed' ? 'decision_replayed' : 'decision_not_recorded', e.reason === 'decision_replayed' ? undefined : `${e.reason}${e.detail ? ' ' + e.detail : ''}`);
+    if (e instanceof DecisionRetryHeld) return refuse(facts, 'decision_retry_held', `attempt ${e.attempt} retry_after ${e.retryAfter}`);
+    if (e instanceof JournalError) return refuse(facts, e.reason === 'decision_replayed' ? 'decision_replayed' : 'decision_not_recorded', e.reason === 'decision_replayed' ? undefined : `${e.reason}${e.detail ? ' ' + e.detail : ''}`);
     throw e;
   }
 }
