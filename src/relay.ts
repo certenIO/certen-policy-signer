@@ -165,12 +165,38 @@ export function makeUpstream(d: UpstreamDeps): Upstream {
   };
 }
 
+/**
+ * One evidence file of a payment from the gateway, sent on as the bytes that came, and only when they hash to the name that was asked for. Shared by the hub
+ * relay and the decision-service relay. One file at a time: a file can be large, and two together would be twice that in the memory of a seat's signer.
+ */
+export function makeEvidenceFiles(d: UpstreamDeps & { gateway?: { url: string; apiKey: string } }): (res: http.ServerResponse, id: string, sha: string) => Promise<void> {
+  const fileOf = makeUpstreamBytes({ ...d, timeoutMs: EVIDENCE_TIMEOUT_MS, gatewayApiKey: d.gateway?.apiKey });
+  let last: Promise<unknown> = Promise.resolve();
+  const one = async (res: http.ServerResponse, gateway: { url: string; apiKey: string }, id: string, sha: string): Promise<void> => {
+    const file = await fileOf(`${gateway.url.replace(/\/+$/, '')}/v1/transaction/${id.toLowerCase()}/evidence/${sha}`, { method: 'GET', headers: { 'x-api-key': gateway.apiKey } }, MAX_EVIDENCE_FILE);
+    if ('error' in file) return send(res, 502, { error: file.error });
+    if (file.status !== 200) return send(res, file.status, { error: 'the gateway did not send the evidence file' });
+    if (createHash('sha256').update(file.bytes).digest('hex') !== sha) return send(res, 502, { error: 'the evidence file does not hash to its name' });
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    res.end(file.bytes);
+  };
+  return async (res, id, sha) => {
+    if (!UUID.test(id)) return send(res, 400, { error: 'id must be a UUID' });
+    if (!/^[0-9a-f]{64}$/.test(sha)) return send(res, 400, { error: 'an evidence file is named by its SHA-256, 64 lowercase hex characters' });
+    const gateway = d.gateway;
+    if (!gateway) return send(res, 503, { error: 'relay gateway not configured' });
+    const mine = last.then(() => one(res, gateway, id, sha));
+    last = mine.catch(() => undefined);
+    return mine;
+  };
+}
+
 export function createRelayHandler(d: RelayDeps): RelayHandler {
   if (!d.token) throw new Error('relay: refusing to start without a token');
   const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
 
-  const fileOf = makeUpstreamBytes({ fetchImpl: d.fetchImpl, timeoutMs: EVIDENCE_TIMEOUT_MS, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
+  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway });
 
   return async (req, res, url) => {
     const path = url.pathname;
@@ -205,19 +231,7 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
     if (path.startsWith(`${RELAY_PREFIX}/gateway/`)) {
       if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
       const ef = EVIDENCE_FILE.exec(path);
-      if (ef) {
-        const [, id, sha] = ef as unknown as [string, string, string];
-        if (!UUID.test(id)) return send(res, 400, { error: 'id must be a UUID' });
-        if (!/^[0-9a-f]{64}$/.test(sha)) return send(res, 400, { error: 'an evidence file is named by its SHA-256, 64 lowercase hex characters' });
-        if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
-        const file = await fileOf(`${d.gateway.url.replace(/\/+$/, '')}/v1/transaction/${id.toLowerCase()}/evidence/${sha}`, { method: 'GET', headers: { 'x-api-key': d.gateway.apiKey } }, MAX_EVIDENCE_FILE);
-        if ('error' in file) return send(res, 502, { error: file.error });
-        if (file.status !== 200) return send(res, file.status, { error: 'the gateway did not send the evidence file' });
-        if (createHash('sha256').update(file.bytes).digest('hex') !== sha) return send(res, 502, { error: 'the evidence file does not hash to its name' });
-        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-        res.end(file.bytes);
-        return;
-      }
+      if (ef) return evidenceFile(res, ef[1]!, ef[2]!);
       let target: string | undefined;
       let bad: string | undefined;
       for (const r of GATEWAY_ROUTES) {

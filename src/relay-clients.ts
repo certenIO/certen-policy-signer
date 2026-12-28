@@ -17,7 +17,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeTxRecord, relaySignatureView } from './accumulate/raw-client.js';
 import { extractAcceptance } from './decode/facts.js';
-import { ACC_URL, DOT_SEGMENT, HEX64, UUID, accError, makeUpstream, readCapped, send } from './relay.js';
+import { ACC_URL, DOT_SEGMENT, HEX64, UUID, accError, makeEvidenceFiles, makeUpstream, readCapped, send } from './relay.js';
 import type { AccountAuthOp, KeyPageOp, KeyPageResult } from './ops/keypage.js';
 import type { ProposalScope } from './officer/intake.js';
 import type { PageState } from './ops/rotate.js';
@@ -159,6 +159,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
   };
   const DUMMY = 'x'.repeat(32);
 
+  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway });
   async function gatewayGet(res: http.ServerResponse, path: string, maxBytes?: number) {
     if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
     const out = await upstream(d.gateway.url.replace(/\/+$/, '') + path, {
@@ -243,6 +244,12 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
       if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
       return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}`, EVIDENCE_LIST_MAX_BYTES);
+    }
+    // GET /relay/transaction/:id/evidence/:sha256/file  VR T-393: one evidence file of any size, byte for byte and hashed here, for the Console's evidence bundle.
+    if ((m = /^\/relay\/transaction\/([^/]+)\/evidence\/([^/]+)\/file$/.exec(path))) {
+      if (!need('proof')) return send(res, 403, { error: 'forbidden: scope proof required' });
+      if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      return evidenceFile(res, m[1], m[2]);
     }
     // GET /relay/transaction/:id/evidence/:sha256  VR T-203: one evidence file that is canonical JSON and small: the entry of the Midnight attestors. It is
     // written out again from what was read, which for canonical JSON is the same bytes: the asker hashes them. A larger file, or one that is no JSON, is 502.

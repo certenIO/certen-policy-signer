@@ -4,6 +4,7 @@
  * Every credential below is a throwaway test string, not a secret; every party is FICTIONAL.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 import http from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -314,6 +315,30 @@ describe('relay clients: routes', () => {
       gwSays = { status: 200, body: file };
       const r = await fetch(`http://127.0.0.1:${port}/relay${paths[1]}`, { headers: C });
       expect(await r.text()).toBe(file);
+    });
+  });
+
+  // VR T-393: the file that proves an EVM leg, for the Console's evidence bundle
+  describe('GET /relay/transaction/:id/evidence/:sha256/file', () => {
+    const body = JSON.stringify({ format: 'x', pad: 'a'.repeat(EVIDENCE_LIST_MAX_BYTES) }) + '\n';
+    const sha = createHash('sha256').update(body).digest('hex');
+    const at = `/relay/transaction/${UUIDV}/evidence/${sha}/file`;
+    afterEach(() => { gwSays = undefined; });
+    it('sends the bytes that hash to the name, larger than the limit of the list, and nothing else', async () => {
+      gwSays = { status: 200, body };
+      const two = await Promise.all([1, 2].map(() => fetch(`http://127.0.0.1:${port}${at}`, { headers: C })));
+      for (const r of two) expect([r.status, r.headers.get('content-type'), await r.text()]).toEqual([200, 'application/octet-stream', body]);
+      expect(gwHeaders['x-api-key']).toBe(GW_KEY);
+      gwSays = { status: 200, body: `${body} ` };
+      expect((await call(port, 'GET', at, C)).status).toBe(502);
+      gwSays = { status: 404, body: '{"code":"KERNEL_EVIDENCE_NOT_FOUND"}' };
+      expect((await call(port, 'GET', at, C)).status).toBe(404);
+    });
+    it('needs the client scope proof and GET, and asks nobody for a bad name', async () => {
+      expect((await call(port, 'GET', at, T)).status).toBe(403);
+      expect((await call(port, 'POST', at, C)).status).toBe(405);
+      for (const p of [at.replace(sha, sha.toUpperCase()), at.replace(sha, 'abc'), at.replace(UUIDV, 'nope')]) expect((await call(port, 'GET', p, C)).status, p).toBe(400);
+      expect(upstreamCalls).toEqual([]);
     });
   });
 
