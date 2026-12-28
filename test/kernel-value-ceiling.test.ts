@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest';
 import pino from 'pino';
 import { MockAccumulateClient } from '../src/accumulate/client.js';
+import type { PricedCall } from '../src/binding/kernel-amounts.js';
 import { makeValueCeilingGuard } from '../src/guard.js';
 import { Orchestrator } from '../src/orchestrator.js';
 import { MockPolicyClient } from '../src/policy/policy.js';
@@ -54,7 +55,7 @@ const open = NOW_S + 3600;
 const leg = (list: Call[], chainId = 11155111): LegSpec => ({ chainId, notAfter: open, payload: calls(list) });
 const pay = (...legs: LegSpec[]): RawTx => kernelTx(legs);
 
-async function vote(tx: RawTx, ceiling: bigint | undefined) {
+async function vote(tx: RawTx, ceiling: bigint | undefined, pricedCalls?: PricedCall[]) {
   const acc = new MockAccumulateClient();
   const txHash = hashOf(tx);
   acc.addPending(txHash, { rawTransaction: tx, body: tx.body, principal: String(tx.header['principal']) });
@@ -62,7 +63,7 @@ async function vote(tx: RawTx, ceiling: bigint | undefined) {
   const orch = new Orchestrator({
     pauses: NO_PAUSES, accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7)), PAGE),
     policy: new MockPolicyClient(() => ({ decision: 'approve', reason: 'FICTIONAL engine approved' })), store, resolver: new Resolver(acc),
-    logger: pino({ level: 'silent' }), now: () => NOW_S * 1000, ...(ceiling !== undefined ? { options: { guard: makeValueCeilingGuard(ceiling) } } : {}),
+    logger: pino({ level: 'silent' }), now: () => NOW_S * 1000, ...(ceiling !== undefined ? { options: { guard: makeValueCeilingGuard(ceiling), ...(pricedCalls ? { pricedCalls } : {}) } } : {}),
   });
   const out = await orch.handle({ txHash, signerUrl: PAGE });
   return { signed: acc.submissions.length, status: out.status, lastError: out.lastError, receipt: (await store.getReceipt(txHash)) as Record<string, any> | undefined };
@@ -154,5 +155,48 @@ describe('T-11: a kernel call that cannot be priced is refused by name, never re
   });
   it('near miss: a CONTROL leg moves no value and passes a ceiling of 0', async () => {
     expect(pick(await vote(kernelTx([{ kind: 2, notAfter: open }]), 0n))).toEqual({ signed: 1, status: 'signed', lastError: undefined });
+  });
+});
+
+/** The operator names what a call of a contract of its own moves (`behavior.priced_calls`); without that the call stays refused by name. */
+describe('a call that the operator priced', () => {
+  const SHOP = '0x' + '88'.repeat(20);
+  const buy = '9c9a1061' + REF;                                               // moves the ether it carries and nothing else
+  const claim = (amount: bigint) => '7137fd78' + REF + addr(TO) + word(amount);     // payClaim(bytes32, address, uint256)
+  const priced: PricedCall[] = [
+    { chainId: '11155111', target: SHOP, selector: '9c9a1061', amountWord: null }, { chainId: '11155111', target: SHOP, selector: '7137fd78', amountWord: 2 },
+  ];
+  const unpriced = { signed: 0, lastError: 'kernel_call_unpriced' };
+
+  it('is held to the ceiling with its native value, or with the word that carries the amount', async () => {
+    expect(await vote(pay(leg([{ target: SHOP, value: 100n, data: buy }])), 100n, priced)).toMatchObject({ signed: 1 });
+    expect(await vote(pay(leg([{ target: SHOP, value: 101n, data: buy }])), 100n, priced)).toMatchObject(refused);
+    expect(await vote(pay(leg([{ target: SHOP, data: claim(100n) }])), 100n, priced)).toMatchObject({ signed: 1 });
+    expect(await vote(pay(leg([{ target: SHOP, data: claim(101n) }])), 100n, priced)).toMatchObject(refused);
+    expect(await vote(pay(leg([{ target: SHOP, data: claim(60n) }, { target: SHOP, data: claim(60n) }])), 100n, priced)).toMatchObject(refused);
+  });
+
+  it('whose amount stands in two arguments: their sum counts, and one that is not there prices nothing', async () => {
+    const split = (a: bigint, b: bigint) => `7137fd78${[a, b].map((x) => x.toString(16).padStart(64, '0')).join('')}`;
+    const both: PricedCall[] = [{ chainId: '11155111', target: SHOP, selector: '7137fd78', amountWord: [0, 1] }];
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 40n) }])), 100n, both)).toMatchObject({ signed: 1 });
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 41n) }])), 100n, both)).toMatchObject(refused);
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 40n).slice(0, 72) }])), 100n, both)).toMatchObject(unpriced);
+    // no wrap round 2^256
+    expect(await vote(pay(leg([{ target: SHOP, data: split((1n << 256n) - 1n, 2n) }])), 100n, both)).toMatchObject(refused);
+  });
+
+  it('is priced on that chain, at that contract, with that function and in full length only', async () => {
+    for (const bad of [leg([{ target: SHOP, data: buy }], 84532), leg([{ target: TO, data: buy }]), leg([{ target: SHOP, data: '9c9a1062' + REF }]),
+      leg([{ target: SHOP, data: claim(1n).slice(0, -64) }]), leg([{ target: SHOP, data: claim(1n) + 'ff' }])]) {
+      expect(await vote(pay(bad), 100n, priced)).toMatchObject(unpriced);
+    }
+    expect(await vote(pay(leg([{ target: SHOP, data: buy }])), 100n)).toMatchObject(unpriced);
+  });
+
+  it('never replaces the reading of a token call, nor lets the account call itself', async () => {
+    const lie: PricedCall[] = [{ chainId: '11155111', target: TOKEN, selector: 'a9059cbb', amountWord: null }, { chainId: '11155111', target: KERNEL_A, selector: '9c9a1061', amountWord: null }];
+    expect(await vote(pay(leg([{ target: TOKEN, data: transfer(101n) }])), 100n, lie)).toMatchObject(refused);
+    expect(await vote(pay(leg([{ target: KERNEL_A, data: buy }])), 100n, lie)).toMatchObject(unpriced);
   });
 });
