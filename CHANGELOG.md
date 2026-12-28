@@ -18,6 +18,8 @@ Anything in that list appears here with a migration note before it ships in a re
   (`kernel_update_coming`): from the update on the account could not pay, or could never be changed again. The verifier of the validators (`V1`) counts only when the list names it in `somebodySigns`. When that cannot be known the approval is refused too (`kernel_update_coming_unknown`), and when a configured node does not answer the request waits (`kernel_verifiers_unreadable`).
   It waits too when the change is written for another epoch than the one the account is in (`kernel_epoch_differs`): two changes that are each right alone could lock the account one after the other.
   The decision request has a new optional member `kernelNow`: which verifiers the account has now, and its epoch.
+  It also holds what a change adds to the list (T-426): a verifier, or a record of attestors on Midnight, that the list does not name with this code hash (`kernel_verifier_not_released`), and a helper that is not in its `helpers`
+  (`kernel_helper_not_released`), get no approval. Before, only the engine was told (`unknownTargets`). Every row of the list needs its `codeHash`.
   Migration: write the published list, with `routing`, to a file beside the config, and give `relay.evm` a node for each chain of your kernel accounts. Do it before the next change of control, not only before the update.
 
 - **Further approvers of a kernel payment (T-362).** The transaction header can name key books that must approve this one payment beside those of the account (field 7, `authorities`). Such a payment was refused by name

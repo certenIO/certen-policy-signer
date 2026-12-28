@@ -161,6 +161,13 @@ describe('a change that would lock the account', () => {
     expect((await r.store.getReceipt(r.txHash))!.reason).toMatch(/BVN1.*about to move the account to another partition.*this signer is not told/);
   });
 
+  it('an account that is changed while it is read is not judged on a mix of before and after', async () => {
+    let n = 0;
+    const world = { has: ON.has, get epoch() { return n++ === 0 ? E0 : E1; } };
+    const r = await decide(change(ON), { kernelControl: check(listOf(ON), await node(world)) });
+    expect([r.out.status, r.out.lastError]).toEqual(['awaiting_policy', expect.stringMatching(/^kernel_verifiers_unreadable.*was changed while it was read/)]);
+  });
+
   it('a node of another chain, or an answer that is no list of verifiers, is an outage', async () => {
     for (const world of [{ has: ON.has, chainId: 1 }, { has: [] }]) {
       const r = await decide(change(ON), { kernelControl: check(listOf(ON), await node(world)) });

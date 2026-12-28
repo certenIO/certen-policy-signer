@@ -1875,6 +1875,7 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
     }
     has = [old, pays, controls]; epoch = '0x' + '11'.repeat(32);
     const ahead = await boot(undefined, new KernelControlCheck({ list, rpcs: new Map([[11155111n, rpc]]) }));
+    expect((await ahead.prep(hash, 'approve')).json.reason).toMatch(/if it has run, this one can never be approved, and a new one has to be made$/);
     expect([(await ahead.prep(hash, 'approve')).json.error, (await ahead.prep(hash, 'reject')).status]).toEqual(['kernel_epoch_differs', 200]);
     srv!.close();
     const o = await boot(undefined);

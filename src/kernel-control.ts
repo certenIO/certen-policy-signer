@@ -4,22 +4,29 @@
  * list in the form of the CERTEN SDK and of the approval console), and which the account has now, which the kernel says itself (`verifiers()`, asked at the
  * node of its chain in `relay.evm`), together with its `epoch()`: a change that was written for a later state of the account is not judged on this one, or two
  * that are each right alone could lock it one after the other. What is not known is refused by name and never guessed. A reject is never withheld for any of this.
+ *
+ * T-426: whoever an added verifier or helper obeys can move everything the account holds. So one that the list does not name, with this code, gets no approval
+ * here either, as in the console and the SDK. On Midnight a verifier is an attestor record, whose id fixes it. Taking one away gives nobody power.
  */
 import { keccak256 } from './core/calldata-keccak.js';
 import { rpcOver, type Rpc } from './binding/evm-execution.js';
 import { readKernelIntent } from './binding/kernel-entry.js';
 import { kernelPayload } from './binding/kernel-amounts.js';
-import { isMidnightChain } from './binding/kernel-midnight.js';
+import { isMidnightChain, readMidnightPayload } from './binding/kernel-midnight.js';
 import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } from './binding/kernel-partition.js';
-import { forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain } from './binding/kernel-update.js';
+import { forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
 import type { KernelNow } from './types.js';
 
-export interface KernelReleaseList { kernelCreationHash: string; chains: Record<string, UpdateChain>; routing?: KernelRoutingTable }
+interface CodeRow { address: string; codeHash: string }
+/** The reader below has seen to it that each row has a code hash. */
+export type ReleaseChain = Omit<UpdateChain, 'verifiers'> & { verifiers: readonly (UpdateRow & CodeRow)[]; helpers?: readonly CodeRow[] };
+export interface KernelReleaseList { kernelCreationHash: string; chains: Record<string, ReleaseChain>; routing?: KernelRoutingTable }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const VERIFIER = /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+const HASH = /^0x[0-9a-f]{64}$/i;
 const MEMBERS = ['address', 'codeHash', 'name', 'partition', 'role', 'anchor', 'statementVersion'];
 
 /** The list, or why it is none. A half-read list could let a change through, so a row that is not understood refuses the boot. */
@@ -37,12 +44,17 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
     for (const [i, x] of (chain['verifiers'] as unknown[]).entries()) {
       const at = `chain ${id}, verifier ${i}`;
       if (!isObj(x) || typeof x['address'] !== 'string' || !VERIFIER.test(x['address']) || typeof x['name'] !== 'string') return bad(at);
+      if (typeof x['codeHash'] !== 'string' || !HASH.test(x['codeHash'])) return bad(`${at}: its codeHash is no hash`);
       const odd = strangeMember(x, MEMBERS);
       if (odd !== undefined) return bad(`${at}: it has a member ${JSON.stringify(odd)} that this signer does not know (${MEMBERS.join(', ')})`);
       if (x['partition'] !== undefined && !(typeof x['partition'] === 'string' && x['partition'].trim() !== '')) return bad(`${at}: its partition is no name of one`);
       if (x['role'] !== undefined && x['role'] !== 'payments' && x['role'] !== 'control') return bad(`${at}: its role is none this signer knows (payments, control)`);
       if (x['role'] !== undefined && x['partition'] === undefined) return bad(`${at}: it has a role and does not say which partition of Accumulate it reads`);
       if (x['role'] !== undefined && !(typeof x['anchor'] === 'string' && VERIFIER.test(x['anchor']))) return bad(`${at}: it has a role, and its anchor is no address, so nobody can say which is its other half`);
+    }
+    const helpers = chain['helpers'];
+    if (helpers !== undefined && !(Array.isArray(helpers) && helpers.every((x) => isObj(x) && typeof x['address'] === 'string' && VERIFIER.test(x['address']) && typeof x['codeHash'] === 'string' && HASH.test(x['codeHash'])))) {
+      return bad(`chain ${id}: its helpers are no list of an address and a codeHash each`);
     }
   }
   return v as unknown as KernelReleaseList;
@@ -69,8 +81,10 @@ async function readNow(rpc: Rpc, chainId: bigint, kernel: string): Promise<{ epo
   return { epoch, verifiers: set.map((w) => '0x' + w.slice(24)) };
 }
 
-interface Change { chainId: bigint; kernel: string; account: string; epoch: string; midnight: boolean; ops: { add: boolean; address: string }[] }
-/** The operations of a CONTROL leg that add or remove a verifier. Undefined: this is no change of verifiers. On Midnight every one is, of attestor records, and `ops` stays empty: the update does not reach them. */
+interface Change { chainId: bigint; kernel: string; account: string; epoch: string; midnight: boolean; ops: { add: boolean; address: string }[]; gives: Gives[] }
+/** What the change gives power over the account to. `codeHash` where the network has one. */
+interface Gives { what: 'verifier' | 'helper'; address: string; codeHash?: string }
+/** The operations of a CONTROL leg that add or remove a verifier, or set a helper. Undefined: this is no such change, or it only takes the helper away. On Midnight every one is, of attestor records, and `ops` stays empty: the update does not reach them. */
 function changeOf(rawTransaction: unknown): Change | undefined {
   const reading = readKernelIntent(rawTransaction);
   // what cannot be read is refused elsewhere, by its own name
@@ -79,24 +93,32 @@ function changeOf(rawTransaction: unknown): Change | undefined {
   const leg = reading.legs[i];
   if (leg === undefined) return undefined;
   const about = { chainId: leg.chainId, kernel: leg.kernel, account: (rawTransaction as { header: { principal: string } }).header.principal, epoch: '0x' + leg.epoch.replace(/^0x/, '').toLowerCase() };
-  if (isMidnightChain(leg.chainId)) return { ...about, midnight: true, ops: [] };
   const hex = kernelPayload(rawTransaction, i);
+  if (isMidnightChain(leg.chainId)) {
+    const p = readMidnightPayload(hex, { chainId: leg.chainId, kernel: leg.kernel, kind: 'control' });
+    if (typeof p === 'string' || p.kind !== 'control') return undefined;           // refused elsewhere, by its own name
+    return { ...about, midnight: true, ops: [], gives: p.ops.filter((o) => o.add).map((o) => ({ what: 'verifier' as const, address: '0x' + o.id })) };
+  }
   const word = (k: number): string => hex.slice(64 * k, 64 * (k + 1));
-  const ops = Array.from({ length: Number(BigInt('0x' + word(2))) }, (_, k) => ({ kind: BigInt('0x' + word(3 + 3 * k)), address: '0x' + word(4 + 3 * k).slice(24).toLowerCase() }))
-    .filter((o) => o.kind === 1n || o.kind === 2n).map((o) => ({ add: o.kind === 1n, address: o.address }));
-  if (ops.length === 0) return undefined;
-  return { ...about, midnight: false, ops };
+  const all = Array.from({ length: Number(BigInt('0x' + word(2))) }, (_, k) => (
+    { kind: BigInt('0x' + word(3 + 3 * k)), address: '0x' + word(4 + 3 * k).slice(24).toLowerCase(), codeHash: '0x' + word(5 + 3 * k).toLowerCase() }));
+  const ops = all.filter((o) => o.kind === 1n || o.kind === 2n).map((o) => ({ add: o.kind === 1n, address: o.address }));
+  // the zero address as helper is none
+  const gives = all.filter((o) => o.kind === 1n || (o.kind === 3n && !/^0x0+$/.test(o.address)))
+    .map((o): Gives => ({ what: o.kind === 1n ? 'verifier' : 'helper', address: o.address, codeHash: o.codeHash }));
+  if (ops.length === 0 && gives.length === 0) return undefined;
+  return { ...about, midnight: false, ops, gives };
 }
 
 /** `now`: absent when it was not needed, or no node of the chain is configured. `unreadable`: there is one, and it did not say. */
 export interface KernelLook { now?: KernelNow; unreadable?: string }
 export interface KernelWait { error: 'kernel_verifiers_unreadable' | 'kernel_epoch_differs'; reason: string }
-export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
+export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
 
 export class KernelControlCheck {
   constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc> } = {}) {}
 
-  private chainOf(chainId: bigint): UpdateChain | null {
+  private chainOf(chainId: bigint): ReleaseChain | null {
     const chains = this.d.list?.chains ?? {};
     return Object.hasOwn(chains, String(chainId)) ? chains[String(chainId)]! : null;
   }
@@ -104,7 +126,7 @@ export class KernelControlCheck {
   /** What the account has now, asked only where the answer decides something. */
   async look(rawTransaction: unknown): Promise<KernelLook> {
     const c = changeOf(rawTransaction);
-    if (c === undefined || c.midnight || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
+    if (c === undefined || c.ops.length === 0 || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
     const rpc = this.d.rpcs?.get(c.chainId);
     if (rpc === undefined) return {};
     try { return { now: { chainId: String(c.chainId), kernel: c.kernel, ...await readNow(rpc, c.chainId, c.kernel) } }; } catch (e) { return { unreadable: e instanceof Error ? e.message : String(e) }; }
@@ -121,7 +143,7 @@ export class KernelControlCheck {
   /** What was not compared, for the log, or undefined. */
   notice(rawTransaction: unknown, look: KernelLook): string | undefined {
     const c = changeOf(rawTransaction);
-    if (c === undefined || c.midnight || this.verdict(c, look) !== 'elsewhere') return undefined;
+    if (c === undefined || c.ops.length === 0 || this.verdict(c, look) !== 'elsewhere') return undefined;
     return `the release list names verifiers for the next rules of Accumulate only for another partition than that of ${c.account} on chain ${c.chainId}, so it was not checked whether kernel ${c.kernel} has one after this change`;
   }
 
@@ -138,7 +160,15 @@ export class KernelControlCheck {
     if (this.d.list === undefined || !this.chainOf(c.chainId)?.verifiers.length) {
       return refuse('kernel_release_list_missing', `this changes the verifiers of kernel ${c.kernel}, and ${this.d.list === undefined ? 'this signer has no list of released verifiers' : `the list of released verifiers of this signer names none for chain ${c.chainId}`} (kernel.release_list_file), so it cannot see who would control the account, nor whether it could still pay after the next update of Accumulate`);
     }
-    if (c.midnight) return undefined;
+    const chain = this.chainOf(c.chainId)!;
+    const stranger = c.gives.find((g) => !((g.what === 'verifier' ? chain.verifiers : chain.helpers) ?? [])
+      .some((x) => x.address.toLowerCase() === g.address && (g.codeHash === undefined || x.codeHash.toLowerCase() === g.codeHash)));
+    if (stranger !== undefined) {
+      return refuse(stranger.what === 'verifier' ? 'kernel_verifier_not_released' : 'kernel_helper_not_released',
+        `${stranger.what} ${stranger.address}${stranger.codeHash === undefined ? '' : ` with code ${stranger.codeHash}`} is not on this signer's list of released ${stranger.what}s for chain ${c.chainId} (kernel.release_list_file), and ${
+          stranger.what === 'verifier' ? `whatever it accepts, kernel ${c.kernel} obeys` : `it could say yes to any signature question in the name of kernel ${c.kernel}`}`);
+    }
+    if (c.ops.length === 0) return undefined;
     const verdict = this.verdict(c, look), home = partitionOf(this.d.list.routing, c.account);
     if (verdict === 'lost') {
       return refuse('kernel_update_coming', `after this change kernel ${c.kernel} has no whole pair of verifiers for the next rules of Accumulate${home === null ? '' : ` on partition ${home}`}, though the release list names one: one for payments and one for changes of control, over one anchor. From KourouPatch1 on the account could not pay, or could never be changed again, and nobody could help it then. Add the pair${home === null ? '' : ` for ${home}`}, both halves in one change, and leave it there. If Accumulate is about to move the account to another partition, this signer is not told of that, and it approves the pair for that partition only once the account is there`);

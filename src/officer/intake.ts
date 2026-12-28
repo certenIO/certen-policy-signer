@@ -369,7 +369,7 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   async function lockedKernel(rawTransaction: unknown): Promise<{ status: number; error: string; reason: string } | undefined> {
     const look = await kernelControl.look(rawTransaction);
     const wait = kernelControl.wait(rawTransaction, look);
-    if (wait) return { status: 503, error: wait.error, reason: `${wait.reason}. Try again in a minute` };
+    if (wait) return { status: 503, error: wait.error, reason: `${wait.reason}. ${wait.error === 'kernel_epoch_differs' ? 'If the other change is still under way, try again when it has run; if it has run, this one can never be approved, and a new one has to be made' : 'Try again in a minute'}` };
     const refused = kernelControl.refusal(rawTransaction, look);
     const notice = refused ? undefined : kernelControl.notice(rawTransaction, look);
     if (notice) d.logger.warn({ audit: 'officer_kernel_notice' }, notice);
