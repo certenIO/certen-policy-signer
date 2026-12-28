@@ -36,6 +36,7 @@ import { createCertenIntentDecoder } from './decode/decoders/certen-intent.js';
 import { buildSelectorTable } from './decode/abi.js';
 import { buildOfficerIntake, startIntakeOnly } from './intake-only.js';
 import { buildUnpinnedReadOnly, isUnpinnedReadOnly } from './unpinned.js';
+import { buildKernelControl } from './kernel-control.js';
 import { awaitingGovernanceRequest } from './display.js';
 
 /** Host of an endpoint URL, for the startup log when `wallet.network` carries no label. */
@@ -353,6 +354,7 @@ async function main() {
   const orchestrator = new Orchestrator({
     accumulate, keyring, policy, store, resolver, logger, votes,
     notifier, orgId: cfg.wallet.org_id, scopeRules, configVersion: cfg.configVersion, displayLabels: cfg.decoders.labels, pins,
+    kernelControl: buildKernelControl(cfg, logger),
     // G-65: an updateKeyPage is approved only after its operations are checked against the page as it reads now.
     readPage: (page) => readPage(accumulate, page),
     humanOnlyPages: humanScopes.map((s) => s.page),

@@ -308,6 +308,9 @@ export interface ResolvedTx {
 /** Somebody a kernel intent calls or pays, or puts into the kernel, whom `decoders.evm_abi` does not pin on that chain. `leg` counts from 1. */
 export interface UnknownTarget { address: string; chainId: string; leg: number; role: 'target' | 'payee' | 'verifier' }
 
+/** The verifiers a kernel account has. `chainId` in decimal digits; addresses `0x`, 40 lower-case hex digits. */
+export interface KernelNow { chainId: string; kernel: string; verifiers: string[] }
+
 /** Request sent to the org's policy engine. */
 export interface PolicyRequest {
   requestId: string;
@@ -421,6 +424,12 @@ export interface PolicyRequest {
    * this contract (`summaryHash`, `binding`).
    */
   transaction?: { header: Record<string, unknown>; body: Record<string, unknown> };
+  /**
+   * Only with a change of the verifiers of a kernel account, and only when this signer's list of released verifiers names one for the next rules of Accumulate
+   * on that chain: which verifiers the account has now, as the kernel itself said at this signer's node (VR T-408). Not part of the transaction, and in no hash.
+   * Absent when no node of the chain is configured or it did not say.
+   */
+  kernelNow?: KernelNow;
   /** Present exactly when a `writeData` or `writeDataTo` goes without `transaction`, and says why. The signer approves no kernel intent sent this way. */
   transactionNotSent?: TransactionNotSent;
   /**

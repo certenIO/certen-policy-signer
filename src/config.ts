@@ -9,6 +9,7 @@ import { isIdentity } from './core/decision-identity.js';
 import { isAccUrl, isAdiUrl, isUnderAdi } from './core/grant-profile.js';
 import { derivedSeat, isSeat } from './binding/seats.js';
 import type { PricedCall } from './binding/kernel-amounts.js';
+import { readKernelReleaseList } from './kernel-control.js';
 
 /** Event names as a zod enum source — derived from the one list in notify.ts so the two cannot drift. */
 const NOTIFY_EVENT_NAMES = NOTIFY_EVENTS as [string, ...string[]] as unknown as readonly [
@@ -465,6 +466,12 @@ const Schema = z.object({
     }).strict()).default([]),
     labels: z.record(z.string()).default({}),
   }).strict().default({})),
+  // VR T-408: the released verifiers of kernel accounts, in the form of the CERTEN SDK's release list. Without it no change of the verifiers of a kernel
+  // account is approved (`kernel_release_list_missing`). Which verifiers an account has now is asked at the node of its chain in `relay.evm`.
+  kernel: section(z.object({
+    release_list_file: z.string().optional(),            // JSON; relative to the config file
+    release_list: z.record(z.unknown()).optional(),      // the same, inline
+  }).strict().default({})),
   admin: section(z.object({
     api_key: z.string().optional(),
     governance_admin_key: z.string().optional(),
@@ -788,6 +795,7 @@ export function loadConfig(path: string): Config {
   if (!parsed.policy && !intakeOnly) throw new Error('config: policy is required (policy.url) — only an intake-only signer runs without a policy engine');
   const cfg = parsed as Config;
   loadAbis(cfg, dirname(resolvePath(path)));
+  loadKernelReleaseList(cfg, dirname(resolvePath(path)));
   // Computed over the parsed config BEFORE any `env:` ref is resolved (so no secret value can reach the
   // hash), with ABI files inlined so a changed ABI is a changed version.
   cfg.configVersion = computeConfigVersion(cfg);
@@ -933,6 +941,19 @@ export function loadAbis(cfg: Pick<Config, 'decoders'>, baseDir: string): void {
       if (!Array.isArray(list)) throw new Error(`config: decoders.evm_abi ${e.name}: abi_file must hold a JSON ABI array or an artifact with \`abi\``);
       e.abi = list as Array<Record<string, unknown>>;
     }
+  }
+}
+
+/** Inline `kernel.release_list_file` as `release_list`. A list that cannot be read, or is not one, refuses the boot. Exported for tests. */
+export function loadKernelReleaseList(cfg: Pick<Config, 'kernel'>, baseDir: string): void {
+  const { release_list_file: file, release_list: inline } = cfg.kernel;
+  if (file !== undefined && inline !== undefined) throw new Error('config: kernel: set at most one of release_list_file or release_list');
+  if (file !== undefined) {
+    try { cfg.kernel.release_list = JSON.parse(readFileSync(resolvePath(baseDir, file), 'utf8')) as Record<string, unknown>; }
+    catch (err) { throw new Error(`config: kernel.release_list_file: cannot read ${file} (${(err as Error).message})`); }
+  }
+  if (cfg.kernel.release_list !== undefined) {
+    try { readKernelReleaseList(cfg.kernel.release_list); } catch (err) { throw new Error(`config: kernel.release_list: ${(err as Error).message}`); }
   }
 }
 

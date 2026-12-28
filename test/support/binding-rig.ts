@@ -1,4 +1,5 @@
 /** The rig of the DAX-4S integration tests: a real Orchestrator over a real journal and pause state in a temp directory. FICTIONAL. */
+import { kernelControlOfToday } from './kernel-list.js';
 import { afterEach } from 'vitest';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -110,6 +111,7 @@ export function rig(o: RigOpts) {
   const pins = pinStoreFor(journal, [{ seat, loadedHash: loaded }], o.stalePin === undefined && o.pinned !== false);
   const refusals = new RefusalReceipts(journal, nowS);
   const orch = new Orchestrator({
+    kernelControl: kernelControlOfToday(),
     accumulate: acc, keyring: o.keyring ?? singleKeyring(new LocalSigner(new Uint8Array(32).fill(7))), policy, store, resolver: new Resolver(acc), logger: o.logger ?? silent,
     now: () => nowS() * 1000, pauses: o.pauseGate ?? pauses, ...(o.humanOnly ? { humanOnlyPages: [page] } : {}),
     ...(o.votes ? { votes: o.votes } : {}), ...(o.notifier ? { notifier: o.notifier } : {}),

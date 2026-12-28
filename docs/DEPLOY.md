@@ -150,6 +150,9 @@ Helm chart enforces `replicaCount: 1` and `strategy: Recreate` for exactly that 
   leg whose amount could not be read at all is refused rather than skipped. The signer reads token calls itself; what a function of a
   contract of your own moves is said in `behavior.priced_calls` (`config.example.yaml`), and a kernel payment that calls a function
   not named there is refused as `kernel_call_unpriced`.
+- **A change of who controls a kernel account** — needs `kernel.release_list_file`, the published list of released verifiers with its
+  `routing`, and a node for the chain in `relay.evm`. Without the list no such change is approved. See
+  "What a kernel account has now" in `docs/INTEGRATION.md`.
 - **Optional HMAC** — set `policy.auth: hmac` + `POLICY_HMAC_SECRET` and the signer will only act on
   decisions it can authenticate as coming from the org's engine. Turning it on and leaving the secret
   empty **stops the boot**: the one thing worse than an unauthenticated channel is an unauthenticated

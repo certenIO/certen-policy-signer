@@ -2,6 +2,7 @@
  * VR C01-A9 (VC-081): the signer refuses undecodable and late kernel intents under every policy. Uses only modules that exist in the build before the fix, so the
  * same file runs against it and shows the votes it casts. No network: mock client, FICTIONAL accounts; the `k2` entry is the real public Kermit transaction 0e9c1ab5.
  */
+import { kernelControlOfToday } from './support/kernel-list.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -59,6 +60,7 @@ function rig(tx: RawTx, p: Policy, nowS = NOW_S, votes?: VoteBackend, clock: () 
   acc.addPending(txHash, { rawTransaction: tx, body: tx.body, principal: String(tx.header['principal'] ?? '') });
   const store = new MemoryStore();
   const orch = new Orchestrator({
+    kernelControl: kernelControlOfToday(),
     pauses: NO_PAUSES, accumulate: acc, keyring: p.keyring ?? singleKeyring(key(7), PAGE), policy: new MockPolicyClient(p.reply), store, resolver: new Resolver(acc),
     logger: pino({ level: 'silent' }), now: clock, ...(p.humanOnly ? { humanOnlyPages: [PAGE] } : {}),
     ...(votes ? { votes } : {}),

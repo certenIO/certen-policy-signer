@@ -258,6 +258,22 @@ Some data writes get no question and no vote, approve or reject, because another
 an `accumulate` entry whose only item is 32 bytes, or is SHA-512(x) followed by x. The refusal is `transaction_body_not_canonical` with the `rule`
 (`item_64_bytes`, `item_32_bytes`, `item_factom_entry`). If you make data writes that this signer votes on, do not write them in those shapes.
 
+### What a kernel account has now: `kernelNow`
+
+A change of the verifiers of a kernel account (a CONTROL intent) comes with `kernelNow`, `{ chainId, kernel, verifiers }`: the verifiers that the account has
+now, as the kernel itself said at this signer's node. It is there only when `kernel.release_list_file` names a verifier for the next rules of Accumulate on that
+chain and `relay.evm` has a node for it. It is no part of the transaction and in no hash.
+
+Under every policy the signer casts no approve vote on such a change when
+
+- the account would have no verifier for the next rules of Accumulate after it, though the list names one (`kernel_update_coming`): from the update on it could
+  neither pay nor be changed, for good. Going back to a verifier of statement version 4 alone is such a change, also days before the update;
+- that cannot be known, because no node says what the account has, or the list has no `routing` (`kernel_update_coming_unknown`);
+- the signer has no list (`kernel_release_list_missing`).
+
+A node that is configured and does not answer is no verdict: the request waits (`kernel_verifiers_unreadable`) and is asked again. Officer intake holds an
+approve to the same, when it is prepared and when it is submitted. A reject is never withheld for it.
+
 ### Wrapper mode: `wrapper` and `attachmentKind`
 
 With `attachment_model: wrapper` the signer is a delegate on each subscriber's wrapper book, and every

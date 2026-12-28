@@ -11,6 +11,13 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **Breaking: a change of the verifiers of a kernel account needs a release list (T-408).** New key `kernel.release_list_file` (or `kernel.release_list` inline). Without it such a change gets no approval, by name
+  (`kernel_release_list_missing`), from the machine vote and from officer intake. Rejects and payments are as before.
+  With it, a change that leaves the account without a verifier for the next rules of Accumulate, though the list names one, is never approved (`kernel_update_coming`): from the update on the account could neither pay
+  nor be changed. When that cannot be known the approval is refused too (`kernel_update_coming_unknown`), and when a configured node does not answer the request waits (`kernel_verifiers_unreadable`).
+  The decision request has a new optional member `kernelNow`: which verifiers the account has now.
+  Migration: write the published list, with `routing`, to a file beside the config, and give `relay.evm` a node for each chain of your kernel accounts. Do it before the next change of control, not only before the update.
+
 - **Further approvers of a kernel payment (T-362).** The transaction header can name key books that must approve this one payment beside those of the account (field 7, `authorities`). Such a payment was refused by name
   (`kernel_intent_undecodable`, rule `header_field`); it is now read, and the display says of each "Also has to be approved by". 1 to 16 entries that begin with `acc://`, each at most 1,024 bytes; anything else is refused as rule `approvers`.
   A header of exactly 64 bytes is refused as rule `header_64_bytes`: the network runs no such transaction.
