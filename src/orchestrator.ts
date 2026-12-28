@@ -29,7 +29,7 @@ import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
 import { unshownKernelRefusal, withDecisionTransaction } from './binding/decision-transaction.js';
-import { kernelPaymentAmounts } from './binding/kernel-amounts.js';
+import { kernelPaymentAmounts, type PricedCall } from './binding/kernel-amounts.js';
 import { kernelTargets, type TargetPin } from './binding/kernel-targets.js';
 import { readKernelIntent } from './binding/kernel-entry.js';
 import type { KernelJudgement } from './officer/intake.js';
@@ -65,6 +65,8 @@ export interface OrchestratorOptions {
   /** SR4 local guard. Receives EVERY leg amount (`values`), not just the representative one, plus the
    *  count of legs whose amount could not be read at all. */
   guard?: (tx: { account: string; summary: string; value?: string; values?: string[]; unpricedLegs?: number }) => boolean;
+  /** What the operator's own contracts move, for the guard (`behavior.priced_calls`). */
+  pricedCalls?: readonly PricedCall[];
   delegators?: string[];        // delegate attachment model: user page(s) delegating to our book
   /** Wrapper runbook, change 4: refuse an approval whose evidence has no valid `signatureData`. */
   requireSignatureData?: boolean;
@@ -223,6 +225,7 @@ export class Orchestrator {
       maxBadVersionRetries: d.options?.maxBadVersionRetries ?? 3,
       policyTtlSeconds: d.options?.policyTtlSeconds ?? 900,
       guard: d.options?.guard,
+      pricedCalls: d.options?.pricedCalls,
       delegators: d.options?.delegators,
       requireSignatureData: d.options?.requireSignatureData,
     };
@@ -964,7 +967,7 @@ export class Orchestrator {
     // SR4 local guard (defense-in-depth even if policy approved)
     // VR C11 T-11 (VC-080): a kernel payment's amounts are read from its payloads, per leg and chain (src/binding/kernel-amounts.ts), and held to the
     // same ceiling as every other amount. A call that cannot be priced is refused by name: it is never read as zero.
-    const kernel = rules.guard ? kernelPaymentAmounts(tx.rawTransaction) : undefined;
+    const kernel = rules.guard ? kernelPaymentAmounts(tx.rawTransaction, this.opt.pricedCalls) : undefined;
     if (rules.guard && kernel?.kind === 'unpriced') {
       const { kind: _k, ...unpriced } = kernel;
       logger.warn({ tx: ref.txHash, unpriced }, 'local guard: a kernel call cannot be priced; not signing');
