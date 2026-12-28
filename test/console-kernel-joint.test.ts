@@ -28,7 +28,7 @@ const REMOVED: KernelOp = { kind: 2, addr: a20('43'), codeHash: h32('44') };
 const HELPER: KernelOp = { kind: 3, addr: a20('45'), codeHash: h32('46') };
 const CTX: KernelContext = {
   registry: { schema: 'certen.tokenreg/v1', tokens: [] },
-  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }], helpers: [{ address: HELPER.addr, codeHash: HELPER.codeHash, name: 'H' }] } } },
+  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }], somebodySigns: [ADDED.addr], helpers: [{ address: HELPER.addr, codeHash: HELPER.codeHash, name: 'H' }] } } },
 };
 
 interface Leg { chainId: bigint; kernel: string; kind: 1 | 2; payload: Uint8Array; notAfter?: bigint }

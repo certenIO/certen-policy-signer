@@ -13,7 +13,7 @@
  * account that gets one can stand still for good. So a change is held to the rules of the SDK (`verifierProblems`), as far as they can be known here: which verifiers an account
  * has now is known only when the signer says it (`kernelNow`). Where the account is, it works out from Accumulate's routing table, which the list carries as `routing`.
  */
-import { forUpdate, type ForUpdate } from '../contract/binding/kernel-update.js';
+import { deadRow, forUpdate, type ForUpdate } from '../contract/binding/kernel-update.js';
 import { partitionOf, routes, routingProblem, samePartition, strangeMember, type KernelRoutingTable } from './partition.js';
 
 export interface KernelReleaseVerifier {
@@ -144,7 +144,7 @@ export interface VerifierChange {
   /** The verifiers the account has now, by the word of the signer. Null: it did not say. */
   now: readonly string[] | null;
 }
-export interface VerifierRefusal { code: 'release_list_missing' | 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown'; detail: string }
+export interface VerifierRefusal { code: 'release_list_missing' | 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown' | 'nobody_signs'; detail: string }
 
 /** Why this change of verifiers must not be approved, or null. */
 export function verifierRefusal(list: KernelReleaseList, change: VerifierChange): VerifierRefusal | null {
@@ -204,6 +204,9 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
     return { code: 'update_coming_unknown', detail: `it is not known whether ${account} still has a whole pair of verifiers for the next rules of Accumulate on chain ${chainId} after this change. ${change.now === null
       ? 'The signer did not say which verifiers the account has now (kernelNow)' : 'The list of released verifiers has no routing table that says on which partition of Accumulate the account is'}. ${end}` };
   }
+  // T-431: as in the SDK and the signer.
+  const dead = added.map((o) => deadRow(list.chains[String(chainId)] ?? null, o.address)).find((r) => r !== undefined);
+  if (dead !== undefined) return { code: 'nobody_signs', detail: `nobody signs for verifier ${dead.name} (${low(dead.address)}) any more: added, it proves nothing, and whoever has its old keys could move what the account holds` };
   return null;
 }
 
