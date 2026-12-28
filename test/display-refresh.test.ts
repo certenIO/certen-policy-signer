@@ -122,7 +122,7 @@ async function signer(node: Node, store: Store, o: { human?: boolean; keyed?: bo
     keyring: o.keyed ? new MapKeyring([{ page: SEAT, book: BOOK, signer: new LocalSigner(new Uint8Array(32).fill(5)) }] as never) : noKeyKeyring('FICTIONAL: no key here'),
     ...(o.human ? { humanOnlyPages: [PEOPLE] } : {}), peoplesPages: [PEOPLE],
   });
-  const cfg = { officer_intake: { enabled: true, human_pages: [PEOPLE], landed_timeout_ms: 300 }, decoders: { labels: {}, evm_abi: [] } } as unknown as Config;
+  const cfg = { officer_intake: { enabled: true, human_pages: [PEOPLE], landed_timeout_ms: 300 }, decoders: { labels: {}, evm_abi: [] }, kernel: {}, relay: { evm: [], timeout_ms: 1000 } } as unknown as Config;
   const intake = buildOfficerIntake(cfg, node as unknown as RawAccumulateClient, store, {} as DecoderRegistry, logger, (h, a, raw) => orch.judgeKernelAgain(h, a, raw), (h) => orch.refreshStoredDisplay(h));
   await intake.restore();
   const server = createServer({ officerIntake: intake.handle, orchestrator: orch, store, keyring: {} as any, accumulate: {} as any, pause: memoryPauseStore(), logger });

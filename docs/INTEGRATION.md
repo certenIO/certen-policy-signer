@@ -236,6 +236,7 @@ POST <policy.url>    content-type: application/json
     "header": { "principal": "acc://acme.acme/orders", "memo": "PO-1043" },
     "body":   { "type": "writeData", "entry": { "type": "doubleHash", "data": ["7b22…"] } }
   },
+  "kernelNow": { "chainId": "11155111", "kernel": "0x…", "verifiers": ["0x…"] },   // a change of the verifiers of a kernel account only: those it has now (below)
   "transactionNotSent": { "reason": "transaction_too_large", "transactionBytes": 70211, "limitBytes": 65536 },   // in its place when it cannot be sent
   "display":       [["Principal", "acc://acme.acme/orders"], ["Body type", "writeData"], ["Payer", "acc://acme.acme"]],  // Phase 7: what a human is shown
   "summaryHash":   "77533e7e…",       // tcl-summary/v1 of `display` (lowercase hex); tx hash and vote are NOT inside

@@ -114,7 +114,7 @@ function call(port: number, method: string, path: string, headers: Record<string
 const PREP = '/relay/officer-signature/prepare';
 const cfgFor = (): Config => ({
   officer_intake: { enabled: true, human_pages: [OFFICERS], landed_timeout_ms: 2_000 },
-  decoders: { labels: {}, evm_abi: [] },
+  decoders: { labels: {}, evm_abi: [] }, kernel: {}, relay: { evm: [], timeout_ms: 1000 },
 } as unknown as Config);
 const noDecoders = { decode: () => { throw new Error('FICTIONAL: no decoder needed, the request is stored'); } } as unknown as DecoderRegistry;
 
