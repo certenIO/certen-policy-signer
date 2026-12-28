@@ -14,7 +14,7 @@ import { readKernelIntent } from './binding/kernel-entry.js';
 import { kernelPayload } from './binding/kernel-amounts.js';
 import { isMidnightChain, readMidnightPayload } from './binding/kernel-midnight.js';
 import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } from './binding/kernel-partition.js';
-import { forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
+import { deadRow, forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
 import type { KernelNow } from './types.js';
@@ -53,8 +53,9 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
       if (x['role'] !== undefined && !(typeof x['anchor'] === 'string' && VERIFIER.test(x['anchor']))) return bad(`${at}: it has a role, and its anchor is no address, so nobody can say which is its other half`);
     }
     const helpers = chain['helpers'];
-    if (helpers !== undefined && !(Array.isArray(helpers) && helpers.every((x) => isObj(x) && typeof x['address'] === 'string' && VERIFIER.test(x['address']) && typeof x['codeHash'] === 'string' && HASH.test(x['codeHash'])))) {
-      return bad(`chain ${id}: its helpers are no list of an address and a codeHash each`);
+    if (helpers !== undefined && !(Array.isArray(helpers) && helpers.every((x) => isObj(x) && typeof x['address'] === 'string' && VERIFIER.test(x['address']) && typeof x['codeHash'] === 'string' && HASH.test(x['codeHash'])
+      && typeof x['name'] === 'string' && strangeMember(x, MEMBERS) === undefined))) {
+      return bad(`chain ${id}: its helpers are no list of an address, a codeHash and a name each`);
     }
   }
   return v as unknown as KernelReleaseList;
@@ -113,7 +114,7 @@ function changeOf(rawTransaction: unknown): Change | undefined {
 /** `now`: absent when it was not needed, or no node of the chain is configured. `unreadable`: there is one, and it did not say. */
 export interface KernelLook { now?: KernelNow; unreadable?: string }
 export interface KernelWait { error: 'kernel_verifiers_unreadable' | 'kernel_epoch_differs'; reason: string }
-export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
+export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_verifier_nobody_signs' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
 
 export class KernelControlCheck {
   constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc> } = {}) {}
@@ -168,7 +169,10 @@ export class KernelControlCheck {
         `${stranger.what} ${stranger.address}${stranger.codeHash === undefined ? '' : ` with code ${stranger.codeHash}`} is not on this signer's list of released ${stranger.what}s for chain ${c.chainId} (kernel.release_list_file), and ${
           stranger.what === 'verifier' ? `whatever it accepts, kernel ${c.kernel} obeys` : `it could say yes to any signature question in the name of kernel ${c.kernel}`}`);
     }
-    if (c.ops.length === 0) return undefined;
+    const dead = c.gives.filter((g) => g.what === 'verifier').map((g) => deadRow(chain, g.address)).find((r) => r !== undefined);
+    const unsigned = (): KernelControlRefusal | undefined => (dead === undefined ? undefined : refuse('kernel_verifier_nobody_signs',
+      `nobody signs for verifier ${dead.name} (${dead.address.toLowerCase()}) any more: added to kernel ${c.kernel} it proves nothing, and whoever has its old keys could move what the account holds`));
+    if (c.ops.length === 0) return unsigned();
     const verdict = this.verdict(c, look), home = partitionOf(this.d.list.routing, c.account);
     if (verdict === 'lost') {
       return refuse('kernel_update_coming', `after this change kernel ${c.kernel} has no whole pair of verifiers for the next rules of Accumulate${home === null ? '' : ` on partition ${home}`}, though the release list names one: one for payments and one for changes of control, over one anchor. From KourouPatch1 on the account could not pay, or could never be changed again, and nobody could help it then. Add the pair${home === null ? '' : ` for ${home}`}, both halves in one change, and leave it there. If Accumulate is about to move the account to another partition, this signer is not told of that, and it approves the pair for that partition only once the account is there`);
@@ -177,7 +181,7 @@ export class KernelControlCheck {
       return refuse('kernel_update_coming_unknown', `it is not known whether kernel ${c.kernel} still has a verifier for the next rules of Accumulate after this change. ${look.now === undefined
         ? `This signer has no node for chain ${c.chainId} that says which verifiers the account has (relay.evm)` : 'The release list has no routing table that says which partition of Accumulate the account is on (routing)'}`);
     }
-    return undefined;
+    return unsigned();
   }
 }
 

@@ -74,8 +74,10 @@ describe('the cases of the SDK, the console and the signer', () => {
   // The signer is not told that Accumulate is about to move an account.
   it.each(V.cases.filter((c) => c.movingTo === null))('the vote. $name: $want', async (c) => {
     const r = await decide(change(c), { kernelControl: check(listOf(c), c.has ? await node({ has: c.has }) : undefined) });
-    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want];
-    expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere');
+    // T-431: the cases ask what is left for the update; a verifier nobody signs for is refused whatever is left
+    const dead = c.add.some((n) => c.nobodySigns.includes(n) || (/^V\d*$/.test(n) && !c.somebodySigns.includes(n)));
+    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want] ?? (dead ? 'kernel_verifier_nobody_signs' : undefined);
+    expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere' && !dead);
     expect({ votes: r.acc.submissions.length, status: r.out.status, lastError: r.out.lastError }).toEqual(error ? { votes: 0, status: 'rejected', lastError: error } : { votes: 1, status: 'signed', lastError: undefined });
   });
 });

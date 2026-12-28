@@ -48,6 +48,17 @@ describe('only what is released gets power over an account', () => {
     expect(await vote(evm([2, a('99'), h('00')]))).toMatchObject(yes);
     expect(new KernelControlCheck().refusal(evm([3, a('00'), h('00')]), {})).toBeUndefined();
   });
+  it('T-431: nobody signs for the validators\' verifier unless the list says so, nor for one that the list calls dead: it is not added, also beside a good one, and it can go', async () => {
+    const V = a('f1'), up = V.toUpperCase().replace('0X', '0x'), rows = [{ address: A, codeHash: CODE, name: 'A' }, { address: V, codeHash: CODE, name: 'V1' }];
+    const old = (marks: object, name = 'V1') => list({ verifiers: [rows[0], { ...rows[1], name }], ...marks });
+    for (const ops of [[[1, V, CODE]], [[1, A, CODE], [1, V, CODE]], [[1, V, CODE], [2, A, CODE]]] as [number, string, string][][]) expect(await vote(evm(...ops), old({}))).toMatchObject(no('kernel_verifier_nobody_signs'));
+    expect((await vote(evm([1, V, CODE]), old({}))).reason).toMatch(new RegExp(`nobody signs for verifier V1 \\(${V}\\) any more`));
+    expect(await vote(evm([1, V, CODE]), old({ somebodySigns: [up] }))).toMatchObject(yes);
+    expect(await vote(evm([1, V, CODE]), old({ somebodySigns: [V], nobodySigns: [up] }))).toMatchObject(no('kernel_verifier_nobody_signs'));
+    expect(await vote(evm([1, V, CODE]), old({}, 'B'))).toMatchObject(yes);
+    expect(await vote(evm([1, V, CODE]), old({ nobodySigns: [up] }, 'B'))).toMatchObject(no('kernel_verifier_nobody_signs'));
+    expect(await vote(evm([2, V, CODE]), old({}))).toMatchObject(yes);
+  });
   it('a record of attestors on Midnight: by its id', async () => {
     const change = midnight({ ops: [{ op: 'add', id: ID }, { op: 'remove', id: h('d1') }], added: record });
     expect(await vote(change)).toMatchObject(yes);
@@ -56,6 +67,7 @@ describe('only what is released gets power over an account', () => {
   it('a reject is cast all the same', async () => expect((await vote(evm([1, a('99'), CODE]), list(), 'deny')).votes).toBe(1));
   it('a list whose rows say no code, or whose helpers are no list, does not boot', () => {
     expect(() => readKernelReleaseList(list({ verifiers: [{ address: A, name: 'A' }] }))).toThrow(/verifier 0: its codeHash is no hash/);
-    expect(() => readKernelReleaseList(list({ helpers: [{ address: HELPER, name: 'H' }] }))).toThrow(/its helpers are no list/);
+    for (const row of [{ address: HELPER, name: 'H' }, { address: HELPER, codeHash: CODE }, { address: HELPER, codeHash: CODE, name: 'H', codehash: CODE }])
+      expect(() => readKernelReleaseList(list({ helpers: [row] }))).toThrow(/its helpers are no list/);
   });
 });

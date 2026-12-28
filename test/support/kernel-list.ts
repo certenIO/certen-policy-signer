@@ -2,7 +2,8 @@
 import { midnightRecordId } from './console/kernel/kernel/sdk/kernel/midnight.js';
 import { KernelControlCheck, readKernelReleaseList } from '../../src/kernel-control.js';
 
-const verifiers = [{ address: '0x' + 'c2'.repeat(20), codeHash: '0x' + 'd2'.repeat(32), name: 'A' }, { address: '0x' + '41'.repeat(20), codeHash: '0x' + '42'.repeat(32), name: 'of the shared vectors' }];
+const verifiers = [{ address: '0x' + 'c2'.repeat(20), codeHash: '0x' + 'd2'.repeat(32), name: 'A' }, { address: '0x' + '41'.repeat(20), codeHash: '0x' + '42'.repeat(32), name: 'of the shared vectors' },
+  { address: '0x' + 'f1'.repeat(20), codeHash: '0x' + 'd2'.repeat(32), name: 'V1' }]; // nobody signs for it (T-431)
 const helpers = [{ address: '0x' + 'c2'.repeat(20), codeHash: '0x' + 'd2'.repeat(32), name: 'helper' }];
 /** The record that the Midnight tests add. */
 export const ADDED_RECORD = { keys: Array.from({ length: 8 }, () => ({ x: 0n, y: 1n })), powers: [3, 0, 0, 0, 0, 0, 0, 0], threshold: 2 };

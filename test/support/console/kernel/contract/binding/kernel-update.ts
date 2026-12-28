@@ -35,6 +35,19 @@ const low = (a: string): string => a.toLowerCase();
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 const NOBODY = '0x' + '00'.repeat(20);
 
+/** The verifier that the validators signed for: `V`, or `V` and a number. It is told what every partition did, so its row names none, and it reads no level. */
+const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.anchor === undefined && r.partition === undefined && /^v\d*$/i.test(r.name);
+
+/**
+ * T-431: the row of a released verifier for which nobody signs any more: one that `nobodySigns` names, and that of the validators unless `somebodySigns` names it. Added to an account it
+ * proves nothing, and whoever has its old keys can move what the account holds. So it is never added; to take it away is always right.
+ */
+export function deadRow(chain: UpdateChain | null, address: string): UpdateRow | undefined {
+  const a = low(address), named = (list: readonly string[] | undefined): boolean => (list ?? []).some((x) => low(x) === a);
+  const row = chain?.verifiers.find((r) => low(r.address) === a);
+  return row !== undefined && (named(chain!.nobodySigns) || (ofValidators(row) && !named(chain!.somebodySigns))) ? row : undefined;
+}
+
 /** The rows for the next rules of Accumulate, for which somebody signs, of these partitions; of any when none is given. */
 export function rowsForUpdate(chain: UpdateChain | null, homes: readonly string[]): UpdateRow[] {
   const dead = new Set((chain?.nobodySigns ?? []).map(low));
@@ -51,8 +64,6 @@ export function forUpdate(c: UpdateChange): ForUpdate {
   const next = rowsForUpdate(c.chain, homes);
   if (next.length === 0) return 'elsewhere';
   const dead = new Set((c.chain?.nobodySigns ?? []).map(low)), alive = new Set((c.chain?.somebodySigns ?? []).map(low));
-  // What the validators sign for reads no level. It is `V`, or `V` and a number, and its row names no partition.
-  const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.anchor === undefined && r.partition === undefined && /^v\d*$/i.test(r.name);
   const signed = (a: string): boolean => rows.some((r) => low(r.address) === a && ofValidators(r) && alive.has(a) && !dead.has(a));
   const lasts = (a: string): boolean => next.some((r) => low(r.address) === a) || signed(a);
   // Of version 4, and somebody signs: it proves today, so it can still bring in a pair.

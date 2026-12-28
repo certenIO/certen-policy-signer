@@ -1565,6 +1565,15 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
   }
+  it('T-426, T-431: what gives an account to a contract off the list, or to a verifier nobody signs for, is refused at this door too', async () => {
+    const op = (kind: number, b: string): string => kind.toString(16).padStart(64, '0') + b.repeat(20).padStart(64, '0') + 'd2'.repeat(32);
+    const give = (kind: number, b: string) => kernelTx([{ kind: 2, notAfter: nowS() + 3600, payload: (0x40).toString(16).padStart(64, '0') + '01'.repeat(32) + (1).toString(16).padStart(64, '0') + op(kind, b) }]);
+    for (const [kind, b, code] of [[1, '99', 'kernel_verifier_not_released'], [3, '99', 'kernel_helper_not_released'], [1, 'f1', 'kernel_verifier_nobody_signs']] as const) {
+      await put(give(kind, b));
+      const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect({ status: r.status, error: r.json.error }, code).toEqual({ status: 409, error: code });
+    }
+  });
   // By the time the signature comes back, a kernel intent can only have grown late: the same transaction, a later clock. (Another body under the
   // hash is another transaction: the hash check refuses it, as the last test here and the T-10 block show.)
   for (const [name, legs] of [

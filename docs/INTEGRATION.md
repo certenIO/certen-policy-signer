@@ -276,7 +276,12 @@ Under every policy the signer casts no approve vote on such a change when
   about the update does not, because the update does not reach them;
 - it adds a verifier that the list does not name with this code hash (`kernel_verifier_not_released`), or sets a helper that is not in the list's `helpers`
   (`kernel_helper_not_released`; without a list `kernel_release_list_missing`): whoever such a contract obeys can move everything the account holds. On Midnight the
-  added record of attestors is held to the list by its id. Taking a verifier or the helper away needs no row for it.
+  added record of attestors is held to the list by its id. Taking a verifier or the helper away needs no row for it;
+- it adds a verifier for which nobody signs any more (`kernel_verifier_nobody_signs`): one that the list names in `nobodySigns`, or the validators' (`V`, `V1`) without
+  `somebodySigns`. It proves nothing, and whoever has its old keys could move what the account holds.
+
+A listed verifier of another partition than the account's gives nobody power, it only takes one of the four places. That check is the approval console's
+(`verifier_partition`), not the signer's.
 
 All signers that ask one approval console about the same account need the same list and a node for the same chains. `kernelNow` is part of what the console compares
 between two questions: when one signer sends it and another does not, each question opens the item anew and the votes start over.
