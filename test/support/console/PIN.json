@@ -12,7 +12,7 @@
     }
   },
   "kernel": {
-    "commit": "84d63519028388aaf3fa30e8afe5d0e0cc174825",
+    "commit": "c6c34e1f1393b9bfe7faa1644dd48c50b3de90ba",
     "files": {
       "binding/kernel-actions.ts": "227259b3ae9a4ae9b5487b7a80518605cd112185f3a85e6073846ee6e26a12f9",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
@@ -67,7 +67,7 @@
       "mac.ts": "266d9f1c5200d6423eb69cea303b41327422e0cbe55e4b89d1e9286a955c5f2a",
       "policy/amount.ts": "1134292c56944de04249f898865ff0612479a4ee2cd12d9beb7e6cb74bf87134",
       "policy/context.ts": "70c9b9140ae12778cc6f2bad8ae50ef31a424be7930de1c7dedef91d2c4a796a",
-      "policy/evaluate.ts": "fc446c4393d9a233cb9a9a939ac75717db4947d9af564166377e2c9080e0414c",
+      "policy/evaluate.ts": "71465eca95b8e8f85b5b4fd9a05517e3866a2cfb67879fcfdbc3752a3227a69e",
       "policy/iso-time.ts": "ab6f877783cfa52ca5acd5b839ec0cbf59c3cc44130cd9de8d09e9e5a1a1fd7d",
       "policy/issuance.ts": "88f6135a70a046e0e81ee4aa76f25b7dc317ce38c6b20208548ddb98afb52ca3",
       "policy/jcs.ts": "66b2efac95469144ba3468a2208dee37f1bed4d439fb8e45ce5a76119a0ea49c",

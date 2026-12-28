@@ -763,9 +763,13 @@ export function factsOf(req: PolicyRequest, context?: PolicyContext): Facts {
     targetKnown: typeof req.targetKnown === 'boolean' ? req.targetKnown : undefined,
     unknownTargets: req.unknownTargets,
     headerExpiresAt: typeof req.header?.expiresAt === 'string' ? req.header.expiresAt : undefined,
-    headerAuthorities: req.header
-      ? (Array.isArray(req.header.authorities) ? req.header.authorities.filter((a) => typeof a === 'string') : [])
-      : undefined,
+    // For a kernel payment only what this console read in the transaction, which its hash covers: `request.header` beside it is the signer's word. A name with a
+    // letter outside ASCII is none of a firm's, whatever it becomes in lower case.
+    headerAuthorities: context?.kernel?.status === 'payment' || context?.kernel?.status === 'control'
+      ? (context.kernel.approvers ?? []).filter((a) => /^[\x21-\x7e]+$/.test(a))
+      : req.header
+        ? (Array.isArray(req.header.authorities) ? req.header.authorities.filter((a) => typeof a === 'string') : [])
+        : undefined,
     acceptance,
     registrationCalls: registrationCallsOf(read),
     issuanceCalls: issuanceCallsOf(read),
