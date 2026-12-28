@@ -368,8 +368,11 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
   const kernelControl = d.kernelControl ?? new KernelControlCheck();
   async function lockedKernel(rawTransaction: unknown): Promise<{ status: number; error: string; reason: string } | undefined> {
     const look = await kernelControl.look(rawTransaction);
-    if (kernelControl.mustReadAgain(rawTransaction, look)) return { status: 503, error: 'kernel_verifiers_unreadable', reason: `which verifiers the account has now could not be read, and the approval hangs on it: ${look.unreadable}. Try again in a minute` };
+    const wait = kernelControl.wait(rawTransaction, look);
+    if (wait) return { status: 503, error: wait.error, reason: `${wait.reason}. Try again in a minute` };
     const refused = kernelControl.refusal(rawTransaction, look);
+    const notice = refused ? undefined : kernelControl.notice(rawTransaction, look);
+    if (notice) d.logger.warn({ audit: 'officer_kernel_notice' }, notice);
     return refused && { status: 409, error: refused.lastError, reason: refused.reason };
   }
 

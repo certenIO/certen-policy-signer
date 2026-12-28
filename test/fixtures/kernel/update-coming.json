@@ -1,6 +1,6 @@
 {
  "schema": "certen.kernel-update-coming/v1",
- "about": "What a change of verifiers leaves a kernel account with for the update of Accumulate, once a release list names adapters for it. The SDK, the approval console and the policy signer read this file, byte for byte the same. The rows are invented. `has` null: nobody knows what the account has now. kept: go on. unprepared: say it, and go on. lost and unknown: refuse.",
+ "about": "What a change of verifiers leaves a kernel account with for the update of Accumulate, once a release list names adapters for it. The SDK, the approval console and the policy signer read this file, byte for byte the same. The rows are invented. `has` null: nobody knows what the account has now. `list` null: the release list does not name the chain. kept: go on. unprepared, elsewhere: say it, and go on. lost, unknown, unlisted: refuse.",
  "chainId": 84532,
  "stranger": "0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
  "lists": {
@@ -125,6 +125,7 @@
    "name": "back to version 4 alone, second change: the pair goes",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -143,6 +144,7 @@
    "name": "back to version 4 alone, in one change",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -162,6 +164,7 @@
    "name": "back to version 4 alone, first change: it is put beside the pair",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -178,6 +181,7 @@
    "name": "one of version 4 for another of version 4",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -195,6 +199,7 @@
    "name": "a second of version 4 beside the first",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -210,6 +215,7 @@
    "name": "to version 5 from version 4 alone: the pair is put beside it",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -226,6 +232,7 @@
    "name": "to version 5 from version 4 alone, in one change",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -244,6 +251,7 @@
    "name": "to version 5: the old one goes",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -261,6 +269,7 @@
    "name": "to version 5, when nobody knows what the account has",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": null,
@@ -275,6 +284,7 @@
    "name": "the next pair beside the pair",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -292,6 +302,7 @@
    "name": "the older pair goes, the newer one stays",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -311,6 +322,7 @@
    "name": "the older pair goes, and nobody knows what stays",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": null,
@@ -325,6 +337,7 @@
    "name": "one of version 4 is added, and nobody knows what else is there",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": null,
@@ -338,6 +351,7 @@
    "name": "one of version 4 goes, and nobody knows what stays: nothing that lasts is taken away",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": null,
@@ -351,6 +365,7 @@
    "name": "room is made: one of two of version 4 goes, and none of version 5 was there",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -364,29 +379,10 @@
    "want": "unprepared"
   },
   {
-   "name": "the validators' verifier stays",
+   "name": "the validators' verifier stays, and the list does not say that somebody signs for it",
    "list": "all",
    "nobodySigns": [],
-   "partition": "BVN1",
-   "movingTo": null,
-   "has": [
-    "V1",
-    "A",
-    "C"
-   ],
-   "add": [],
-   "remove": [
-    "A",
-    "C"
-   ],
-   "want": "kept"
-  },
-  {
-   "name": "the validators' verifier stays, but nobody signs for it any more",
-   "list": "all",
-   "nobodySigns": [
-    "V1"
-   ],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -402,9 +398,31 @@
    "want": "lost"
   },
   {
-   "name": "back to the validators' verifier",
+   "name": "the validators' verifier stays, but nobody signs for it any more",
+   "list": "all",
+   "nobodySigns": [
+    "V1"
+   ],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "V1",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "back to the validators' verifier, and the list does not say that somebody signs for it",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -416,12 +434,13 @@
    "remove": [
     "OLD"
    ],
-   "want": "kept"
+   "want": "lost"
   },
   {
    "name": "only the pair of another partition stays",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -441,6 +460,7 @@
    "name": "only the pair of another partition stays, and Accumulate is about to move the account there",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": "BVN2",
    "has": [
@@ -460,6 +480,7 @@
    "name": "the pair of the partition where the account now is stays",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN2",
    "movingTo": null,
    "has": [
@@ -479,6 +500,7 @@
    "name": "only the pair of another partition stays, and the partition is not known",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": null,
    "movingTo": null,
    "has": [
@@ -498,6 +520,7 @@
    "name": "the partition is not known, and the older pair of the same one goes",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": null,
    "movingTo": null,
    "has": [
@@ -517,6 +540,7 @@
    "name": "the partition is written in another way",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "bvn1",
    "movingTo": null,
    "has": [
@@ -534,6 +558,7 @@
    "name": "the list has nothing for the next rules: version 4 for version 4",
    "list": "version 4 only",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -551,6 +576,7 @@
    "name": "the list has a pair only for another partition",
    "list": "pair of BVN2 only",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -562,12 +588,13 @@
    "remove": [
     "OLD"
    ],
-   "want": "kept"
+   "want": "elsewhere"
   },
   {
    "name": "the list has a pair only for another partition: nothing is asked of this one",
    "list": "pair of BVN2 only",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -578,10 +605,10 @@
    "remove": [
     "V1"
    ],
-   "want": "kept"
+   "want": "elsewhere"
   },
   {
-   "name": "for the only pair of the list nobody signs any more, so the list has none",
+   "name": "for the pairs of this partition nobody signs any more, and those left are for another",
    "list": "all",
    "nobodySigns": [
     "A",
@@ -589,6 +616,7 @@
     "A2",
     "C2"
    ],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -605,12 +633,13 @@
     "A2",
     "C2"
    ],
-   "want": "kept"
+   "want": "elsewhere"
   },
   {
    "name": "a stranger that the list does not name does not count",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [
@@ -629,6 +658,380 @@
    "name": "a change of nothing",
    "list": "all",
    "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [],
+   "remove": [],
+   "want": "kept"
+  },
+  {
+   "name": "the validators' verifier stays, and the list says that somebody signs for it",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [
+    "V1"
+   ],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "V1",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "kept"
+  },
+  {
+   "name": "back to the validators' verifier, and the list says that somebody signs for it",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [
+    "V1"
+   ],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "V1"
+   ],
+   "remove": [
+    "OLD"
+   ],
+   "want": "kept"
+  },
+  {
+   "name": "the list says both of the validators' verifier: nobody signs for it",
+   "list": "all",
+   "nobodySigns": [
+    "V1"
+   ],
+   "somebodySigns": [
+    "V1"
+   ],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "V1",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "half a pair: the one for payments goes",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "half a pair: the one for changes of control goes",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "C"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "half a pair: only the one for payments is added",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "A"
+   ],
+   "remove": [],
+   "want": "lost"
+  },
+  {
+   "name": "half a pair: only the one for changes of control is added",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "C"
+   ],
+   "remove": [],
+   "want": "lost"
+  },
+  {
+   "name": "half a pair is added, and nobody knows what else is there",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": null,
+   "add": [
+    "A"
+   ],
+   "remove": [],
+   "want": "unknown"
+  },
+  {
+   "name": "one of one pair and one of another are no pair",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "A",
+    "C2"
+   ],
+   "remove": [],
+   "want": "lost"
+  },
+  {
+   "name": "the pair goes, and half of another stays",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A",
+    "C",
+    "A2"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "version 4 goes, and half a pair stays",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A"
+   ],
+   "add": [],
+   "remove": [
+    "OLD"
+   ],
+   "want": "lost"
+  },
+  {
+   "name": "the missing half is added: the one for payments",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "C"
+   ],
+   "add": [
+    "A"
+   ],
+   "remove": [],
+   "want": "kept"
+  },
+  {
+   "name": "the missing half is added: the one for changes of control",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A"
+   ],
+   "add": [
+    "C"
+   ],
+   "remove": [],
+   "want": "kept"
+  },
+  {
+   "name": "a half without use goes, and the pair stays",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A2",
+    "C2",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "C"
+   ],
+   "want": "kept"
+  },
+  {
+   "name": "a half goes that was alone: room is made for a pair",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "C"
+   ],
+   "want": "unprepared"
+  },
+  {
+   "name": "the pair of another partition is added",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "A9",
+    "C9"
+   ],
+   "remove": [],
+   "want": "lost"
+  },
+  {
+   "name": "the pair of another partition is added, and Accumulate is about to move the account there",
+   "list": "all",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": "BVN2",
+   "has": [
+    "OLD"
+   ],
+   "add": [
+    "A9",
+    "C9"
+   ],
+   "remove": [],
+   "want": "kept"
+  },
+  {
+   "name": "the list has a pair only for another partition, and what the account has goes",
+   "list": "pair of BVN2 only",
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "elsewhere"
+  },
+  {
+   "name": "the list does not name the chain: the pair goes",
+   "list": null,
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "OLD",
+    "A",
+    "C"
+   ],
+   "add": [],
+   "remove": [
+    "A",
+    "C"
+   ],
+   "want": "unlisted"
+  },
+  {
+   "name": "the list does not name the chain: one is added",
+   "list": null,
+   "nobodySigns": [],
+   "somebodySigns": [],
+   "partition": "BVN1",
+   "movingTo": null,
+   "has": [
+    "A",
+    "C"
+   ],
+   "add": [
+    "OLD"
+   ],
+   "remove": [],
+   "want": "unlisted"
+  },
+  {
+   "name": "the list does not name the chain, and nothing changes",
+   "list": null,
+   "nobodySigns": [],
+   "somebodySigns": [],
    "partition": "BVN1",
    "movingTo": null,
    "has": [

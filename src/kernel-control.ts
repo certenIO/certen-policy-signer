@@ -2,7 +2,8 @@
  * VR T-408: a change of who controls a kernel account that would lock it at the next update of Accumulate gets no approval of this signer, under any policy.
  * The rule is binding/kernel-update.ts. It needs two facts that the transaction does not hold: which verifiers are released (`kernel.release_list_file`, the
  * list in the form of the CERTEN SDK and of the approval console), and which the account has now, which the kernel says itself (`verifiers()`, asked at the
- * node of its chain in `relay.evm`). What is not known is refused by name and never guessed. A reject is never withheld for any of this.
+ * node of its chain in `relay.evm`), together with its `epoch()`: a change that was written for a later state of the account is not judged on this one, or two
+ * that are each right alone could lock it one after the other. What is not known is refused by name and never guessed. A reject is never withheld for any of this.
  */
 import { keccak256 } from './core/calldata-keccak.js';
 import { rpcOver, type Rpc } from './binding/evm-execution.js';
@@ -10,7 +11,7 @@ import { readKernelIntent } from './binding/kernel-entry.js';
 import { kernelPayload } from './binding/kernel-amounts.js';
 import { isMidnightChain } from './binding/kernel-midnight.js';
 import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } from './binding/kernel-partition.js';
-import { forUpdate, rowsForUpdate, type UpdateChain } from './binding/kernel-update.js';
+import { forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
 import type { KernelNow } from './types.js';
@@ -31,6 +32,8 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
     if (!/^[1-9][0-9]*$/.test(id) || !isObj(chain) || !Array.isArray(chain['verifiers'])) return bad(`chain ${id}`);
     const dead = chain['nobodySigns'];
     if (dead !== undefined && !(Array.isArray(dead) && dead.every((a) => typeof a === 'string' && VERIFIER.test(a)))) return bad(`chain ${id}: its nobodySigns is no list of addresses`);
+    const alive = chain['somebodySigns'];
+    if (alive !== undefined && !(Array.isArray(alive) && alive.every((a) => typeof a === 'string' && VERIFIER.test(a)))) return bad(`chain ${id}: its somebodySigns is no list of addresses`);
     for (const [i, x] of (chain['verifiers'] as unknown[]).entries()) {
       const at = `chain ${id}, verifier ${i}`;
       if (!isObj(x) || typeof x['address'] !== 'string' || !VERIFIER.test(x['address']) || typeof x['name'] !== 'string') return bad(at);
@@ -39,41 +42,55 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
       if (x['partition'] !== undefined && !(typeof x['partition'] === 'string' && x['partition'].trim() !== '')) return bad(`${at}: its partition is no name of one`);
       if (x['role'] !== undefined && x['role'] !== 'payments' && x['role'] !== 'control') return bad(`${at}: its role is none this signer knows (payments, control)`);
       if (x['role'] !== undefined && x['partition'] === undefined) return bad(`${at}: it has a role and does not say which partition of Accumulate it reads`);
+      if (x['role'] !== undefined && !(typeof x['anchor'] === 'string' && VERIFIER.test(x['anchor']))) return bad(`${at}: it has a role, and its anchor is no address, so nobody can say which is its other half`);
     }
   }
   return v as unknown as KernelReleaseList;
 }
 
-const SELECTOR = '0x' + Buffer.from(keccak256(Buffer.from('verifiers()', 'utf8'))).toString('hex').slice(0, 8);
+const selector = (f: string): string => '0x' + Buffer.from(keccak256(Buffer.from(f, 'utf8'))).toString('hex').slice(0, 8);
+const [VERIFIERS, EPOCH] = [selector('verifiers()'), selector('epoch()')];
 /** The four places of the kernel. An answer that is not that, or that names nobody, is no answer: a kernel always has a verifier. */
-async function readVerifiers(rpc: Rpc, chainId: bigint, kernel: string): Promise<string[]> {
+async function readNow(rpc: Rpc, chainId: bigint, kernel: string): Promise<{ epoch: string; verifiers: string[] }> {
   const id = await rpc('eth_chainId', []);
   if (typeof id !== 'string' || !/^0x[0-9a-f]+$/i.test(id) || BigInt(id) !== chainId) throw new Error(`the node for chain ${chainId} is one of another chain`);
-  const raw = await rpc('eth_call', [{ to: kernel, data: SELECTOR }, 'latest']);
+  const read = async (): Promise<string> => {
+    const e = await rpc('eth_call', [{ to: kernel, data: EPOCH }, 'latest']);
+    if (typeof e !== 'string' || !/^0x[0-9a-f]{64}$/i.test(e)) throw new Error(`what ${kernel} answers to epoch() is not an epoch`);
+    return e.toLowerCase();
+  };
+  const epoch = await read();
+  const raw = await rpc('eth_call', [{ to: kernel, data: VERIFIERS }, 'latest']);
   const words = typeof raw === 'string' && /^0x[0-9a-f]{512}$/i.test(raw) ? [0, 1, 2, 3].map((i) => raw.slice(2 + 64 * i, 66 + 64 * i).toLowerCase()) : [];
   const set = words.filter((w) => !/^0+$/.test(w));
   if (set.length === 0 || set.some((w) => !w.startsWith('00'.repeat(12)))) throw new Error(`what ${kernel} answers to verifiers() is not a list of verifiers`);
-  return set.map((w) => '0x' + w.slice(24));
+  // A change can run between the two: then the verifiers are not those of that epoch.
+  if (await read() !== epoch) throw new Error(`${kernel} was changed while it was read`);
+  return { epoch, verifiers: set.map((w) => '0x' + w.slice(24)) };
 }
 
-/** The operations of a CONTROL leg that add or remove a verifier. Undefined: this is no change of verifiers of a kernel on an EVM chain. */
-function changeOf(rawTransaction: unknown): { chainId: bigint; kernel: string; account: string; ops: { add: boolean; address: string }[] } | undefined {
+interface Change { chainId: bigint; kernel: string; account: string; epoch: string; midnight: boolean; ops: { add: boolean; address: string }[] }
+/** The operations of a CONTROL leg that add or remove a verifier. Undefined: this is no change of verifiers. On Midnight every one is, of attestor records, and `ops` stays empty: the update does not reach them. */
+function changeOf(rawTransaction: unknown): Change | undefined {
   const reading = readKernelIntent(rawTransaction);
   // what cannot be read is refused elsewhere, by its own name
   if (reading === undefined || !reading.ok) return undefined;
   const i = reading.legs.findIndex((l) => l.kind === 'control');
   const leg = reading.legs[i];
-  if (leg === undefined || isMidnightChain(leg.chainId)) return undefined;
+  if (leg === undefined) return undefined;
+  const about = { chainId: leg.chainId, kernel: leg.kernel, account: (rawTransaction as { header: { principal: string } }).header.principal, epoch: '0x' + leg.epoch.replace(/^0x/, '').toLowerCase() };
+  if (isMidnightChain(leg.chainId)) return { ...about, midnight: true, ops: [] };
   const hex = kernelPayload(rawTransaction, i);
   const word = (k: number): string => hex.slice(64 * k, 64 * (k + 1));
   const ops = Array.from({ length: Number(BigInt('0x' + word(2))) }, (_, k) => ({ kind: BigInt('0x' + word(3 + 3 * k)), address: '0x' + word(4 + 3 * k).slice(24).toLowerCase() }))
     .filter((o) => o.kind === 1n || o.kind === 2n).map((o) => ({ add: o.kind === 1n, address: o.address }));
   if (ops.length === 0) return undefined;
-  return { chainId: leg.chainId, kernel: leg.kernel, account: (rawTransaction as { header: { principal: string } }).header.principal, ops };
+  return { ...about, midnight: false, ops };
 }
 
 /** `now`: absent when it was not needed, or no node of the chain is configured. `unreadable`: there is one, and it did not say. */
 export interface KernelLook { now?: KernelNow; unreadable?: string }
+export interface KernelWait { error: 'kernel_verifiers_unreadable' | 'kernel_epoch_differs'; reason: string }
 export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
 
 export class KernelControlCheck {
@@ -87,15 +104,29 @@ export class KernelControlCheck {
   /** What the account has now, asked only where the answer decides something. */
   async look(rawTransaction: unknown): Promise<KernelLook> {
     const c = changeOf(rawTransaction);
-    if (c === undefined || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
+    if (c === undefined || c.midnight || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
     const rpc = this.d.rpcs?.get(c.chainId);
     if (rpc === undefined) return {};
-    try { return { now: { chainId: String(c.chainId), kernel: c.kernel, verifiers: await readVerifiers(rpc, c.chainId, c.kernel) } }; } catch (e) { return { unreadable: e instanceof Error ? e.message : String(e) }; }
+    try { return { now: { chainId: String(c.chainId), kernel: c.kernel, ...await readNow(rpc, c.chainId, c.kernel) } }; } catch (e) { return { unreadable: e instanceof Error ? e.message : String(e) }; }
   }
 
-  /** The approval hangs on what the account has now, and the node did not say. Not a verdict: ask again. */
-  mustReadAgain(rawTransaction: unknown, look: KernelLook): boolean {
-    return look.unreadable !== undefined && this.refusal(rawTransaction, look)?.lastError === 'kernel_update_coming_unknown';
+  /** No verdict yet, so no yes: ask again. The node is there and did not say what the account has, or the account is not in the state that the change was written for. */
+  wait(rawTransaction: unknown, look: KernelLook): KernelWait | undefined {
+    if (look.unreadable !== undefined) return { error: 'kernel_verifiers_unreadable', reason: look.unreadable };
+    const c = changeOf(rawTransaction);
+    if (c === undefined || look.now === undefined || look.now.epoch === c.epoch) return undefined;
+    return { error: 'kernel_epoch_differs', reason: `this change is written for epoch ${c.epoch} of kernel ${c.kernel}, and the account is in ${look.now.epoch}: another change comes before it, or has run since it was made. It is judged when the account is in its epoch, and until then it cannot run either` };
+  }
+
+  /** What was not compared, for the log, or undefined. */
+  notice(rawTransaction: unknown, look: KernelLook): string | undefined {
+    const c = changeOf(rawTransaction);
+    if (c === undefined || c.midnight || this.verdict(c, look) !== 'elsewhere') return undefined;
+    return `the release list names verifiers for the next rules of Accumulate only for another partition than that of ${c.account} on chain ${c.chainId}, so it was not checked whether kernel ${c.kernel} has one after this change`;
+  }
+
+  private verdict(c: Change, look: KernelLook): ForUpdate {
+    return forUpdate({ chain: this.chainOf(c.chainId), partition: partitionOf(this.d.list?.routing, c.account), movingTo: null, current: look.now?.verifiers ?? null, ops: c.ops });
   }
 
   /** Why this change gets no approval, or undefined. `look` is what `look()` gave for the same transaction. */
@@ -104,12 +135,13 @@ export class KernelControlCheck {
     if (c === undefined) return undefined;
     const refuse = (lastError: KernelControlRefusal['lastError'], why: string): KernelControlRefusal =>
       ({ lastError, reason: `refusing to approve: ${why}`, evidence: { chainId: String(c.chainId), kernel: c.kernel, ...(look.now ? { verifiersNow: look.now.verifiers } : {}) } });
-    if (this.d.list === undefined) {
-      return refuse('kernel_release_list_missing', `this changes the verifiers of kernel ${c.kernel}, and this signer has no list of released verifiers (kernel.release_list_file), so it cannot see whether the account could still pay after the next update of Accumulate`);
+    if (this.d.list === undefined || !this.chainOf(c.chainId)?.verifiers.length) {
+      return refuse('kernel_release_list_missing', `this changes the verifiers of kernel ${c.kernel}, and ${this.d.list === undefined ? 'this signer has no list of released verifiers' : `the list of released verifiers of this signer names none for chain ${c.chainId}`} (kernel.release_list_file), so it cannot see who would control the account, nor whether it could still pay after the next update of Accumulate`);
     }
-    const verdict = forUpdate({ chain: this.chainOf(c.chainId), partition: partitionOf(this.d.list.routing, c.account), movingTo: null, current: look.now?.verifiers ?? null, ops: c.ops });
+    if (c.midnight) return undefined;
+    const verdict = this.verdict(c, look), home = partitionOf(this.d.list.routing, c.account);
     if (verdict === 'lost') {
-      return refuse('kernel_update_coming', `after this change kernel ${c.kernel} has no verifier for the next rules of Accumulate, though the release list names one. From KourouPatch1 on the account could neither pay nor be changed, and nobody could help it then. Add the new pair, and leave it there`);
+      return refuse('kernel_update_coming', `after this change kernel ${c.kernel} has no whole pair of verifiers for the next rules of Accumulate${home === null ? '' : ` on partition ${home}`}, though the release list names one: one for payments and one for changes of control, over one anchor. From KourouPatch1 on the account could not pay, or could never be changed again, and nobody could help it then. Add the pair${home === null ? '' : ` for ${home}`}, both halves in one change, and leave it there. If Accumulate is about to move the account to another partition, this signer is not told of that, and it approves the pair for that partition only once the account is there`);
     }
     if (verdict === 'unknown') {
       return refuse('kernel_update_coming_unknown', `it is not known whether kernel ${c.kernel} still has a verifier for the next rules of Accumulate after this change. ${look.now === undefined

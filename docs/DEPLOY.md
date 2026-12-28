@@ -151,7 +151,8 @@ Helm chart enforces `replicaCount: 1` and `strategy: Recreate` for exactly that 
   contract of your own moves is said in `behavior.priced_calls` (`config.example.yaml`), and a kernel payment that calls a function
   not named there is refused as `kernel_call_unpriced`.
 - **A change of who controls a kernel account** — needs `kernel.release_list_file`, the published list of released verifiers with its
-  `routing`, and a node for the chain in `relay.evm`. Without the list no such change is approved. See
+  `routing`, and a node for the chain in `relay.evm`. Without the list, or on a chain that it does not name (Midnight included), no such
+  change is approved. See
   "What a kernel account has now" in `docs/INTEGRATION.md`.
 - **Optional HMAC** — set `policy.auth: hmac` + `POLICY_HMAC_SECRET` and the signer will only act on
   decisions it can authenticate as coming from the org's engine. Turning it on and leaving the secret

@@ -5,6 +5,7 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
+import { keccak256 } from '../src/core/calldata-keccak.js';
 import { KernelControlCheck, readKernelReleaseList } from '../src/kernel-control.js';
 import { kernelControlOfToday } from './support/kernel-list.js';
 import { nodeVotes } from './support/node-votes.js';
@@ -1858,7 +1859,8 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
     const w = (x: number | string): string => (typeof x === 'number' ? x.toString(16) : x.slice(2)).padStart(64, '0');
     const back = kernelTx([{ ...open, kernel, kind: 2, payload: w(0x40) + '01'.repeat(32) + w(2) + [pays, controls].map((a) => w(2) + w(a) + w(0)).join('') }]).body;
     let has: string[] | null = [old, pays, controls];
-    const rpc = async (method: string) => { if (has === null) throw new Error('no answer'); return method === 'eth_chainId' ? '0xaa36a7' : '0x' + [0, 1, 2, 3].map((i) => w(has![i] ?? 0)).join('') + '00'.repeat(128); };
+    let epoch = '0x' + '00'.repeat(32);
+    const rpc = async (method: string, params: unknown) => { if (has === null) throw new Error('no answer'); if (method === 'eth_call' && (params as [{ data: string }])[0].data === '0x' + Buffer.from(keccak256(Buffer.from('epoch()'))).toString('hex').slice(0, 8)) return epoch; return method === 'eth_chainId' ? '0xaa36a7' : '0x' + [0, 1, 2, 3].map((i) => w(has![i] ?? 0)).join('') + '00'.repeat(128); };
     const { hash } = put(back);
     for (const [rpcs, world, want] of [
       [new Map([[11155111n, rpc]]), has, [409, 'kernel_update_coming']], [undefined, has, [409, 'kernel_update_coming_unknown']], [new Map([[11155111n, rpc]]), null, [503, 'kernel_verifiers_unreadable']],
@@ -1871,6 +1873,10 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
       expect((await o.prep(hash, 'reject')).status).toBe(200);
       srv!.close();
     }
+    has = [old, pays, controls]; epoch = '0x' + '11'.repeat(32);
+    const ahead = await boot(undefined, new KernelControlCheck({ list, rpcs: new Map([[11155111n, rpc]]) }));
+    expect([(await ahead.prep(hash, 'approve')).json.error, (await ahead.prep(hash, 'reject')).status]).toEqual(['kernel_epoch_differs', 200]);
+    srv!.close();
     const o = await boot(undefined);
     expect((await o.prep(hash, 'approve')).json.error).toBe('kernel_release_list_missing');
     srv!.close();

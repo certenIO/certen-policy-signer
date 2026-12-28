@@ -886,9 +886,10 @@ export class Orchestrator {
 
     // VR T-408: before a bound decision is used up. The node that says which verifiers the account has did not answer, and the approval hangs on it: not a
     // verdict, so nothing is signed and it is asked again.
-    if (decision.decision === 'approve' && !final && this.kernelControl.mustReadAgain(tx.rawTransaction, look)) {
-      logger.warn({ tx: ref.txHash, err: look.unreadable }, 'the verifiers of the kernel account could not be read; withholding the approve vote and will retry');
-      return store.update(key, { status: 'awaiting_policy', lastError: `kernel_verifiers_unreadable: ${look.unreadable}` });
+    const wait = decision.decision === 'approve' && !final ? this.kernelControl.wait(tx.rawTransaction, look) : undefined;
+    if (wait) {
+      logger.warn({ tx: ref.txHash, err: wait.reason }, `${wait.error}: withholding the approve vote and will retry`);
+      return store.update(key, { status: 'awaiting_policy', lastError: `${wait.error}: ${wait.reason}` });
     }
 
     // G-64: the engine has decided; the hold (if there was one) ends here and is kept as history.
@@ -1052,6 +1053,8 @@ export class Orchestrator {
       // VR T-408: and a change of control that would lock the account at the next update of Accumulate is not approved.
       ?? this.kernelControl.refusal(tx.rawTransaction, look);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
+    const notice = this.kernelControl.notice(tx.rawTransaction, look);
+    if (notice) logger.warn({ tx: ref.txHash }, notice);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
     // deadline) has run exactly as for a keyed seat; the approve signature is a person's to make.

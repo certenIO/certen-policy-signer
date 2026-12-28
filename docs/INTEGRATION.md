@@ -236,7 +236,7 @@ POST <policy.url>    content-type: application/json
     "header": { "principal": "acc://acme.acme/orders", "memo": "PO-1043" },
     "body":   { "type": "writeData", "entry": { "type": "doubleHash", "data": ["7b22…"] } }
   },
-  "kernelNow": { "chainId": "11155111", "kernel": "0x…", "verifiers": ["0x…"] },   // a change of the verifiers of a kernel account only: those it has now (below)
+  "kernelNow": { "chainId": "11155111", "kernel": "0x…", "epoch": "0x…", "verifiers": ["0x…"] },   // a change of the verifiers of a kernel account only: those it has now (below)
   "transactionNotSent": { "reason": "transaction_too_large", "transactionBytes": 70211, "limitBytes": 65536 },   // in its place when it cannot be sent
   "display":       [["Principal", "acc://acme.acme/orders"], ["Body type", "writeData"], ["Payer", "acc://acme.acme"]],  // Phase 7: what a human is shown
   "summaryHash":   "77533e7e…",       // tcl-summary/v1 of `display` (lowercase hex); tx hash and vote are NOT inside
@@ -261,18 +261,28 @@ an `accumulate` entry whose only item is 32 bytes, or is SHA-512(x) followed by 
 
 ### What a kernel account has now: `kernelNow`
 
-A change of the verifiers of a kernel account (a CONTROL intent) comes with `kernelNow`, `{ chainId, kernel, verifiers }`: the verifiers that the account has
-now, as the kernel itself said at this signer's node. It is there only when `kernel.release_list_file` names a verifier for the next rules of Accumulate on that
+A change of the verifiers of a kernel account (a CONTROL intent) comes with `kernelNow`, `{ chainId, kernel, epoch, verifiers }`: the verifiers that the account has
+now and the epoch it is in, as the kernel itself said at this signer's node. It is there only when `kernel.release_list_file` names a verifier for the next rules of Accumulate on that
 chain and `relay.evm` has a node for it. It is no part of the transaction and in no hash.
 
 Under every policy the signer casts no approve vote on such a change when
 
-- the account would have no verifier for the next rules of Accumulate after it, though the list names one (`kernel_update_coming`): from the update on it could
-  neither pay nor be changed, for good. Going back to a verifier of statement version 4 alone is such a change, also days before the update;
+- the account would have no whole pair of verifiers for the next rules of Accumulate after it, though the list names one for its partition (`kernel_update_coming`): from
+  the update on it could not pay, or could never be changed again. A pair is a verifier for payments and one for changes of control over one `anchor`; half of one is none.
+  Going back to a verifier of statement version 4 alone is such a change, also days before the update. The verifier of the validators (`V1`) counts only when the list
+  names it in `somebodySigns`, beside `verifiers`; since 2026-12-26 nobody signs for it;
 - that cannot be known, because no node says what the account has, or the list has no `routing` (`kernel_update_coming_unknown`);
-- the signer has no list (`kernel_release_list_missing`).
+- the signer has no list, or the list names no verifier for the chain (`kernel_release_list_missing`). This holds for a change of attestors on Midnight too; the rule
+  about the update does not, because the update does not reach them.
 
-A node that is configured and does not answer is no verdict: the request waits (`kernel_verifiers_unreadable`) and is asked again. Officer intake holds an
+When the list names such verifiers only for other partitions than the account's, nothing was compared: the signer goes on and writes one warning to its log.
+
+This signer is not told that Accumulate is about to move an account to another partition. A change that gets the account ready for the move, by adding the pair of the
+partition it goes to, is refused (`kernel_update_coming`) until the account is there; the CERTEN SDK and CLI take it with `movingTo` (`--moving-to`).
+
+A node that is configured and does not answer is no verdict: the request waits (`kernel_verifiers_unreadable`) and is asked again. So does a change whose leg names
+another epoch than the one the account is in (`kernel_epoch_differs`): what the account has now is not what that change will meet. It is judged when the change before
+it has run. One that is out of date waits until its deadline. Officer intake holds an
 approve to the same, when it is prepared and when it is submitted. A reject is never withheld for it.
 
 ### Wrapper mode: `wrapper` and `attachmentKind`

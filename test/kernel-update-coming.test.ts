@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import pino from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
 import { forUpdate } from '../src/binding/kernel-update.js';
+import { keccak256 } from '../src/core/calldata-keccak.js';
 import { KernelControlCheck, buildKernelControl, readKernelReleaseList } from '../src/kernel-control.js';
 import { loadKernelReleaseList } from '../src/config.js';
 import { MemoryStore } from '../src/store/store.js';
@@ -17,29 +18,33 @@ import type { PolicyRequest } from '../src/types.js';
 import { decide, wire } from './support/decision-rig.js';
 import { kernelScreen } from './support/console/kernel/kernel/gate.js';
 import { kernelReleaseFromEnv } from './support/console/kernel/kernel/release.js';
+import { encodeKernelMidnightPayload, midnightKernelWord } from './support/console/kernel/kernel/sdk/kernel/midnight.js';
 import { KERNEL_A, KERNEL_FIXTURES, NOW_S, kernelTx, word } from './support/kernel-entry.js';
 
 const FILE = readFileSync(join(KERNEL_FIXTURES, 'update-coming.json'));
 interface Row { address: string; codeHash: string; name: string; role?: string; anchor?: string; partition?: string }
-interface Case { name: string; list: string; nobodySigns: string[]; partition: string | null; movingTo: string | null; has: string[] | null; add: string[]; remove: string[]; want: string }
+interface Case { name: string; list: string | null; nobodySigns: string[]; somebodySigns: string[]; partition: string | null; movingTo: string | null; has: string[] | null; add: string[]; remove: string[]; want: string }
 const V = JSON.parse(FILE.toString('utf8')) as { chainId: number; stranger: string; lists: Record<string, Row[]>; cases: Case[] };
 const row = (n: string): Row => V.lists['all']!.find((r) => r.name === n)!;
 const at = (n: string): string => (n === 'stranger' ? V.stranger : row(n).address);
 /** One partition of the network takes every account, so the table says where the account of the tests is. */
 const routingTo = (p: string) => ({ overrides: [{ account: `acc://bvn-${p}.acme`, partition: p }], routes: [{ partition: p }] });
-const listOf = (c: Pick<Case, 'list' | 'nobodySigns' | 'partition'>) => ({
-  kernelCreationHash: '0x' + 'aa'.repeat(32), chains: { [V.chainId]: { verifiers: V.lists[c.list]!, ...(c.nobodySigns.length ? { nobodySigns: c.nobodySigns.map(at) } : {}) } },
+const listOf = (c: Pick<Case, 'list' | 'partition'> & Partial<Case>) => ({
+  kernelCreationHash: '0x' + 'aa'.repeat(32),
+  chains: (c.list === null ? { 1: { verifiers: V.lists['all']! } } : { [V.chainId]: { verifiers: V.lists[c.list]!, ...(c.nobodySigns?.length ? { nobodySigns: c.nobodySigns.map(at) } : {}), ...(c.somebodySigns?.length ? { somebodySigns: c.somebodySigns.map(at) } : {}) } }) as Record<string, { verifiers: Row[] }>,
   ...(c.partition ? { routing: routingTo(c.partition.toUpperCase()) } : {}),
 });
-const change = (c: Pick<Case, 'add' | 'remove'>, chainId = V.chainId) => {
+const change = (c: Pick<Case, 'add' | 'remove'>, epoch = E0) => {
   const ops = [...c.add.map((n) => [1, at(n), row(n).codeHash] as const), ...c.remove.map((n) => [2, at(n), '0x' + '00'.repeat(32)] as const)];
-  return kernelTx([{ chainId, kind: 2, notAfter: NOW_S + 3600, payload: word(0x40) + '01'.repeat(32) + word(ops.length) + ops.map(([k, a, h]) => word(k) + a.slice(2).padStart(64, '0') + h.slice(2)).join('') }]);
+  return kernelTx([{ chainId: V.chainId, kind: 2, epoch, notAfter: NOW_S + 3600, payload: word(0x40) + '01'.repeat(32) + word(ops.length) + ops.map(([k, a, h]) => word(k) + a.slice(2).padStart(64, '0') + h.slice(2)).join('') }]);
 };
 
+const [E0, E1] = ['00'.repeat(32), '11'.repeat(32)] as [string, string];
 let close: (() => void)[] = [];
 afterEach(() => { for (const c of close) c(); close = []; });
+const EPOCH = '0x' + Buffer.from(keccak256(Buffer.from('epoch()'))).toString('hex').slice(0, 8);
 /** A node with one kernel. `has` null: it does not answer. */
-async function node(world: { has: string[] | null; chainId?: number; asked?: string[] }): Promise<string> {
+async function node(world: { has: string[] | null; chainId?: number; epoch?: string; asked?: string[] }): Promise<string> {
   const server = http.createServer(async (req, res) => {
     let raw = '';
     for await (const c of req) raw += c;
@@ -47,6 +52,7 @@ async function node(world: { has: string[] | null; chainId?: number; asked?: str
     world.asked?.push(q.method);
     if (world.has === null) return void res.writeHead(400, { 'content-type': 'application/json' }).end('{}');
     const result = q.method === 'eth_chainId' ? '0x' + (world.chainId ?? V.chainId).toString(16)
+      : q.params[0].data === EPOCH ? '0x' + (world.epoch ?? E0)
       : '0x' + [0, 1, 2, 3].map((i) => (world.has![i] ? at(world.has![i]!).slice(2) : '').padStart(64, '0')).join('') + '00'.repeat(128);
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ jsonrpc: '2.0', id: q.id, result }));
   });
@@ -58,17 +64,18 @@ const check = (list: object | undefined, url?: string): KernelControlCheck =>
   buildKernelControl({ kernel: list ? { release_list: list as Record<string, unknown> } : {}, relay: { evm: url ? [{ chain_id: V.chainId, rpc_url: url }] : [], timeout_ms: 5_000 } }, pino({ level: 'silent' }));
 
 describe('the cases of the SDK, the console and the signer', () => {
-  it('are the same bytes', () => expect(createHash('sha256').update(FILE).digest('hex')).toBe('030964bc9593a74667e415c4d4a8133575ebc1ad19defb3c33b41bdb341b8433'));
+  it('are the same bytes', () => expect(createHash('sha256').update(FILE).digest('hex')).toBe('abe5aa22b0a1ef4f5b97bdd52b35e6d3c0310a4767a666c887b8bf136204eef0'));
   it.each(V.cases)('$name: $want', (c) => {
     expect(forUpdate({
-      chain: listOf(c).chains[V.chainId]!, partition: c.partition, movingTo: c.movingTo, current: c.has?.map(at) ?? null,
+      chain: listOf(c).chains[V.chainId] ?? null, partition: c.partition, movingTo: c.movingTo, current: c.has?.map(at) ?? null,
       ops: [...c.add.map((n) => ({ add: true, address: at(n) })), ...c.remove.map((n) => ({ add: false, address: at(n).toUpperCase().replace('0X', '0x') }))],
     })).toBe(c.want);
   });
   // The signer is not told that Accumulate is about to move an account.
   it.each(V.cases.filter((c) => c.movingTo === null))('the vote. $name: $want', async (c) => {
     const r = await decide(change(c), { kernelControl: check(listOf(c), c.has ? await node({ has: c.has }) : undefined) });
-    const error = { kept: undefined, unprepared: undefined, lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown' }[c.want];
+    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want];
+    expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere');
     expect({ votes: r.acc.submissions.length, status: r.out.status, lastError: r.out.lastError }).toEqual(error ? { votes: 0, status: 'rejected', lastError: error } : { votes: 1, status: 'signed', lastError: undefined });
   });
 });
@@ -79,8 +86,8 @@ describe('the console reads what the signer says of the account', () => {
     const { request } = await decide(change(c), { kernelControl: check(list, c.has ? await node({ has: c.has }) : undefined), decision: 'pending' });
     const screen = kernelScreen(wire(request), { registry: { schema: 'certen.tokenreg/v1', tokens: [] }, release: kernelReleaseFromEnv({ SEAT_KERNEL_RELEASE_LIST: JSON.stringify(list) }) }, NOW_S * 1000)!;
     // The console has more rules, and one of them can come first.
-    if (c.want === 'kept' || c.want === 'unprepared') expect(screen.refusal?.code ?? 'ok').not.toMatch(/^update_coming/);
-    else expect([c.want === 'lost' ? 'update_coming' : 'update_coming_unknown', 'control_pair_order']).toContain(screen.refusal?.code);
+    if (['kept', 'unprepared', 'elsewhere'].includes(c.want)) expect(screen.refusal?.code ?? 'ok').not.toMatch(/^(update_coming|release_list)/);
+    else expect([{ lost: 'update_coming', unknown: 'update_coming_unknown', unlisted: 'release_list_missing' }[c.want], 'control_pair_order', 'control_pair_incomplete', 'verifier_partition']).toContain(screen.refusal?.code);
   });
 });
 
@@ -98,9 +105,9 @@ describe('a change that would lock the account', () => {
 
   it('the policy engine is told what the account has now, and the receipt says why', async () => {
     const r = await decide(change(BACK), { kernelControl: check(listOf(BACK), await node({ has: BACK.has })) });
-    expect(r.request.kernelNow).toEqual({ chainId: String(V.chainId), kernel: KERNEL_A, verifiers: BACK.has!.map(at) });
+    expect(r.request.kernelNow).toEqual({ chainId: String(V.chainId), kernel: KERNEL_A, epoch: '0x' + E0, verifiers: BACK.has!.map(at) });
     const receipt = (await r.store.getReceipt(r.txHash))!;
-    expect(receipt.reason).toMatch(/neither pay nor be changed/);
+    expect(receipt.reason).toMatch(/could not pay, or could never be changed again/);
     expect(receipt.policyEvidence).toMatchObject({ blockedBy: 'kernel_update_coming', verifiersNow: BACK.has!.map(at) });
   });
 
@@ -117,6 +124,42 @@ describe('a change that would lock the account', () => {
     world.has = ON.has;
     expect([(await r.run()).status, r.acc.submissions.length]).toEqual(['signed', 1]);
   }, 30_000);
+
+  it('a change that was written for a later state of the account waits: judged now, two that are right alone would lock it together', async () => {
+    const list = listOf({ list: 'all', partition: 'BVN1', somebodySigns: ['V1'] }), world: { has: string[]; epoch?: string } = { has: ['V1', 'OLD', 'A', 'C'] };
+    const control = check(list, await node(world)), first = { add: [], remove: ['V1'] }, second = { add: [], remove: ['A', 'C'] };
+    expect((await decide(change(first), { kernelControl: control })).out.status).toBe('signed');
+    const r = await decide(change(second, E1), { kernelControl: control });
+    expect([r.out.status, r.out.lastError?.split(':')[0], r.acc.submissions.length]).toEqual(['awaiting_policy', 'kernel_epoch_differs', 0]);
+    expect(r.request.kernelNow!.epoch).toBe('0x' + E0);
+    // The first has run: now the second is judged, on what it meets.
+    world.has = ['OLD', 'A', 'C']; world.epoch = E1;
+    const out = await r.run();
+    expect([out.status, out.lastError, r.acc.submissions.length]).toEqual(['rejected', 'kernel_update_coming', 0]);
+    // And a no does not wait for anything.
+    const no = await decide(change(second, 'ee'.repeat(32)), { kernelControl: control, decision: 'deny', options: { submitRejectVote: true } });
+    expect(no.acc.submissions.length).toBe(1);
+  });
+
+  it('a node that is there and does not answer holds back every yes to such a change, also one that adds a whole pair', async () => {
+    const r = await decide(change({ add: ['A', 'C'], remove: [] }), { kernelControl: check(listOf(BACK), await node({ has: null })) });
+    expect([r.out.status, r.out.lastError?.split(':')[0]]).toEqual(['awaiting_policy', 'kernel_verifiers_unreadable']);
+  }, 30_000);
+
+  it('Midnight: without a list, or with one that does not name the network, no change of attestors is approved; with it one is', async () => {
+    const CHAIN = 6436001n, address = '0x' + 'a1'.repeat(32), id = '0x' + 'd1'.repeat(32);
+    const p = { address, kind: 2 as const, salt: '0x' + '5a'.repeat(32), ops: [{ op: 'remove' as const, id }] };
+    const tx = kernelTx([{ chainId: Number(CHAIN), kernel: midnightKernelWord(address), kind: 2, notAfter: NOW_S + 3600, payload: Buffer.from(encodeKernelMidnightPayload(p, CHAIN)).toString('hex') }]);
+    const vote = async (list: object | undefined) => { const r = await decide(tx, { kernelControl: check(list) }); return r.out.lastError ?? r.out.status; };
+    const named = { kernelCreationHash: '0x' + 'aa'.repeat(32), chains: { [String(CHAIN)]: { verifiers: [{ address: id, codeHash: '0x' + '00'.repeat(32), name: 'attestors' }] } } };
+    expect([await vote(undefined), await vote(listOf(BACK)), await vote(named)]).toEqual(['kernel_release_list_missing', 'kernel_release_list_missing', 'signed']);
+  });
+
+  it('the refusal says what this signer is not told: that the account is about to be moved', async () => {
+    const c = V.cases.find((x) => x.name === 'the pair of another partition is added')!;
+    const r = await decide(change(c), { kernelControl: check(listOf(c), await node({ has: c.has })) });
+    expect((await r.store.getReceipt(r.txHash))!.reason).toMatch(/BVN1.*about to move the account to another partition.*this signer is not told/);
+  });
 
   it('a node of another chain, or an answer that is no list of verifiers, is an outage', async () => {
     for (const world of [{ has: ON.has, chainId: 1 }, { has: [] }]) {
@@ -142,8 +185,8 @@ describe('the list in the config', () => {
   const good = listOf(BACK) as unknown as Record<string, unknown>;
   const row0 = (over: object) => ({ ...good, chains: { [V.chainId]: { verifiers: [{ ...V.lists['all']![0]!, ...over }] } } });
   it.each<[string, unknown, RegExp]>([
-    ['no object', [], /kernelCreationHash/], ['a misspelt role', row0({ Role: 'payments' }), /"Role"/], ['a role nobody knows', row0({ role: 'pay' }), /role/], ['a role and no partition', row0({ partition: undefined }), /partition/],
-    ['a cut routing table', { ...good, routing: { routes: [{ length: 1, value: 0, partition: 'BVN1' }] } }, /routing/], ['nobodySigns that is no list', { ...good, chains: { 1: { verifiers: [], nobodySigns: 'V1' } } }, /nobodySigns/],
+    ['no object', [], /kernelCreationHash/], ['a misspelt role', row0({ Role: 'payments' }), /"Role"/], ['a role nobody knows', row0({ role: 'pay' }), /role/], ['a role and no partition', row0({ partition: undefined }), /partition/], ['a role and no anchor', row0({ anchor: undefined }), /anchor/],
+    ['a cut routing table', { ...good, routing: { routes: [{ length: 1, value: 0, partition: 'BVN1' }] } }, /routing/], ['nobodySigns that is no list', { ...good, chains: { 1: { verifiers: [], nobodySigns: 'V1' } } }, /nobodySigns/], ['somebodySigns that is no list of addresses', { ...good, chains: { 1: { verifiers: [], somebodySigns: ['V1'] } } }, /somebodySigns/],
   ])('refuses the boot: %s', (_n, list, why) => {
     expect(() => readKernelReleaseList(list)).toThrow(why);
     expect(() => loadKernelReleaseList({ kernel: { release_list: list as Record<string, unknown> } }, '.')).toThrow(/kernel\.release_list/);

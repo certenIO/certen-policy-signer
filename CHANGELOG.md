@@ -13,9 +13,11 @@ Anything in that list appears here with a migration note before it ships in a re
 
 - **Breaking: a change of the verifiers of a kernel account needs a release list (T-408).** New key `kernel.release_list_file` (or `kernel.release_list` inline). Without it such a change gets no approval, by name
   (`kernel_release_list_missing`), from the machine vote and from officer intake. Rejects and payments are as before.
-  With it, a change that leaves the account without a verifier for the next rules of Accumulate, though the list names one, is never approved (`kernel_update_coming`): from the update on the account could neither pay
-  nor be changed. When that cannot be known the approval is refused too (`kernel_update_coming_unknown`), and when a configured node does not answer the request waits (`kernel_verifiers_unreadable`).
-  The decision request has a new optional member `kernelNow`: which verifiers the account has now.
+  So does one on a chain for which the list names no verifier, and a change of attestors on Midnight: name every chain of your kernel accounts.
+  With it, a change that leaves the account without a whole pair of verifiers (payments and changes of control, over one anchor) for the next rules of Accumulate, though the list names one, is never approved
+  (`kernel_update_coming`): from the update on the account could not pay, or could never be changed again. The verifier of the validators (`V1`) counts only when the list names it in `somebodySigns`. When that cannot be known the approval is refused too (`kernel_update_coming_unknown`), and when a configured node does not answer the request waits (`kernel_verifiers_unreadable`).
+  It waits too when the change is written for another epoch than the one the account is in (`kernel_epoch_differs`): two changes that are each right alone could lock the account one after the other.
+  The decision request has a new optional member `kernelNow`: which verifiers the account has now, and its epoch.
   Migration: write the published list, with `routing`, to a file beside the config, and give `relay.evm` a node for each chain of your kernel accounts. Do it before the next change of control, not only before the update.
 
 - **Further approvers of a kernel payment (T-362).** The transaction header can name key books that must approve this one payment beside those of the account (field 7, `authorities`). Such a payment was refused by name
