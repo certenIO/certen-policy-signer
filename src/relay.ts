@@ -21,6 +21,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeTxRecord, isDefinitiveNotFound } from './accumulate/raw-client.js';
 import { Logger } from './logger.js';
+import { nodeOf, type EvmNode } from './evm-node.js';
 
 export const RELAY_PREFIX = '/v1/relay';
 
@@ -45,7 +46,7 @@ export interface RelayDeps {
   /** Accumulate v3 `query` (RawAccumulateClient.query). The only Accumulate call the relay can make. */
   query: (scope: string, query?: unknown) => Promise<any>;
   gateway?: { url: string; apiKey: string };
-  evm: Array<{ chainId: number; rpcUrl: string }>;
+  evm: EvmNode[];
   timeoutMs?: number;
   logger: Logger;
   /** Test seam; defaults to the global fetch. */
@@ -209,7 +210,7 @@ export function makeEvidenceFiles(d: UpstreamDeps & { gateway?: { url: string; a
 
 export function createRelayHandler(d: RelayDeps): RelayHandler {
   if (!d.token) throw new Error('relay: refusing to start without a token');
-  const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
+  const chains = new Map(d.evm.map((c) => [c.chainId, c]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
 
   const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway });
@@ -277,8 +278,8 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
     if (em) {
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(em[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(em[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(em[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       if (Number(req.headers['content-length'] ?? 0) > MAX_RPC_BODY) return send(res, 413, { error: 'body too large' });
       const raw = await readCapped(req, MAX_RPC_BODY);
       if (raw === null) return send(res, 413, { error: 'body too large' });
@@ -287,7 +288,7 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
       catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); }
       const checked = checkRpc(parsed);
       if ('reject' in checked) return send(res, 200, checked.reject);
-      const out = await upstream(rpcUrl, {
+      const out = await upstream(await nodeOf(node, upstream), {
         method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(checked.forward),
       });
       if ('error' in out) return send(res, 502, { error: out.error });

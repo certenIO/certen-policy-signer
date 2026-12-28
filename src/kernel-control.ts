@@ -17,6 +17,7 @@ import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } f
 import { deadRow, forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
+import { evmNodes, nodeOf } from './evm-node.js';
 import type { KernelNow } from './types.js';
 
 interface CodeRow { address: string; codeHash: string }
@@ -117,7 +118,7 @@ export interface KernelWait { error: 'kernel_verifiers_unreadable' | 'kernel_epo
 export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_verifier_nobody_signs' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
 
 export class KernelControlCheck {
-  constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc> } = {}) {}
+  constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc>; nodes?: (chainId: bigint) => Promise<Rpc | undefined> } = {}) {}
 
   private chainOf(chainId: bigint): ReleaseChain | null {
     const chains = this.d.list?.chains ?? {};
@@ -128,7 +129,7 @@ export class KernelControlCheck {
   async look(rawTransaction: unknown): Promise<KernelLook> {
     const c = changeOf(rawTransaction);
     if (c === undefined || c.ops.length === 0 || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
-    const rpc = this.d.rpcs?.get(c.chainId);
+    const rpc = this.d.rpcs?.get(c.chainId) ?? await this.d.nodes?.(c.chainId);
     if (rpc === undefined) return {};
     try { return { now: { chainId: String(c.chainId), kernel: c.kernel, ...await readNow(rpc, c.chainId, c.kernel) } }; } catch (e) { return { unreadable: e instanceof Error ? e.message : String(e) }; }
   }
@@ -186,8 +187,14 @@ export class KernelControlCheck {
 }
 
 /** From the config: its list, and the nodes that the relay reads too. */
-export function buildKernelControl(cfg: { kernel: { release_list?: Record<string, unknown> }; relay: { evm: { chain_id: number; rpc_url: string }[]; timeout_ms: number } }, logger: Logger): KernelControlCheck {
+export function buildKernelControl(cfg: { kernel: { release_list?: Record<string, unknown> }; relay: { evm: { chain_id: number; rpc_url: string; second_rpc_url?: string }[]; timeout_ms: number } }, logger: Logger): KernelControlCheck {
   const upstream = makeUpstream({ timeoutMs: cfg.relay.timeout_ms, logger });
-  const rpcs = new Map(cfg.relay.evm.map((c): [bigint, Rpc] => [BigInt(c.chain_id), rpcOver((body) => upstream(c.rpc_url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }))]));
-  return new KernelControlCheck({ ...(cfg.kernel.release_list === undefined ? {} : { list: readKernelReleaseList(cfg.kernel.release_list) }), rpcs });
+  const chains = new Map(evmNodes(cfg.relay.evm).map((n) => [BigInt(n.chainId), n]));
+  const nodes = async (chainId: bigint): Promise<Rpc | undefined> => {
+    const n = chains.get(chainId);
+    if (n === undefined) return undefined;
+    const url = await nodeOf(n, upstream);
+    return rpcOver((body) => upstream(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
+  };
+  return new KernelControlCheck({ ...(cfg.kernel.release_list === undefined ? {} : { list: readKernelReleaseList(cfg.kernel.release_list) }), nodes });
 }

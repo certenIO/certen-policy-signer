@@ -449,6 +449,7 @@ const Schema = z.object({
     evm: z.array(z.object({
       chain_id: z.number().int().positive(),
       rpc_url: z.string(),              // http(s) URL or `env:NAME` (provider URLs often embed a key)
+      second_rpc_url: z.string().optional(), // the same; asked only when the first does not answer for this chain
     }).strict()).default([]),
     timeout_ms: z.number().int().positive().default(15_000),
   }).strict().default({ enabled: false })),
@@ -529,7 +530,7 @@ export type Config = Omit<ParsedConfig, 'policy'> & { policy: NonNullable<Parsed
 /** Keys whose values are credentials (or may embed one) and never enter the config version. */
 const SECRET_KEYS = new Set([
   'token', 'api_key', 'hmac_secret', 'seed_hex', 'private_key_der_hex', 'auth_token', 'account_sid',
-  'webhook_url', 'governance_admin_key', 'rpc_url', 'key', 'password', 'secret', 'pin', 'access_token',
+  'webhook_url', 'governance_admin_key', 'rpc_url', 'second_rpc_url', 'key', 'password', 'secret', 'pin', 'access_token',
 ]);
 
 /** Canonical JSON: sorted object keys, no whitespace, `undefined` members dropped. */
@@ -918,6 +919,7 @@ export function loadConfig(path: string): Config {
   if (cfg.admin.governance_admin_key) cfg.admin.governance_admin_key = resolveSecret(cfg.admin.governance_admin_key);
   for (const c of cfg.admin.relay_clients ?? []) c.key = resolveSecret(c.key) ?? '';
   validateRelay(cfg);
+  if (!cfg.relay.enabled && (cfg.admin.relay_clients?.length || cfg.kernel.release_list_file !== undefined || cfg.kernel.release_list !== undefined)) validateRelayEvm(cfg);
   validateRelayClients(cfg);
   return cfg;
 }
@@ -1006,8 +1008,13 @@ export function validateRelay(cfg: { relay: Config['relay']; admin: { api_key?: 
     r.gateway.api_key = resolveSecret(r.gateway.api_key) ?? '';
     if (!r.gateway.api_key) throw new Error('config: relay.gateway.api_key resolved to nothing — check the env: ref, or remove relay.gateway');
   }
+  validateRelayEvm(cfg);
+}
+
+/** Resolve and check the nodes of `relay.evm`. The routes of the decision services and the check of a change of control read them with the relay off too. Exported for tests. */
+export function validateRelayEvm(cfg: { relay: Pick<Config['relay'], 'evm'> }): void {
   const seen = new Set<number>();
-  for (const c of r.evm) {
+  for (const c of cfg.relay.evm) {
     if (seen.has(c.chain_id)) throw new Error(`config: relay.evm lists chain_id ${c.chain_id} twice`);
     seen.add(c.chain_id);
     c.rpc_url = resolveSecret(c.rpc_url) ?? '';
@@ -1015,6 +1022,11 @@ export function validateRelay(cfg: { relay: Config['relay']; admin: { api_key?: 
     try { ok = /^https?:$/.test(new URL(c.rpc_url).protocol); } catch { ok = false; }
     // Never echo the URL: a provider RPC URL usually carries its key.
     if (!ok) throw new Error(`config: relay.evm chain_id ${c.chain_id}: rpc_url must resolve to an http(s) URL`);
+    if (c.second_rpc_url === undefined) continue;
+    c.second_rpc_url = resolveSecret(c.second_rpc_url) ?? '';
+    try { ok = /^https?:$/.test(new URL(c.second_rpc_url).protocol); } catch { ok = false; }
+    if (!ok) throw new Error(`config: relay.evm chain_id ${c.chain_id}: second_rpc_url must resolve to an http(s) URL`);
+    if (c.second_rpc_url === c.rpc_url) throw new Error(`config: relay.evm chain_id ${c.chain_id}: second_rpc_url must be another address than rpc_url`);
   }
 }
 

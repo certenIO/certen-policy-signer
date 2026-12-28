@@ -394,7 +394,8 @@ admin:
 #   bind: "127.0.0.1:8090"              # omit to share the health listener
 #   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }  # scope proof:read; transaction:read too for who approved a kernel payment
 #   evm:
-#     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL" }
+#     # second_rpc_url: optional, of another provider; all of one request goes to it when the first does not answer for this chain
+#     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL", second_rpc_url: "env:BASE_SEPOLIA_RPC_URL_2" }
 
 observability:
   log_level: "info"

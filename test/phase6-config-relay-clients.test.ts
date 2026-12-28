@@ -63,6 +63,17 @@ beforeAll(() => {
 });
 afterAll(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
 
+describe('the nodes of a decision service, with the hub relay off (VR C11)', () => {
+  const relay = (rpc: string) => baseYaml(`relay:\n  enabled: false\n  evm: [{ chain_id: 84532, rpc_url: "${rpc}" }]\n`);
+  it('an env: address is resolved, not sent out as its name', () => {
+    process.env.P6_TEST_RPC = 'http://127.0.0.1:9/key';
+    try { expect(loadConfig(write('rpc.yaml', relay('env:P6_TEST_RPC'))).relay.evm[0]!.rpc_url).toBe('http://127.0.0.1:9/key'); } finally { delete process.env.P6_TEST_RPC; }
+  });
+  it('one that is not set refuses the boot', () => {
+    expect(() => loadConfig(write('rpc2.yaml', relay('env:P6_TEST_RPC_UNSET')))).toThrow(/relay.evm chain_id 84532: rpc_url/);
+  });
+});
+
 describe('configVersion (6.3)', () => {
   it('is sha256: + 64 hex, stable across loads, and inlines the ABI file', () => {
     const a = loadConfig(write('a.yaml', baseYaml()));

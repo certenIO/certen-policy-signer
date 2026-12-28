@@ -27,6 +27,7 @@ import { Logger } from './logger.js';
 import type { CountedReader } from './binding/read-cache.js';
 import { relayAccountRoute } from './binding/relay-routes.js';
 import { ExecutionInputError, findExecution, findKernelExecution, rpcOver } from './binding/evm-execution.js';
+import { nodeOf, type EvmNode } from './evm-node.js';
 
 export const RELAY_CLIENT_PREFIX = '/relay';
 export type RelayScope = 'proof' | 'tx' | 'pending' | 'governance' | 'chain' | 'pause';
@@ -37,7 +38,7 @@ export interface RelayClientsDeps {
   reservedKeys: Array<string | undefined>;
   query: (scope: string, query?: unknown) => Promise<any>;
   gateway?: { url: string; apiKey: string };
-  evm: Array<{ chainId: number; rpcUrl: string }>;
+  evm: EvmNode[];
   getPolicyRequest: (txHash: string) => Promise<PolicyRequest | undefined>;
   /** `admin.governance_admin_key`. Absent => the governance route is 403. */
   governanceKey?: string;
@@ -141,7 +142,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
     if (reserved.includes(c.key)) throw new Error(`relay client ${c.name}: key must not equal an admin or relay credential`);
   }
   const byName = new Map(d.clients.map((c) => [c.name, c]));
-  const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
+  const chains = new Map(d.evm.map((c) => [c.chainId, c]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
   /**
    * VR C11 (review 5, G2). An empty answer to a call is what a contract without that function gives, and also what a node gives that has no contract there, or
@@ -310,14 +311,15 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(m[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(m[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(m[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       const raw = await readCapped(req, 64 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
       let b: { to?: unknown; data?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (typeof b?.to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(b.to)) return send(res, 400, { error: 'to must be a 0x 20-byte address' });
       if (typeof b.data !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(b.data)) return send(res, 400, { error: 'data must be 0x hex bytes' });
+      const rpcUrl = await nodeOf(node, upstream);
       const out = await upstream(rpcUrl, {
         method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: b.to, data: b.data }, 'latest'] }),
@@ -337,13 +339,14 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(m[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(m[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(m[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       const raw = await readCapped(req, 16 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
       let b: { account?: unknown; operationId?: unknown; kernel?: unknown; kind?: unknown; transactionHash?: unknown; fromBlock?: unknown; fromTime?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (b === null || typeof b !== 'object' || Array.isArray(b)) return send(res, 400, { error: 'body must be a JSON object' });
+      const rpcUrl = await nodeOf(node, upstream);
       const rpc = rpcOver((body) => upstream(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
       const start = { ...(b.fromBlock !== undefined ? { fromBlock: b.fromBlock as number } : {}), ...(b.fromTime !== undefined ? { fromTime: b.fromTime as number } : {}) };
       try {

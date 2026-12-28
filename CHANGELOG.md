@@ -11,6 +11,12 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- `relay.evm[]` takes a `second_rpc_url`: a node of another provider, asked when the first cannot be reached, is over its limit, or is one of another chain. All that belongs
+  to one request is asked of one node. A chain without it is read as before.
+- The `env:` addresses of `relay.evm` are also resolved, and the block checked, when the relay is off but decision services (`admin.relay_clients`) or the release list read
+  the chains. Until now such an address was sent out as the text `env:NAME`, and every read failed. **Migration:** a config whose `relay.evm` names an unset variable
+  or a chain twice now refuses the boot in that case too.
+
 - **Breaking: a change of the verifiers of a kernel account needs a release list (T-408).** New key `kernel.release_list_file` (or `kernel.release_list` inline). Without it such a change gets no approval, by name
   (`kernel_release_list_missing`), from the machine vote and from officer intake. Rejects and payments are as before.
   So does one on a chain for which the list names no verifier, and a change of attestors on Midnight: name every chain of your kernel accounts.
