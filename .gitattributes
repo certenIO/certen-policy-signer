@@ -11,3 +11,6 @@ test/fixtures/kernel-binding/vectors.json -text
 
 # VF-26: the claims of a kernel payment, one file here, in the SDK, in the gateway and in the bridge (test/kernel-binding.test.ts).
 src/binding/claims.ts -text
+
+# T-429: the shared cases of a Grant envelope that shows delegation, a byte copy of transaction-controls packages/core/fixtures.
+test/fixtures/grant-delegation.v1.json -text

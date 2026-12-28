@@ -2,6 +2,7 @@
  * VR T-217: a seat that signs only bound decisions binds a payment from a kernel account from the bytes of its own entry, and names the Grant that holds the
  * account itself. The vectors and src/binding/kernel-actions.ts are held by the approval console too, byte for byte. Every party is FICTIONAL.
  */
+import { onlineFacts } from '../src/binding/read-cache.js';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -57,7 +58,7 @@ function scene(...grants: Grant[]) {
   for (const g of grants) s.node.write(S_GRANTS, grantElements(g));
   return s;
 }
-const choose = (s: ReturnType<typeof grantScene>, name = 'transfer', now = S_NOW) => chooseKernelGrant(s.cache.evaluation(), { grantorAdi: S_GRANTOR, grantorBook: S_BOOK, now, actions: vector(name).binding.actions });
+const choose = (s: ReturnType<typeof grantScene>, name = 'transfer', now = S_NOW) => chooseKernelGrant(onlineFacts(s.cache.evaluation()), { grantorAdi: S_GRANTOR, grantorBook: S_BOOK, now, actions: vector(name).binding.actions });
 const ref = (g: Grant) => ({ grantId: g.grantId, version: g.version, grantHash: hashGrant(g) });
 
 describe('which Grant holds a kernel payment', () => {
@@ -82,7 +83,7 @@ describe('which Grant holds a kernel payment', () => {
   });
   it('no Grants account is no Grant only when the node says that there is none', async () => {
     const s = scene();
-    const none = { ...s.cache.evaluation(), authorities: async () => null };
+    const none = { ...onlineFacts(s.cache.evaluation()), authorities: async () => null };
     const ask = (absent?: () => Promise<boolean | null>) => chooseKernelGrant({ ...none, ...(absent ? { absent } : {}) }, { grantorAdi: S_GRANTOR, now: S_NOW, actions: vector('transfer').binding.actions });
     expect(await ask(async () => true)).toEqual({ ok: true, grantRef: null, subject: null });
     for (const a of [undefined, async () => null, async () => false, async () => { throw new Error('down'); }]) expect(await ask(a)).toMatchObject({ ok: false, reason: 'kernel_grants_unreadable' });
