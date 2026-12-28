@@ -9,7 +9,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
-import { loadConfig, computeConfigVersion } from '../src/config.js';
+import { loadConfig, computeConfigVersion, pricedCallsOf } from '../src/config.js';
 import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps } from '../src/relay-clients.js';
 import { KERNEL_EXECUTED_TOPIC, LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
 import { createServer } from '../src/server.js';
@@ -554,5 +554,21 @@ describe('relay clients: governance refuses a change that would brick the page (
     const r = await post([{ type: 'add-key', keyHash: 'dd'.repeat(32) }, { type: 'set-threshold', threshold: 2 }]);
     expect(r.status).toBe(200);
     expect(govCalls).toHaveLength(2);
+  });
+});
+
+describe('behavior.priced_calls', () => {
+  const T = `0x${'Ab'.repeat(20)}`;
+  const load = (calls: string) => loadConfig(write('priced.yaml', baseYaml(`behavior:\n  value_ceiling: "100"\n  priced_calls:\n${calls}`)));
+  it('says what a call moves, whatever the case of its address', () => {
+    const c = load(`    - { chain_id: "1", target: "${T}", selector: "0x9C9A1061", amount: native }\n    - { chain_id: "1", target: "${T}", selector: "0x7137fd78", amount: 2 }\n`);
+    expect(pricedCallsOf(c.behavior.priced_calls)).toEqual([
+      { chainId: '1', target: T.toLowerCase(), selector: '9c9a1061', amountWord: null }, { chainId: '1', target: T.toLowerCase(), selector: '7137fd78', amountWord: 2 }]);
+  });
+  it('refuses a start that names one call twice, or an amount that is neither', () => {
+    const one = `    - { chain_id: "1", target: "${T}", selector: "0x9c9a1061", amount: native }\n`;
+    expect(() => load(one + one.replace(T, T.toLowerCase()).replace('native', '0'))).toThrow(/one call twice/);
+    expect(() => load(one.replace('native', '"none"'))).toThrow();
+    expect(() => load(one.replace('native', '-1'))).toThrow();
   });
 });

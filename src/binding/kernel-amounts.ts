@@ -10,7 +10,8 @@
  *     `approve(spender, amount)` calls, read strictly (exact length, address words with 12 zero bytes, nothing after);
  * the amount of a transferWithReference and of a mint counts there too, and a setHolderStatus is a registration that moves nothing (0); the three are read by
  * kernel-actions.ts, as the binding reads them;
- * and each of those sums is one amount the ceiling sees. A call with any other data cannot be priced: the whole payment is `unpriced`, by name, with
+ * and each of those sums is one amount the ceiling sees. A call of a contract of the operator's own is priced as `behavior.priced_calls` says (PricedCall);
+ * it cannot say how one of the calls above is read. A call with any other data cannot be priced: the whole payment is `unpriced`, by name, with
  * the leg, its chain and the call. It is never read as zero. A CONTROL leg changes the kernel's verifiers and moves no value: it has no amounts.
  * A Midnight leg pays one amount: NIGHT (token type zero, unshielded) is its native value, any other token its one token amount. Pure.
  */
@@ -37,6 +38,12 @@ export type KernelAmounts =
   | { kind: 'priced'; legs: KernelLegAmounts[]; values: string[] }
   | { kind: 'unpriced'; leg: number; chainId: string; call: number; target: string; reason: string };
 
+/**
+ * What the operator says that one function of one contract on one chain moves (`behavior.priced_calls`): the word of its arguments, from 0, that carries
+ * the amount, or null when it moves only the native value that it carries. A dynamic argument has its offset in the word, so it carries no amount.
+ */
+export interface PricedCall { chainId: string; target: string; selector: string; amountWord: number | null }
+
 const SELECTOR_TRANSFER = 'a9059cbb';
 const SELECTOR_APPROVE = '095ea7b3';
 const SELECTOR_TRANSFER_FROM = '23b872dd';
@@ -49,8 +56,17 @@ const num = (w: string): bigint => BigInt('0x' + w);
 type TokenAmount = { ok: true; amount: bigint } | { ok: false; reason: string };
 
 /** The amount of a call with data, as the ceiling counts it. */
-function callAmount(leg: { chainId: bigint; kernel: string }, call: { target: string; value: bigint; data: string }): TokenAmount {
-  if (!isFlaggedCall('0x' + call.data)) return tokenAmount(call.data);
+function callAmount(leg: { chainId: bigint; kernel: string }, call: { target: string; value: bigint; data: string }, priced: readonly PricedCall[]): TokenAmount {
+  if (!isFlaggedCall('0x' + call.data)) {
+    const read = tokenAmount(call.data);
+    const known = !read.ok && read.reason.startsWith('selector_unknown') && call.target !== leg.kernel
+      ? priced.find((p) => p.chainId === leg.chainId.toString() && p.target === call.target && p.selector === call.data.slice(0, 8)) : undefined;
+    if (!known) return read;
+    const args = call.data.slice(8);
+    if (args.length % 64 !== 0) return { ok: false, reason: 'calldata_trailing_bytes' };
+    if (known.amountWord === null) return { ok: true, amount: 0n };
+    return args.length < (known.amountWord + 1) * 64 ? { ok: false, reason: 'calldata_too_short' } : { ok: true, amount: num(wordAt(args, known.amountWord)) };
+  }
   if (call.target === leg.kernel) return { ok: false, reason: 'the account calls itself' };
   const f = readFlaggedCall(Number(leg.chainId), leg.kernel, { ...call, data: '0x' + call.data });
   if (!f.ok) return { ok: false, reason: f.detail };
@@ -90,7 +106,7 @@ export function* kernelCalls(payload: string): Generator<{ target: string; value
 }
 
 /** The amounts of the kernel payment in `rawTransaction`. Call it on the transaction whose hash is signed (src/binding/body-hash.ts). */
-export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
+export function kernelPaymentAmounts(rawTransaction: unknown, priced: readonly PricedCall[] = []): KernelAmounts {
   const reading = readKernelIntent(rawTransaction);
   if (reading === undefined) return { kind: 'not_kernel' };
   if (!reading.ok) return { kind: 'undecodable', rule: reading.rule };
@@ -116,7 +132,7 @@ export function kernelPaymentAmounts(rawTransaction: unknown): KernelAmounts {
     for (const [c, { target, value, data }] of [...kernelCalls(payload)].entries()) {
       native += value;
       if (data === '') continue;
-      const t = callAmount(leg, { target, value, data });
+      const t = callAmount(leg, { target, value, data }, priced);
       if (!t.ok) return { kind: 'unpriced', leg: i, chainId, call: c, target, reason: t.reason };
       tokens.set(target, (tokens.get(target) ?? 0n) + t.amount);
     }

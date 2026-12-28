@@ -2,7 +2,7 @@
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { parseArgs, helpText, VERSION, BIN } from './cli.js';
-import { loadConfig, parseBind, effectiveScopeRules, effectiveSeats, isIntakeOnly, Config } from './config.js';
+import { loadConfig, parseBind, effectiveScopeRules, effectiveSeats, isIntakeOnly, pricedCallsOf, Config } from './config.js';
 import { logger as baseLogger } from './logger.js';
 import { MapKeyring, buildSignerFromSpec, bookOf, noKeyKeyring, SigningScope } from './signer/keyring.js';
 import { RawAccumulateClient } from './accumulate/raw-client.js';
@@ -365,6 +365,7 @@ async function main() {
       submitOutcomeTimeoutMs: cfg.wallet.submit_outcome_timeout_ms,
       policyTtlSeconds: cfg.policy.async_ttl_seconds,
       guard,
+      pricedCalls: pricedCallsOf(cfg.behavior.priced_calls),
       delegators,
       requireSignatureData: cfg.behavior.require_signature_data,
     },

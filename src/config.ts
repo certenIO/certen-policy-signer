@@ -8,6 +8,7 @@ import { NOTIFY_EVENTS } from './notify.js';
 import { isIdentity } from './core/decision-identity.js';
 import { isAccUrl, isAdiUrl, isUnderAdi } from './core/grant-profile.js';
 import { derivedSeat, isSeat } from './binding/seats.js';
+import type { PricedCall } from './binding/kernel-amounts.js';
 
 /** Event names as a zod enum source — derived from the one list in notify.ts so the two cannot drift. */
 const NOTIFY_EVENT_NAMES = NOTIFY_EVENTS as [string, ...string[]] as unknown as readonly [
@@ -153,6 +154,11 @@ const PolicyOverrideSchema = z.object({
   timestamp_header: z.string(),
   timeout_ms: z.number(),
 }).partial().strict();
+
+/** `behavior.priced_calls` as src/binding/kernel-amounts.ts reads it. */
+export const pricedCallsOf = (list: { chain_id: string; target: string; selector: string; amount: 'native' | number }[]): PricedCall[] => list.map((c) => ({
+  chainId: c.chain_id, target: c.target.toLowerCase(), selector: c.selector.slice(2).toLowerCase(), amountWord: c.amount === 'native' ? null : c.amount,
+}));
 
 const BehaviorOverrideSchema = z.object({
   submit_reject_vote: z.boolean(),
@@ -405,6 +411,12 @@ const Schema = z.object({
     submit_reject_vote: z.boolean().default(false),
     max_bad_version_retries: z.number().default(3),
     value_ceiling: z.string().optional(), // SR4 local guard (optional)
+    // What a function of the operator's own contracts moves, so that the ceiling can hold a kernel payment that calls it. `amount` is "native" (only the
+    // native value of the call) or the number of the argument word, from 0, that carries the amount. A call that is not named stays refused.
+    priced_calls: z.array(z.object({
+      chain_id: z.string().regex(/^[1-9]\d*$/), target: z.string().regex(/^0x[0-9a-fA-F]{40}$/), selector: z.string().regex(/^0x[0-9a-fA-F]{8}$/),
+      amount: z.union([z.literal('native'), z.number().int().min(0).max(63)]),
+    }).strict()).default([]).refine((l) => new Set(l.map((c) => `${c.chain_id} ${c.target} ${c.selector}`.toLowerCase())).size === l.length, 'names one call twice'),
     // Wrapper runbook, change 4. When true, an approval whose evidence carries no valid `signatureData`
     // (hex, exactly 32 bytes) is not signed: a Trust Stamp vote must commit to the live check it stands
     // for, and one without the digest is an unverifiable claim. Default false keeps every existing
