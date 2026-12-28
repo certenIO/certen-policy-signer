@@ -132,6 +132,8 @@ export function toAccountAuthOp(o: unknown): AccountAuthOp | string {
   return { op: 'remove-authority', authority: r.authority.replace(/\/+$/, '') };
 }
 
+/** A seat's signer has little memory and signs with it: it relays no larger evidence file (the largest seen live, of Arbitrum Sepolia on 28 December 2026, has 7.3 MiB). The hub's relay takes 64 MiB. */
+export const SEAT_EVIDENCE_FILE_MAX_BYTES = 24 * 1024 * 1024;
 export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHandler {
   const reserved = d.reservedKeys.filter((k): k is string => !!k);
   for (const c of d.clients) {
@@ -159,7 +161,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
   };
   const DUMMY = 'x'.repeat(32);
 
-  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway });
+  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway, maxFile: SEAT_EVIDENCE_FILE_MAX_BYTES });
   async function gatewayGet(res: http.ServerResponse, path: string, maxBytes?: number) {
     if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
     const out = await upstream(d.gateway.url.replace(/\/+$/, '') + path, {

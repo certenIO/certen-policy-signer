@@ -5,13 +5,15 @@
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
 import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
 import { loadConfig, computeConfigVersion, pricedCallsOf } from '../src/config.js';
-import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps } from '../src/relay-clients.js';
+import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps, SEAT_EVIDENCE_FILE_MAX_BYTES } from '../src/relay-clients.js';
+import { makeEvidenceFiles } from '../src/relay.js';
 import { KERNEL_EXECUTED_TOPIC, LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
 import { createServer } from '../src/server.js';
 import type { KeyPageOp, KeyPageResult } from '../src/ops/keypage.js';
@@ -339,6 +341,71 @@ describe('relay clients: routes', () => {
       expect((await call(port, 'POST', at, C)).status).toBe(405);
       for (const p of [at.replace(sha, sha.toUpperCase()), at.replace(sha, 'abc'), at.replace(UUIDV, 'nope')]) expect((await call(port, 'GET', p, C)).status, p).toBe(400);
       expect(upstreamCalls).toEqual([]);
+    });
+  });
+
+  describe('one evidence file at a time (makeEvidenceFiles)', () => {
+    const big = Buffer.alloc(25 * 1024 * 1024, 7);
+    const sha = createHash('sha256').update(big).digest('hex');
+    /** `hang`: the gateway never answers. Counts how often it was asked. */
+    async function serve(ms: { gateway: number; reader: number; wait: number }, hang = false, maxFile?: number) {
+      const asked: number[] = [];
+      const fetchImpl = (async (_u: string, init: RequestInit) => {
+        asked.push(Date.now());
+        if (hang) return new Promise((_, no) => init.signal!.addEventListener('abort', () => no(new DOMException('late', 'TimeoutError'))));
+        return new Response(new Uint8Array(big), { status: 200 });
+      }) as unknown as typeof fetch;
+      const relay = makeEvidenceFiles({ fetchImpl, logger: silent, gateway: { url: 'http://gw', apiKey: 'k' }, evidenceMs: ms, ...(maxFile ? { maxFile } : {}) });
+      const s = http.createServer((_q, res) => { void relay(res, UUIDV, sha); });
+      await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+      const url = `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+      return { asked, url, relay, close: () => { s.closeAllConnections(); s.close(); } };
+    }
+    /** An answer whose bytes leave only when the reader takes them (`take`); a socket of this computer may swallow them all at once. */
+    class Answer extends EventEmitter {
+      status = 0; destroyed = false; ended = false;
+      writeHead(s: number) { this.status = s; return this; }
+      end() { this.ended = true; return this; }
+      take() { this.emit('close'); }
+      destroy() { this.destroyed = true; this.emit('close'); return this; }
+    }
+    const ask = (x: Awaited<ReturnType<typeof serve>>) => { const res = new Answer(); return { res, done: x.relay(res as unknown as http.ServerResponse, UUIDV, sha) }; };
+    const until = async (ok: () => boolean) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 10)); expect(ok()).toBe(true); };
+
+    it('the next file is asked for only when the last byte of this one has left', async () => {
+      const x = await serve({ gateway: 5_000, reader: 30_000, wait: 30_000 });
+      const [one, two] = [ask(x), ask(x)];
+      await until(() => one.res.ended);
+      await new Promise((r) => setTimeout(r, 150));
+      expect([x.asked.length, two.res.status]).toEqual([1, 0]);
+      one.res.take();
+      await until(() => two.res.ended);
+      two.res.take();
+      await Promise.all([one.done, two.done]);
+      expect([one.res.status, two.res.status, x.asked.length]).toEqual([200, 200, 2]);
+      x.close();
+    });
+    it('a reader that takes nothing is given up; who waited too long has 503, and nothing is loaded for them', async () => {
+      const x = await serve({ gateway: 5_000, reader: 700, wait: 150 });
+      const [one, two] = [ask(x), ask(x)];
+      await until(() => two.res.status !== 0);
+      expect([two.res.status, one.res.destroyed]).toEqual([503, false]);
+      await Promise.all([one.done, two.done]);
+      expect([one.res.destroyed, x.asked.length]).toEqual([true, 1]);
+      x.close();
+    });
+    it('a gateway that hangs is given up, and the next one is asked', async () => {
+      const x = await serve({ gateway: 300, reader: 1_000, wait: 5_000 }, true);
+      const t = Date.now();
+      expect((await Promise.all([1, 2].map(() => fetch(x.url)))).map((r) => r.status)).toEqual([502, 502]);
+      expect(x.asked).toHaveLength(2);
+      expect(Date.now() - t).toBeLessThan(4_000);
+      x.close();
+    });
+    it('a file over the limit of a seat is refused', async () => {
+      const x = await serve({ gateway: 5_000, reader: 1_000, wait: 1_000 }, false, SEAT_EVIDENCE_FILE_MAX_BYTES);
+      expect(await (await fetch(x.url)).json()).toEqual({ error: 'upstream response too large' });
+      x.close();
     });
   });
 
