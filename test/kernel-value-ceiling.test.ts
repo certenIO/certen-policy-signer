@@ -176,6 +176,16 @@ describe('a call that the operator priced', () => {
     expect(await vote(pay(leg([{ target: SHOP, data: claim(60n) }, { target: SHOP, data: claim(60n) }])), 100n, priced)).toMatchObject(refused);
   });
 
+  it('whose amount stands in two arguments: their sum counts, and one that is not there prices nothing', async () => {
+    const split = (a: bigint, b: bigint) => `7137fd78${[a, b].map((x) => x.toString(16).padStart(64, '0')).join('')}`;
+    const both: PricedCall[] = [{ chainId: '11155111', target: SHOP, selector: '7137fd78', amountWord: [0, 1] }];
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 40n) }])), 100n, both)).toMatchObject({ signed: 1 });
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 41n) }])), 100n, both)).toMatchObject(refused);
+    expect(await vote(pay(leg([{ target: SHOP, data: split(60n, 40n).slice(0, 72) }])), 100n, both)).toMatchObject(unpriced);
+    // no wrap round 2^256
+    expect(await vote(pay(leg([{ target: SHOP, data: split((1n << 256n) - 1n, 2n) }])), 100n, both)).toMatchObject(refused);
+  });
+
   it('is priced on that chain, at that contract, with that function and in full length only', async () => {
     for (const bad of [leg([{ target: SHOP, data: buy }], 84532), leg([{ target: TO, data: buy }]), leg([{ target: SHOP, data: '9c9a1062' + REF }]),
       leg([{ target: SHOP, data: claim(1n).slice(0, -64) }]), leg([{ target: SHOP, data: claim(1n) + 'ff' }])]) {

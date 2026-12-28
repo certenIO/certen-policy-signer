@@ -40,9 +40,9 @@ export type KernelAmounts =
 
 /**
  * What the operator says that one function of one contract on one chain moves (`behavior.priced_calls`): the word of its arguments, from 0, that carries
- * the amount, or null when it moves only the native value that it carries. A dynamic argument has its offset in the word, so it carries no amount.
+ * the amount (several: their sum), or null when it moves only the native value that it carries. A dynamic argument has its offset in the word, so it carries no amount.
  */
-export interface PricedCall { chainId: string; target: string; selector: string; amountWord: number | null }
+export interface PricedCall { chainId: string; target: string; selector: string; amountWord: number | readonly number[] | null }
 
 const SELECTOR_TRANSFER = 'a9059cbb';
 const SELECTOR_APPROVE = '095ea7b3';
@@ -65,7 +65,9 @@ function callAmount(leg: { chainId: bigint; kernel: string }, call: { target: st
     const args = call.data.slice(8);
     if (args.length % 64 !== 0) return { ok: false, reason: 'calldata_trailing_bytes' };
     if (known.amountWord === null) return { ok: true, amount: 0n };
-    return args.length < (known.amountWord + 1) * 64 ? { ok: false, reason: 'calldata_too_short' } : { ok: true, amount: num(wordAt(args, known.amountWord)) };
+    const words = [known.amountWord].flat();
+    if (args.length < (Math.max(...words) + 1) * 64) return { ok: false, reason: 'calldata_too_short' };
+    return { ok: true, amount: words.reduce((sum, w) => sum + num(wordAt(args, w)), 0n) };
   }
   if (call.target === leg.kernel) return { ok: false, reason: 'the account calls itself' };
   const f = readFlaggedCall(Number(leg.chainId), leg.kernel, { ...call, data: '0x' + call.data });

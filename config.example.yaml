@@ -292,7 +292,7 @@ behavior:
 
   # A kernel payment is held to the ceiling by the native value and the token amount of every call in it. The signer reads token calls itself;
   # for a function of a contract of your own, say what it moves, or a payment that calls it is refused (kernel_call_unpriced) while there is a ceiling.
-  # `amount` is "native" (nothing but the native value that the call carries) or the number of the argument, from 0, that carries the amount.
+  # `amount` is "native" (nothing but the native value that the call carries) or the number of the argument, from 0, that carries the amount; [2, 3] is the sum of two.
   # priced_calls:
   #   - { chain_id: "11155111", target: "0x…", selector: "0x9c9a1061", amount: "native" }
   #   - { chain_id: "11155111", target: "0x…", selector: "0x7137fd78", amount: 2 }
