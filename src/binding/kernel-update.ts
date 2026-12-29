@@ -35,8 +35,11 @@ const low = (a: string): string => a.toLowerCase();
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 const NOBODY = '0x' + '00'.repeat(20);
 
-/** A name that starts or ends with a blank, or with a sign that nobody sees. A list with one is refused: `V1 ` reads as `V1` to a person and is another name here (T-448). */
-export const frayedName = (name: string): boolean => /^[\s\p{Cc}\p{Cf}]|[\s\p{Cc}\p{Cf}]$/u.test(name);
+/**
+ * A name with a blank at an end, or anywhere a sign that nobody sees or a blank that is no space. A list with one is refused: `V1 ` reads as `V1` to a person and is another name here (T-448, T-460).
+ * U+2800 is the empty braille pattern, which Unicode does not call ignorable. The producer refuses the same names (certen-zk-kernel-adapter services/discovery/manifest.py, frayed_name).
+ */
+export const frayedName = (name: string): boolean => /^ | $|[^\S ]|[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}\u2800]/u.test(name);
 
 /** The verifier that the validators signed for: `V`, or `V` and a number. It is told what every partition did, so its row names none, and it reads no level. */
 const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.anchor === undefined && r.partition === undefined && /^v\d*$/i.test(r.name);

@@ -210,6 +210,11 @@ describe('the list in the config', () => {
     for (const what of ['verifiers', 'helpers']) {
       for (const name of ['V1 ', ' V1', 'V1\t', 'V1' + NBSP, 'V1' + ZERO_WIDTH, ' ']) expect(() => readKernelReleaseList(list(name, what)), JSON.stringify([what, name])).toThrow(/name/);
       for (const name of ['V1', 'Adapter v5 A', 'KernelAdapterV5 (BVN1)']) expect(() => readKernelReleaseList(list(name, what)), name).not.toThrow();
+      // T-460: a sign that nobody sees, or a blank that is no space, anywhere
+      for (const c of [0x09, 0x85, 0xa0, 0xad, 0x034f, 0x115f, 0x17b4, 0x180b, 0x200b, 0x2028, 0x202f, 0x2060, 0x2800, 0x3000, 0x3164, 0xfe0f, 0xfeff, 0xffa0, 0xfff9, 0xe0001, 0xe0100].map((c) => String.fromCodePoint(c))) {
+        for (const name of ['V' + c + '1', 'V1' + c, c + 'V1']) expect(() => readKernelReleaseList(list(name, what)), escape(what + name)).toThrow(/name/);
+      }
+      for (const name of ['V 1', 'Pr' + String.fromCodePoint(0xfc) + 'fer (BVN1)']) expect(() => readKernelReleaseList(list(name, what)), name).not.toThrow();
     }
   });
   const good = listOf(BACK) as unknown as Record<string, unknown>;

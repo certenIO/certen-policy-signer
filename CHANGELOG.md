@@ -11,7 +11,7 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
-- **A release list whose verifier or helper has a name with a blank at an end, or a sign that nobody sees, refuses the boot (T-448).** `V1 ` was read as another verifier than `V1`, so a change of control that added
+- **A release list whose verifier or helper has a name with a blank at an end, or anywhere a sign that nobody sees or a blank that is no space, refuses the boot (T-448, T-460).** `V1 ` was read as another verifier than `V1`, so a change of control that added
   it could be approved though nobody signs for it any more. The same holds now when the list has one address twice: every row is looked at. **Migration:** correct the name in the list.
 - **The response threshold of a key page counts for a Grant whoever signs it (T-449)**, as at Accumulate; it counted only when somebody signed as a delegate. A delegate, and a book of the subject, is the
   same one however the chain capitalises it. This signer reads no key page to judge a Grant, so no vote changes by it.
