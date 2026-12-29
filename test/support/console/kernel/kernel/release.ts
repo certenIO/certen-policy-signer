@@ -13,7 +13,7 @@
  * account that gets one can stand still for good. So a change is held to the rules of the SDK (`verifierProblems`), as far as they can be known here: which verifiers an account
  * has now is known only when the signer says it (`kernelNow`). Where the account is, it works out from Accumulate's routing table, which the list carries as `routing`.
  */
-import { deadRow, forUpdate, type ForUpdate } from '../contract/binding/kernel-update.js';
+import { deadRow, forUpdate, frayedName, type ForUpdate } from '../contract/binding/kernel-update.js';
 import { partitionOf, routes, routingProblem, samePartition, strangeMember, type KernelRoutingTable } from './partition.js';
 
 export interface KernelReleaseVerifier {
@@ -85,6 +85,7 @@ export function kernelReleaseFromEnv(env: Record<string, string | undefined>): K
         if (!isObj(x) || typeof x['address'] !== 'string' || !/^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(x['address']) || typeof x['codeHash'] !== 'string' || !HASH.test(x['codeHash']) || typeof x['name'] !== 'string') {
           return bad(`chain ${id}, ${what} ${i}`);
         }
+        if (frayedName(x['name'])) return bad(`chain ${id}, ${what} ${i}: its name ${JSON.stringify(x['name'])} starts or ends with a blank or a sign that nobody sees`);
         const problem = rowProblem(x);
         if (problem !== undefined) return bad(`chain ${id}, ${what} ${i}: ${problem}`);
         // two rows of today for one address say the same; with a role or a partition they can contradict each other

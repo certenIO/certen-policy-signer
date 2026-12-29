@@ -12,23 +12,23 @@
     }
   },
   "kernel": {
-    "commit": "6b550f9f85009e16ad0ca69bf41c5dfd52b894e6",
+    "commit": "fbe50de90d7f10c3aeb60057d3808c6400fd96ea",
     "files": {
       "binding/kernel-actions.ts": "2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
       "contract/binding/kernel-midnight.ts": "30f551d11b86d81109497f48e675d8b3ae65d80afb219ba39c9114ef3b475f69",
-      "contract/binding/kernel-update.ts": "c777160e5b1f4d4da3919cca11c753f82460eef296279cc27f07d28b90eb9402",
+      "contract/binding/kernel-update.ts": "f48efad5e79ff930a2517183ff770d09056948b8ab90a544f4c131904c7646a7",
       "contract/core/calldata-keccak.ts": "f67b16d5da2569ac59fe95e96763fb5bf9742c900858b73c7afc1c05e6a9d223",
       "core/acceptance.ts": "7eacf7b26a574daafc6f02cd0dcbc68d929d094ed73d94174e9a3a47f49035e5",
       "core/account.ts": "3c3c514cb4667cbf4178d91aa64474887fd9f8e7d4b05364b7eb1b57236ff491",
       "core/bytes.ts": "a6e87147398be7fab345727dbef4f4cb1b953972dff446ccbe14d3caef61d7d7",
-      "core/envelope.ts": "50c8ccfe416f1735e6c56f88ca86e7617944414282279b2b50896026dff3e078",
+      "core/envelope.ts": "c265c0d42c8194c00e4cafffeff72ffdb577051c4c0bd9462ae45fc8f0326a16",
       "core/grant-profile.ts": "ecb0794eb28a3799522df995aa6a6d6494be9e752b03610d5ba7efda09f1e957",
       "core/grant.ts": "ad916342e7f129145e5f816289158e805cd12b08ed93cad649da03701650e368",
-      "core/hashes.ts": "3fd3a2d2cfaee4ccd180d313c46c30293807f2a7ba8df57f70fa367d98f84a60",
+      "core/hashes.ts": "89756b6644fc88db1a8893abc296686d0e720a6459f83f01a5d42ea77e2b09fa",
       "core/jcs.ts": "d6f72cf0a5fa086d589bb2a193fe6640475730b70f650110916bfffdf1fb3993",
       "core/lineage-online.ts": "d61363d2f064254290c59c45108288ef7ea21538c17ccc81fb11420cc254b82d",
-      "core/reader.ts": "2a20cd99bc07d7d75b272205b3ab9d56c4f3bc21bb53b17f2b6b546f2be91012",
+      "core/reader.ts": "72b1d1d301861985404927f60cd0d500ea70689a37bd3e0a745b73daa4ea4d58",
       "core/registry-online.ts": "e3dd7d22a069e32b7d228244a9833970b773371ad5fb6f826306908fba08fa03",
       "core/registry-profile.ts": "7ac59237c6e4181404ae7703115c14e7216b944a2ba96cc07fe4d1ee975ce1ec",
       "core/registry.ts": "3d4ffb5ade31de2611b0e21c7bb17f7ae3eb6419aef6fbb8d1a8874da641a3af",
@@ -44,7 +44,7 @@
       "kernel/partition.ts": "b5e448fd3e8bbcd053371924b6442f47de38a0b4291e25d7d89ff594719216e4",
       "kernel/plain-text.ts": "4dcbb4b090d59d16a3b59b190f6ab9870d54a54d72f69a04ecb6b4274187463a",
       "kernel/read.ts": "34b2099418624ccbb3c6cb9426b9c27bba6e09cd8c48d4624db750a9f862693b",
-      "kernel/release.ts": "2214b63efe2594192ea5b9b1990eea8d70efbccf36200769adc9fd1e897d0330",
+      "kernel/release.ts": "7886ea13003576671924888066858306d8f9264a899e0b9fb1bf0ce976eec752",
       "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
       "kernel/sdk/chains.ts": "26e1efec7f60d42c3470d99be38f9f61153004c3d8e16119870ca6b3dfe3b617",
       "kernel/sdk/error-codes.ts": "19c491be192d33b1c98da8324bee52d155b06f073bfad29dcf621e9ffa0637d9",
@@ -85,7 +85,7 @@
     }
   },
   "types": {
-    "commit": "d738e3d7809afaafe40fb8dfad97e4037243395b",
+    "commit": "e5d303a4a66557594927185d71128af7cbca88d9",
     "files": {
       "src/types.ts": "6dd2f2ee1fc60fb2f32d5adba0271313b8264cbdf16be0f6b3cf9fc619578e8f",
       "src/binding/leg-order.ts": "fbe03c2284eb4fc5151c2556a77c04d884d18cc3eca93589cf05121b5e8ff22b",
@@ -94,7 +94,7 @@
       "src/binding/request.ts": "1496bfe46c287cd30899a780d0ad533f494d64e1a527bacf70a11063e9849cf7",
       "src/binding/operation-id.ts": "5a6e7fdc2d91307c52cdd11cb23382d0a643b1861f6b2769b2a2fede03e3bcae",
       "src/binding/policy-binding.ts": "cc9ab2c51f25f58d7bc4e7bda46a600ee7d52ecefb86bc9c0d990bb096b2cd4a",
-      "src/binding/kernel-update.ts": "c777160e5b1f4d4da3919cca11c753f82460eef296279cc27f07d28b90eb9402"
+      "src/binding/kernel-update.ts": "f48efad5e79ff930a2517183ff770d09056948b8ab90a544f4c131904c7646a7"
     }
   }
 }

@@ -78,7 +78,7 @@ describe('which Grant holds a kernel payment', () => {
     const g = kernelGrant();
     const wide = kernelGrant({ grantId: 'fic-wide' });
     const other = kernelGrant({ grantId: 'fic-other', scope: { ...g.scope, beneficiaries: [{ chainId: 84532, address: '0x' + '99'.repeat(20) }] } });
-    const naming = (claimed: string | null, ...grants: Grant[]) => chooseKernelGrant(scene(...grants).cache.evaluation(), { grantorAdi: S_GRANTOR, grantorBook: S_BOOK, now: S_NOW, actions: vector('transfer').binding.actions, claimed });
+    const naming = (claimed: string | null, ...grants: Grant[]) => chooseKernelGrant(onlineFacts(scene(...grants).cache.evaluation()), { grantorAdi: S_GRANTOR, grantorBook: S_BOOK, now: S_NOW, actions: vector('transfer').binding.actions, claimed });
     expect(await naming('fic-wide', g, wide)).toMatchObject({ ok: true, grantRef: ref(wide) });
     expect(await naming(g.grantId, g, wide)).toMatchObject({ ok: true, grantRef: ref(g) });
     for (const claimed of [null, 'fic-nobody', 'fic-other']) expect(await naming(claimed, g, wide, other)).toMatchObject({ ok: false, reason: 'kernel_grant_ambiguous' });

@@ -35,17 +35,21 @@ const low = (a: string): string => a.toLowerCase();
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 const NOBODY = '0x' + '00'.repeat(20);
 
+/** A name that starts or ends with a blank, or with a sign that nobody sees. A list with one is refused: `V1 ` reads as `V1` to a person and is another name here (T-448). */
+export const frayedName = (name: string): boolean => /^[\s\p{Cc}\p{Cf}]|[\s\p{Cc}\p{Cf}]$/u.test(name);
+
 /** The verifier that the validators signed for: `V`, or `V` and a number. It is told what every partition did, so its row names none, and it reads no level. */
 const ofValidators = (r: UpdateRow): boolean => r.role === undefined && r.anchor === undefined && r.partition === undefined && /^v\d*$/i.test(r.name);
 
 /**
  * T-431: the row of a released verifier for which nobody signs any more: one that `nobodySigns` names, and that of the validators unless `somebodySigns` names it. Added to an account it
- * proves nothing, and whoever has its old keys can move what the account holds. So it is never added; to take it away is always right.
+ * proves nothing, and whoever has its old keys can move what the account holds. So it is never added; to take it away is always right. A list can hold an address twice: every row is looked at.
  */
 export function deadRow(chain: UpdateChain | null, address: string): UpdateRow | undefined {
   const a = low(address), named = (list: readonly string[] | undefined): boolean => (list ?? []).some((x) => low(x) === a);
-  const row = chain?.verifiers.find((r) => low(r.address) === a);
-  return row !== undefined && (named(chain!.nobodySigns) || (ofValidators(row) && !named(chain!.somebodySigns))) ? row : undefined;
+  const rows = (chain?.verifiers ?? []).filter((r) => low(r.address) === a);
+  if (named(chain?.nobodySigns)) return rows[0];
+  return named(chain?.somebodySigns) ? undefined : rows.find(ofValidators);
 }
 
 /** The rows for the next rules of Accumulate, for which somebody signs, of these partitions; of any when none is given. */
