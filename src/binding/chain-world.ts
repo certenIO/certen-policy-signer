@@ -18,7 +18,7 @@ import { decodeEntry } from '../core/envelope.js';
 import { readGrantLineage, readSubjectRegistry, type AccumulateReader, type DataEntry } from '../core/reader.js';
 import { validateGrant } from '../core/grant-profile.js';
 import type { BindingWorld, GrantHead, WorldAnswer } from './world.js';
-import type { CountedReader } from './read-cache.js';
+import { onlineFacts, type CountedReader } from './read-cache.js';
 import { chooseKernelGrant } from './kernel-actions.js';
 
 export interface ChainWorldOptions {
@@ -34,7 +34,7 @@ function why(r: { reason: string; detail?: string; cause?: string; index?: numbe
 
 export function createChainWorld(o: ChainWorldOptions): BindingWorld {
   return {
-    kernelGrant: (q) => chooseKernelGrant(o.evaluation(), { ...q, now: o.nowSeconds() }),
+    kernelGrant: (q) => chooseKernelGrant(onlineFacts(o.evaluation()), { ...q, now: o.nowSeconds() }),
     async establish({ grantorAdi, grantorBook, grantId, asserted }) {
       const view = o.evaluation();
       const seen = new Map<string, DataEntry[] | null>();

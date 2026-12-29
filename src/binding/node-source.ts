@@ -70,7 +70,7 @@ export interface RosterEntry { keyHash: string | null; delegate: string | null }
  * >= 1 on a page with entries and 0 only on an EMPTIED page past the first (no entries, every threshold 0; it never votes, the book decides through its
  * other pages). The core's own readers never see such a page: the signer hands key pages only to the relay roster.
  */
-export interface RosterPage extends KeyPageInfo { version: number; delegates: string[]; rejectThreshold: number; responseThreshold: number; entries: RosterEntry[] }
+export interface RosterPage extends Omit<KeyPageInfo, 'entries'> { version: number; delegates: string[]; rejectThreshold: number; responseThreshold: number; entries: RosterEntry[] }
 
 const PAGE = 100;
 const MAX_RECORDS = 100_000;

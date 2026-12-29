@@ -50,7 +50,7 @@ export interface EvaluationStats {
   ttlMs: number;
 }
 
-export interface CountedReader extends AccumulateReader {
+export interface CountedReader extends Omit<AccumulateReader, 'keyBookPages'> {
   /** the key pages of a book now, with the delegate seats (the quorum roster); cached by the TTL alone */
   keyBookPages(book: string): Promise<RosterPage[] | null>;
   /** the main-chain length of an account: the one cheap probe the cache keys its facts on (one node query; null when it could not be read) */
@@ -58,6 +58,11 @@ export interface CountedReader extends AccumulateReader {
   /** VR T-217: true only when the node itself answers that there is no such account; false when it has one; null when it did not say */
   absent?(account: string): Promise<boolean | null>;
   stats(): EvaluationStats;
+}
+
+/** the facts the core's online readers take, without the key pages: those are the relay's roster, and no Grant verdict reads one (GR-59) */
+export function onlineFacts({ authorities, accountHistory, dataEntries, absent }: Omit<CountedReader, 'keyBookPages' | 'chainLength' | 'stats'>): Omit<AccumulateReader, 'keyBookPages'> & Pick<CountedReader, 'absent'> {
+  return { authorities, accountHistory, dataEntries, ...(absent === undefined ? {} : { absent }) };
 }
 
 interface Fact<T> { v: T; at: number }

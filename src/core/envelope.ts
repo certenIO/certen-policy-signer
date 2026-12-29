@@ -7,6 +7,9 @@
  * authority check on the WriteData transaction is the control. This module only verifies; the keys that sign live
  * outside the library (it never signs for anyone).
  *
+ * T-429: a signature may carry `delegators`, the pages its officer signs for as a delegate (nearest first, the last a page of the owner's book), as an
+ * Accumulate DelegatedSignature does. An envelope without the member is read, hashed and judged exactly as before.
+ *
  * Key forms (GRANT.md section 4, GR-42): the key hash that matches a key-page entry is SHA-256 of the public key bytes
  * exactly as the envelope carries them. ed25519 carries the 32 raw bytes. ecdsa-p256-sha256 carries the 91-byte PKIX
  * SubjectPublicKeyInfo DER, the form Accumulate stores and hashes; the 65-byte uncompressed point is accepted only
@@ -15,16 +18,24 @@
 import { createPublicKey, verify as cryptoVerify } from 'node:crypto';
 import { CoreError, HASH_RE, fromHex, isPlainObject, sha256, toHex, utf8, utf8Decode, utf8Length, type Json } from './bytes.js';
 import { isAccUrl, isUnderAdi, parseGrantTextUnhashed, validateGrant, type Grant } from './grant-profile.js';
-import { envelopeDigest, hashGrant, hashRegistration, registrationTag, TAGS } from './hashes.js';
+import { delegatedEnvelopeDigest, envelopeDigest, hashGrant, hashRegistration, registrationTag, TAGS } from './hashes.js';
 import { canonicalize, parseJson } from './jcs.js';
 import { parseRegistrationTextUnhashed, validateRegistration, type Registration } from './registry-profile.js';
 
 export type SignatureAlg = 'ed25519' | 'ecdsa-p256-sha256';
 export const SUPPORTED_ALGS: readonly string[] = ['ed25519', 'ecdsa-p256-sha256'];
 
-export interface EnvelopeSignature { alg: string; page: string; publicKey: string; signature: string }
+export interface EnvelopeSignature { alg: string; page: string; publicKey: string; signature: string; /** T-429: the pages signed for as a delegate, nearest first; absent for a key of the owner's own page */ delegators?: string[] }
 export interface Envelope { payloadTag: string; payloadHash: string; signatures: EnvelopeSignature[] }
-export interface PageSnapshot { book: string; keyHashes: string[]; threshold: number }
+export interface PageSnapshot {
+  book: string;
+  keyHashes: string[];
+  threshold: number;
+  /** T-429, needed on every page a delegated envelope touches: the page's version, its response threshold (0: none) and ALL its entries (a key, a delegate book, or both) */
+  version?: number;
+  responseThreshold?: number;
+  entries?: { keyHash?: string; delegate?: string }[];
+}
 export interface ChainSnapshot {
   pages: Record<string, PageSnapshot>;
   dataAccountAuthorities: string[];
@@ -32,7 +43,7 @@ export interface ChainSnapshot {
   keyHashConvention?: 'accumulate';
 }
 
-export type EnvelopeVerdict = { ok: true; pages: string[] } | { ok: false; reason: string; detail?: string };
+export type EnvelopeVerdict = { ok: true; pages: string[]; /** a delegated envelope only: what counted on the owner's pages */ counted?: CountedPage[] } | { ok: false; reason: string; detail?: string };
 
 /** GR-46 */
 export const ENVELOPE_LIMITS = { textBytes: 16384, signatures: 16 };
@@ -67,7 +78,7 @@ function signatureShape(s: unknown, i: number): EnvelopeValidation | null {
   if (!isPlainObject(s)) return bad('envelope_malformed', 'signature ' + i);
   const keys = Object.keys(s);
   const want = ['alg', 'page', 'publicKey', 'signature'];
-  for (const k of keys) if (!want.includes(k)) return bad('envelope_unknown_field', 'signature ' + i + ' ' + k);
+  for (const k of keys) if (!want.includes(k) && k !== 'delegators') return bad('envelope_unknown_field', 'signature ' + i + ' ' + k);
   for (const k of want) if (!keys.includes(k)) return bad('envelope_missing_field', 'signature ' + i + ' ' + k);
   if (typeof s['alg'] !== 'string' || !isAccUrl(s['page'])) return bad('envelope_malformed', 'signature ' + i);
   const pk = s['publicKey'];
@@ -78,6 +89,10 @@ function signatureShape(s: unknown, i: number): EnvelopeValidation | null {
   // P-256 keys are carried either as the 65-byte uncompressed point (the form of the older vectors) or as the 91-byte
   // SubjectPublicKeyInfo DER, the form Accumulate stores and hashes for an ecdsaSha256 key (GR-42)
   else if (s['alg'] === 'ecdsa-p256-sha256') ok = sg.length === 128 && ((pk.length === 130 && pk.startsWith('04')) || (pk.length === 182 && pk.startsWith(P256_SPKI_PREFIX_HEX + '04')));
+  if (ok && keys.includes('delegators')) {
+    const d = s['delegators'];
+    ok = Array.isArray(d) && d.length >= 1 && d.length <= DELEGATION_DEPTH && [s['page'], ...d].every((u) => typeof u === 'string' && bookOfPage(u) !== null);
+  }
   return ok ? null : bad('envelope_malformed', 'signature ' + i);
 }
 
@@ -203,6 +218,8 @@ function runRole(env: Envelope, signatures: EnvelopeSignature[], a: VerifyEnvelo
   if (chain.dataAccountAuthorities.some(isSubjectBook)) return { ok: false, reason: N.authorityIncludesSubject };
   if (!chain.dataAccountAuthorities.includes(a.ownerBook)) return { ok: false, reason: N.notAuthority };
 
+  if (signatures.some((s) => s.delegators !== undefined)) return runDelegated(env, signatures, a, chain, subjectBooks, N);
+
   const subjectKeyHashes = new Set<string>();
   for (const p of Object.values(chain.pages)) if (isSubjectBook(p.book)) for (const h of p.keyHashes) subjectKeyHashes.add(h);
 
@@ -222,6 +239,169 @@ function runRole(env: Envelope, signatures: EnvelopeSignature[], a: VerifyEnvelo
   const pages = [...signers.entries()].filter(([url, set]) => set.size >= chain.pages[url]!.threshold).map(([url]) => url).sort();
   if (pages.length === 0) return { ok: false, reason: 'threshold_not_met' };
   return { ok: true, pages };
+}
+
+// ---- delegation (T-429) --------------------------------------------------------------------------------------
+
+/** protocol.DelegationDepthLimit of Accumulate (protocol/protocol.go:102, block/sig_user.go:184) */
+export const DELEGATION_DEPTH = 20;
+/** a key page URL: the key book, then the page's number (protocol.ParseKeyPageUrl) */
+const PAGE_URL_RE = /^(acc:\/\/.+\/.+)\/[1-9][0-9]{0,4}$/;
+export const bookOfPage = (page: string): string | null => (isAccUrl(page) ? (PAGE_URL_RE.exec(page)?.[1] ?? null) : null);
+
+/** one signer of an envelope: the key and its page and, for a delegate, the pages it signs for, nearest first */
+export interface EnvelopeSigner { page: string; keyHash: string; delegators?: readonly string[] }
+/**
+ * How far a page of the owner's book came: `entries` are the entries of the page that count, `keys` the distinct keys behind them. One key that stands on the page
+ * and behind one of its delegates, or behind two of them, is TWO entries for Accumulate (it counts entries, never keys), so it is here too: "2 entries, 1 key".
+ */
+export interface CountedPage { page: string; needed: number; entries: number; keys: number }
+export type SignerCount = { ok: true; pages: string[]; counted: CountedPage[] } | { ok: false; reason: string; detail?: string; counted?: CountedPage[] };
+
+interface JudgedPage { book: string; needed: number; byKey: Map<string, number>; byDelegate: Map<string, number> }
+
+/**
+ * A page as a delegated count needs it. `unread`: the snapshot does not hold the page, or holds it without its entries (the form before T-429, which says nothing
+ * about delegates): that is never "it has none".
+ */
+function judgedPage(chain: ChainSnapshot, url: string): JudgedPage | 'unread' | 'malformed' {
+  const p = Object.prototype.hasOwnProperty.call(chain.pages, url) ? chain.pages[url] : undefined;
+  if (p === undefined || p.entries === undefined || p.responseThreshold === undefined || p.version === undefined) return 'unread';
+  if (bookOfPage(url) !== p.book || !Array.isArray(p.entries) || p.threshold > p.entries.length) return 'malformed';
+  if (!Number.isSafeInteger(p.version) || p.version < 1) return 'malformed';
+  if (!Number.isSafeInteger(p.responseThreshold) || p.responseThreshold < 0 || p.responseThreshold > p.entries.length) return 'malformed';
+  const byKey = new Map<string, number>();
+  const byDelegate = new Map<string, number>();
+  for (const [i, e] of p.entries.entries()) {
+    if (!isPlainObject(e) || Object.keys(e).some((k) => k !== 'keyHash' && k !== 'delegate')) return 'malformed';
+    const { keyHash: k, delegate: d } = e as { keyHash?: unknown; delegate?: unknown };
+    if (k === undefined && d === undefined) return 'malformed';
+    if (k !== undefined) {
+      if (typeof k !== 'string' || !/^[0-9a-f]{64}$/.test(k) || byKey.has(k)) return 'malformed';
+      byKey.set(k, i);
+    }
+    if (d !== undefined) {
+      if (typeof d !== 'string' || d === '' || byDelegate.has(d)) return 'malformed';
+      byDelegate.set(d, i);
+    }
+  }
+  // the key hashes beside the entries are the same keys, or one of the two is wrong
+  if (p.keyHashes.length !== byKey.size || !p.keyHashes.every((h) => byKey.has(h))) return 'malformed';
+  // votes are accepts only, so a page decides when both its thresholds are reached (block/transaction.go:378,383)
+  return { book: p.book, needed: Math.max(p.threshold, p.responseThreshold), byKey, byDelegate };
+}
+
+export interface CountSignersArgs { signers: readonly EnvelopeSigner[]; chain: unknown; ownerBook: string; subjectAdi: string; subjectBooks: unknown; names?: 'grant' | 'registration' }
+
+/**
+ * Counts signers as Accumulate counts the signatures of a transaction (block/sig_user.go, sig_authority.go, transaction.go signerWillVoteOn; database/signatures.go):
+ * a page counts ENTRIES, each once per delegation path; a book votes when ONE of its pages reaches its thresholds on one path; a delegate's book that votes is one entry
+ * of the page that names it, on the rest of the path. The signers are taken in the order they stand, because a book that votes clears what its pages had collected on
+ * other paths. No signature is looked at, so an issuer can ask BEFORE anybody signs whether the officers suffice.
+ * All pages are those of one snapshot, the delegate's as much as the owner's.
+ */
+export function countSigners(a: CountSignersArgs): SignerCount {
+  if (!chainOk(a.chain) || !Array.isArray(a.subjectBooks) || !a.subjectBooks.every((b) => isAccUrl(b))) return { ok: false, reason: 'chain_snapshot_malformed' };
+  return new Counter(a.chain, a.ownerBook, a.subjectAdi, a.subjectBooks as string[], a.names === 'registration' ? REGISTRATION_NAMES : GRANT_NAMES).all(a.signers);
+}
+
+const keysBehind = (entries: ReadonlyMap<number, ReadonlySet<string>>): Set<string> => new Set([...entries.values()].flatMap((k) => [...k]));
+
+class Counter {
+  private readonly judged = new Map<string, JudgedPage | 'unread' | 'malformed'>();
+  /** (page, path above it) -> entry index -> the keys behind that entry */
+  private readonly sets = new Map<string, { page: string; path: readonly string[]; entries: Map<number, Set<string>> }>();
+  private readonly subjectKeyHashes = new Set<string>();
+  private vote: CountedPage | undefined;
+
+  constructor(private readonly chain: ChainSnapshot, private readonly ownerBook: string, private readonly subjectAdi: string, private readonly subjectBooks: string[], private readonly N: VerdictNames) {
+    for (const p of Object.values(chain.pages)) if (this.isSubjectBook(p.book)) for (const h of p.keyHashes) this.subjectKeyHashes.add(h);
+  }
+  private isSubjectBook(b: string): boolean { return this.subjectBooks.includes(b) || isUnderAdi(b, this.subjectAdi); }
+  private page(url: string): JudgedPage | 'unread' | 'malformed' {
+    let p = this.judged.get(url);
+    if (p === undefined) this.judged.set(url, (p = judgedPage(this.chain, url)));
+    return p;
+  }
+
+  /** the subject's keys must be known before anybody can be said not to be the subject */
+  start(): { ok: false; reason: string; detail?: string } | null {
+    for (const b of this.subjectBooks) if (!Object.values(this.chain.pages).some((p) => p.book === b)) return { ok: false, reason: 'delegation_snapshot_missing', detail: b };
+    return null;
+  }
+
+  /** places one signer: null, or the refusal */
+  place(s: EnvelopeSigner): { ok: false; reason: string; detail?: string } | null {
+    const no = (reason: string, detail?: string): { ok: false; reason: string; detail?: string } => (detail === undefined ? { ok: false, reason } : { ok: false, reason, detail });
+    const path = s.delegators ?? [];
+    const pages = [s.page, ...path];
+    if (this.subjectKeyHashes.has(s.keyHash)) return no(this.N.signedBySubject);
+    for (const url of pages) { const b = bookOfPage(url); if (b !== null && this.isSubjectBook(b)) return no(this.N.signedBySubject, url); }
+    if (bookOfPage(pages[pages.length - 1]!) !== this.ownerBook) return no(this.N.signerNot);
+    const read: JudgedPage[] = [];
+    for (const url of pages) {
+      const p = this.page(url);
+      if (p === 'unread') return no('delegation_snapshot_missing', url);
+      if (p === 'malformed') return no('chain_snapshot_malformed', url);
+      read.push(p);
+    }
+    for (let i = 1; i < pages.length; i++) if (!read[i]!.byDelegate.has(read[i - 1]!.book)) return no('delegation_not_on_page', `${read[i - 1]!.book} on ${pages[i]!}`);
+    const entry = read[0]!.byKey.get(s.keyHash);
+    if (entry === undefined) return path.length === 0 ? no(this.N.signerNot) : no('delegated_signer_not_on_page', s.page);
+    this.record(s.page, path, entry, new Set([s.keyHash]));
+    return null;
+  }
+
+  /** one signature or one delegate's vote lands on a page (sig_common.go addSignature), and the page's book is asked whether it votes on that path */
+  private record(page: string, path: readonly string[], entry: number, keys: ReadonlySet<string>): void {
+    const id = [page, ...path].join(' ');
+    let set = this.sets.get(id);
+    if (set === undefined) this.sets.set(id, (set = { page, path, entries: new Map() }));
+    set.entries.set(entry, new Set(keys));
+    const { book, needed } = this.page(page) as JudgedPage;
+    if (set.entries.size < needed) return;
+    // the book votes: EVERY open set of its pages is cleared, those of other paths too (sig_common.go clearActiveSignatures)
+    for (const [k, x] of this.sets) if ((this.page(x.page) as JudgedPage).book === book) this.sets.delete(k);
+    if (path.length > 0) this.record(path[0]!, path.slice(1), (this.page(path[0]!) as JudgedPage).byDelegate.get(book)!, keysBehind(set.entries));
+    // the owner's book votes once; what comes after its vote changes nothing (sig_authority.go processDirect)
+    else if (this.vote === undefined) this.vote = { page, needed, entries: set.entries.size, keys: keysBehind(set.entries).size };
+  }
+
+  result(): SignerCount {
+    if (this.vote !== undefined) return { ok: true, pages: [this.vote.page], counted: [this.vote] };
+    const open = [...this.sets.values()].map((s) => ({ path: s.path, c: { page: s.page, needed: (this.page(s.page) as JudgedPage).needed, entries: s.entries.size, keys: keysBehind(s.entries).size } }));
+    open.sort((x, y) => (x.c.page < y.c.page ? -1 : x.c.page > y.c.page ? 1 : 0));
+    return { ok: false, reason: 'threshold_not_met', detail: open.map(({ c }) => `${c.page} ${c.entries} of ${c.needed}`).join(', '), counted: open.filter((x) => x.path.length === 0).map((x) => x.c) };
+  }
+
+  all(signers: readonly EnvelopeSigner[]): SignerCount {
+    const s = this.start();
+    if (s !== null) return s;
+    for (const x of signers) { const r = this.place(x); if (r !== null) return r; }
+    return this.result();
+  }
+}
+
+/** "2 entries, 1 key": what an issuer reads before he signs and what a verdict says after */
+export const countedText = (c: CountedPage): string => `${c.page}: ${c.entries} of ${c.needed} needed, ${c.entries} ${c.entries === 1 ? 'entry' : 'entries'}, ${c.keys} ${c.keys === 1 ? 'key' : 'keys'}`;
+
+const signedDigest = (env: Envelope, s: EnvelopeSignature): Uint8Array =>
+  s.delegators === undefined ? envelopeDigest(env.payloadTag, env.payloadHash, s.page) : delegatedEnvelopeDigest(env.payloadTag, env.payloadHash, s.page, s.delegators);
+
+/** the signatures of a role when at least one is a delegate's: `pages` is the ONE page that decided; the same order of refusals per signature as runRole, counted by countSigners' rule */
+function runDelegated(env: Envelope, signatures: EnvelopeSignature[], a: VerifyEnvelopeArgs, chain: ChainSnapshot, subjectBooks: string[], N: VerdictNames): EnvelopeVerdict {
+  const counter = new Counter(chain, a.ownerBook, a.subjectAdi, subjectBooks, N);
+  const s0 = counter.start();
+  if (s0 !== null) return s0;
+  for (const s of signatures) {
+    if (!SUPPORTED_ALGS.includes(s.alg)) return { ok: false, reason: 'signature_alg_unsupported', detail: s.alg };
+    if (chain.keyHashConvention === 'accumulate' && s.alg === 'ecdsa-p256-sha256' && s.publicKey.length !== 182) return { ok: false, reason: 'signer_key_form_invalid' };
+    const r = counter.place({ page: s.page, keyHash: keyHashHex(s.publicKey), ...(s.delegators === undefined ? {} : { delegators: s.delegators }) });
+    if (r !== null) return r;
+    if (!signatureValid(s.alg, s.publicKey, s.signature, signedDigest(env, s))) return { ok: false, reason: 'signature_invalid' };
+  }
+  const c = counter.result();
+  return c.ok ? c : { ok: false, reason: c.reason, ...(c.detail === undefined ? {} : { detail: c.detail }) };
 }
 
 /** One envelope, ONE role: every signature must be on a page of the owner book (the grantor for a Grant). */
@@ -385,8 +565,10 @@ export function verifyRegistrationAccepted(a: VerifyRegistrationEnvelopeArgs): A
   const env = ev.envelope;
   const args: VerifyEnvelopeArgs = { tag: registrationTag(reg), payloadHash: hashRegistration(reg), envelope: env, chain, ownerBook: reg.principal.keyBook, subjectAdi: reg.adi, subjectBooks, names: 'registration' };
   const isPrincipalPage = (url: string): boolean => Object.prototype.hasOwnProperty.call(chain.pages, url) && chain.pages[url]!.book === reg.principal.keyBook;
-  const principalSigs = env.signatures.filter((s) => isPrincipalPage(s.page));
-  const acceptanceSigs = env.signatures.filter((s) => !isPrincipalPage(s.page));
+  // a delegate signs for the page its path ends on
+  const signsFor = (s: EnvelopeSignature): string => s.delegators?.[s.delegators.length - 1] ?? s.page;
+  const principalSigs = env.signatures.filter((s) => isPrincipalPage(signsFor(s)));
+  const acceptanceSigs = env.signatures.filter((s) => !isPrincipalPage(signsFor(s)));
 
   const principal = runRole(env, principalSigs, args, chain, subjectBooks, REGISTRATION_NAMES);
   if (!principal.ok) return principal;
@@ -399,6 +581,8 @@ export function verifyRegistrationAccepted(a: VerifyRegistrationEnvelopeArgs): A
   for (const s of acceptanceSigs) {
     if (!SUPPORTED_ALGS.includes(s.alg)) return { ok: false, reason: 'signature_alg_unsupported', detail: s.alg };
     const page = Object.prototype.hasOwnProperty.call(chain.pages, s.page) ? chain.pages[s.page] : undefined;
+    // T-429: this model takes no delegate's acceptance (the consent in force is the subject's own chain entry, GR-54)
+    if (s.delegators !== undefined) return { ok: false, reason: 'acceptance_delegation_unsupported' };
     if (page === undefined || !isSubjectBook(page.book)) return { ok: false, reason: 'acceptance_not_subject_book' };
     if (chain.keyHashConvention === 'accumulate' && s.alg === 'ecdsa-p256-sha256' && s.publicKey.length !== 182) return { ok: false, reason: 'signer_key_form_invalid' };
     const kh = keyHashHex(s.publicKey);

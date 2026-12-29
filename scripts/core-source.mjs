@@ -10,7 +10,7 @@
  *
  * Nothing else names the commit: scripts/sync-core.mjs and test/core-drift.test.ts both import this file.
  */
-export const CORE_SOURCE_COMMIT = '079ad1c5f780dfc06496e1db1e00e996849ed673';
+export const CORE_SOURCE_COMMIT = 'ea13a2c210c5705592148b40ec0fef2b1fd79766';
 /** the directory of the canonical files inside transaction-controls */
 export const CORE_SOURCE_DIR = 'packages/core/src';
 /** the folder of the copies, relative to the signer repository root */
