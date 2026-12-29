@@ -85,7 +85,7 @@ export function kernelReleaseFromEnv(env: Record<string, string | undefined>): K
         if (!isObj(x) || typeof x['address'] !== 'string' || !/^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(x['address']) || typeof x['codeHash'] !== 'string' || !HASH.test(x['codeHash']) || typeof x['name'] !== 'string') {
           return bad(`chain ${id}, ${what} ${i}`);
         }
-        if (frayedName(x['name'])) return bad(`chain ${id}, ${what} ${i}: its name ${JSON.stringify(x['name'])} starts or ends with a blank or a sign that nobody sees`);
+        if (frayedName(x['name'])) return bad(`chain ${id}, ${what} ${i}: its name ${JSON.stringify(x['name'])} starts or ends with a blank, or holds a sign that nobody sees`);
         const problem = rowProblem(x);
         if (problem !== undefined) return bad(`chain ${id}, ${what} ${i}: ${problem}`);
         // two rows of today for one address say the same; with a role or a partition they can contradict each other

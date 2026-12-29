@@ -12,12 +12,12 @@
     }
   },
   "kernel": {
-    "commit": "fbe50de90d7f10c3aeb60057d3808c6400fd96ea",
+    "commit": "9f73dbcf15e0bb8a2cd64871e4d319767b0f6716",
     "files": {
       "binding/kernel-actions.ts": "2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
       "contract/binding/kernel-midnight.ts": "30f551d11b86d81109497f48e675d8b3ae65d80afb219ba39c9114ef3b475f69",
-      "contract/binding/kernel-update.ts": "f48efad5e79ff930a2517183ff770d09056948b8ab90a544f4c131904c7646a7",
+      "contract/binding/kernel-update.ts": "4d597254830df0208cc26a691c91eb64b3ef65cd083c0512eac8b7dcbea04363",
       "contract/core/calldata-keccak.ts": "f67b16d5da2569ac59fe95e96763fb5bf9742c900858b73c7afc1c05e6a9d223",
       "core/acceptance.ts": "7eacf7b26a574daafc6f02cd0dcbc68d929d094ed73d94174e9a3a47f49035e5",
       "core/account.ts": "3c3c514cb4667cbf4178d91aa64474887fd9f8e7d4b05364b7eb1b57236ff491",
@@ -44,7 +44,7 @@
       "kernel/partition.ts": "b5e448fd3e8bbcd053371924b6442f47de38a0b4291e25d7d89ff594719216e4",
       "kernel/plain-text.ts": "4dcbb4b090d59d16a3b59b190f6ab9870d54a54d72f69a04ecb6b4274187463a",
       "kernel/read.ts": "34b2099418624ccbb3c6cb9426b9c27bba6e09cd8c48d4624db750a9f862693b",
-      "kernel/release.ts": "7886ea13003576671924888066858306d8f9264a899e0b9fb1bf0ce976eec752",
+      "kernel/release.ts": "548485a746109818790e1f4c85516ea24d14b26ecac5b986681a8044fc084011",
       "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
       "kernel/sdk/chains.ts": "26e1efec7f60d42c3470d99be38f9f61153004c3d8e16119870ca6b3dfe3b617",
       "kernel/sdk/error-codes.ts": "19c491be192d33b1c98da8324bee52d155b06f073bfad29dcf621e9ffa0637d9",
@@ -85,7 +85,7 @@
     }
   },
   "types": {
-    "commit": "e5d303a4a66557594927185d71128af7cbca88d9",
+    "commit": "7bcff547d0d689b50e7c9c2c59a7c84a4d0dc109",
     "files": {
       "src/types.ts": "6dd2f2ee1fc60fb2f32d5adba0271313b8264cbdf16be0f6b3cf9fc619578e8f",
       "src/binding/leg-order.ts": "fbe03c2284eb4fc5151c2556a77c04d884d18cc3eca93589cf05121b5e8ff22b",
@@ -94,7 +94,7 @@
       "src/binding/request.ts": "1496bfe46c287cd30899a780d0ad533f494d64e1a527bacf70a11063e9849cf7",
       "src/binding/operation-id.ts": "5a6e7fdc2d91307c52cdd11cb23382d0a643b1861f6b2769b2a2fede03e3bcae",
       "src/binding/policy-binding.ts": "cc9ab2c51f25f58d7bc4e7bda46a600ee7d52ecefb86bc9c0d990bb096b2cd4a",
-      "src/binding/kernel-update.ts": "f48efad5e79ff930a2517183ff770d09056948b8ab90a544f4c131904c7646a7"
+      "src/binding/kernel-update.ts": "4d597254830df0208cc26a691c91eb64b3ef65cd083c0512eac8b7dcbea04363"
     }
   }
 }
