@@ -33,6 +33,7 @@ export interface PageSnapshot {
   threshold: number;
   /** T-429, needed on every page a delegated envelope touches: the page's version, its response threshold (0: none) and ALL its entries (a key, a delegate book, or both) */
   version?: number;
+  /** T-449: where it is given it counts for direct signers too (neededOn) */
   responseThreshold?: number;
   entries?: { keyHash?: string; delegate?: string }[];
 }
@@ -182,9 +183,14 @@ function chainOk(chain: unknown): chain is ChainSnapshot {
     if (!isAccUrl(url) || !isPlainObject(p)) return false;
     if (!isAccUrl(p['book']) || !Array.isArray(p['keyHashes']) || !p['keyHashes'].every((h) => typeof h === 'string' && LOWER_HEX_RE.test(h) && h.length === 64)) return false;
     if (typeof p['threshold'] !== 'number' || !Number.isSafeInteger(p['threshold']) || p['threshold'] < 1) return false;
+    const r = p['responseThreshold'];
+    if (r !== undefined && (typeof r !== 'number' || !Number.isSafeInteger(r) || r < 0)) return false;
   }
   return true;
 }
+
+/** The votes of an envelope are accepts only, so a page decides when both its thresholds are reached (block/transaction.go signerWillVoteOn: `allVotes < tResponse`, then `votes[Accept] >= tAccept`) */
+const neededOn = (p: PageSnapshot): number => Math.max(p.threshold, p.responseThreshold ?? 0);
 
 /** The names a verdict uses: the grantor's for a Grant, the principal's for a registration (GR-53). */
 interface VerdictNames { signerNot: string; signedBySubject: string; hashMismatch: string; authorityIncludesSubject: string; notAuthority: string }
@@ -236,7 +242,7 @@ function runRole(env: Envelope, signatures: EnvelopeSignature[], a: VerifyEnvelo
     set.add(kh);
     signers.set(s.page, set);
   }
-  const pages = [...signers.entries()].filter(([url, set]) => set.size >= chain.pages[url]!.threshold).map(([url]) => url).sort();
+  const pages = [...signers.entries()].filter(([url, set]) => set.size >= neededOn(chain.pages[url]!)).map(([url]) => url).sort();
   if (pages.length === 0) return { ok: false, reason: 'threshold_not_met' };
   return { ok: true, pages };
 }
@@ -269,7 +275,7 @@ function judgedPage(chain: ChainSnapshot, url: string): JudgedPage | 'unread' | 
   if (p === undefined || p.entries === undefined || p.responseThreshold === undefined || p.version === undefined) return 'unread';
   if (bookOfPage(url) !== p.book || !Array.isArray(p.entries) || p.threshold > p.entries.length) return 'malformed';
   if (!Number.isSafeInteger(p.version) || p.version < 1) return 'malformed';
-  if (!Number.isSafeInteger(p.responseThreshold) || p.responseThreshold < 0 || p.responseThreshold > p.entries.length) return 'malformed';
+  if (p.responseThreshold > p.entries.length) return 'malformed';
   const byKey = new Map<string, number>();
   const byDelegate = new Map<string, number>();
   for (const [i, e] of p.entries.entries()) {
@@ -281,14 +287,14 @@ function judgedPage(chain: ChainSnapshot, url: string): JudgedPage | 'unread' | 
       byKey.set(k, i);
     }
     if (d !== undefined) {
-      if (typeof d !== 'string' || d === '' || byDelegate.has(d)) return 'malformed';
-      byDelegate.set(d, i);
+      // Accumulate keeps the name as it was written and compares it without regard to capitals (protocol/authority.go EntryByDelegate, pkg/url/url.go Equal)
+      if (typeof d !== 'string' || d === '' || byDelegate.has(d.toLowerCase())) return 'malformed';
+      byDelegate.set(d.toLowerCase(), i);
     }
   }
   // the key hashes beside the entries are the same keys, or one of the two is wrong
   if (p.keyHashes.length !== byKey.size || !p.keyHashes.every((h) => byKey.has(h))) return 'malformed';
-  // votes are accepts only, so a page decides when both its thresholds are reached (block/transaction.go:378,383)
-  return { book: p.book, needed: Math.max(p.threshold, p.responseThreshold), byKey, byDelegate };
+  return { book: p.book, needed: neededOn(p), byKey, byDelegate };
 }
 
 export interface CountSignersArgs { signers: readonly EnvelopeSigner[]; chain: unknown; ownerBook: string; subjectAdi: string; subjectBooks: unknown; names?: 'grant' | 'registration' }
@@ -593,7 +599,7 @@ export function verifyRegistrationAccepted(a: VerifyRegistrationEnvelopeArgs): A
     set.add(kh);
     accepted.set(s.page, set);
   }
-  const acceptancePages = [...accepted.entries()].filter(([url, set]) => set.size >= chain.pages[url]!.threshold).map(([url]) => url).sort();
+  const acceptancePages = [...accepted.entries()].filter(([url, set]) => set.size >= neededOn(chain.pages[url]!)).map(([url]) => url).sort();
   if (acceptancePages.length === 0) return { ok: false, reason: 'subject_acceptance_threshold_not_met' };
   return { ok: true, pages: principal.pages, acceptancePages };
 }

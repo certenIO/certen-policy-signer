@@ -28,9 +28,10 @@ import { resolveSubjectOnline, type ResolveSubjectOnlineResult } from './registr
  * AGT-5 (finding AGT-F46/F50): a subject's OWN books are the authorities of its ADI that are books OF that ADI. An enrolled agent's ADI also carries its
  * principal's book as a required authority (AGENT-IDENTITY.md section 3, the overseer); that book is the principal's, so taking it as a subject book
  * refused every agent Grant (signed by that book) and every registry owned by it (account_authority_includes_subject). Null (unreadable) stays null.
+ * T-449: names are compared as Accumulate compares them, without capitals: a book of the subject spelt with one was no subject book.
  */
 export function ownBooks(authorities: string[] | null, subjectAdi: string): string[] | null {
-  return authorities === null ? null : authorities.filter((b) => isUnderAdi(b, subjectAdi));
+  return authorities === null ? null : authorities.map((b) => b.toLowerCase()).filter((b) => isUnderAdi(b, subjectAdi));
 }
 
 /** `version`, `responseThreshold` and `entries` (each key, delegate book, or both in one entry) are what a delegated envelope is counted by (T-429); a reader that does not give them can answer nothing about delegates */
@@ -51,7 +52,8 @@ export function pageSnapshot(book: string, p: KeyPageInfo, whole: boolean): Page
   return {
     book, keyHashes: [...p.keyHashes], threshold: p.threshold,
     ...(whole && p.version !== undefined ? { version: p.version } : {}),
-    ...(whole && p.responseThreshold !== undefined ? { responseThreshold: p.responseThreshold } : {}),
+    // T-449: a page that sets one asks for it whoever signs. 0 asks for nothing, and a snapshot for direct signers stays the one of before without it
+    ...(p.responseThreshold !== undefined && (whole || p.responseThreshold !== 0) ? { responseThreshold: p.responseThreshold } : {}),
     ...(whole && p.entries !== undefined ? { entries: p.entries.map((e) => ({ ...(e.keyHash === undefined ? {} : { keyHash: e.keyHash }), ...(e.delegate === undefined ? {} : { delegate: e.delegate }) })) } : {}),
   };
 }

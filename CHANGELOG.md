@@ -11,6 +11,10 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **A release list whose verifier or helper has a name with a blank at an end, or a sign that nobody sees, refuses the boot (T-448).** `V1 ` was read as another verifier than `V1`, so a change of control that added
+  it could be approved though nobody signs for it any more. The same holds now when the list has one address twice: every row is looked at. **Migration:** correct the name in the list.
+- **The response threshold of a key page counts for a Grant whoever signs it (T-449)**, as at Accumulate; it counted only when somebody signed as a delegate. A delegate, and a book of the subject, is the
+  same one however the chain capitalises it. This signer reads no key page to judge a Grant, so no vote changes by it.
 - **Two Grants that fit a kernel payment equally are told apart by the one that the payment names itself** (`grantRef`, in its claims). Until now such a payment was held as
   `kernel_grant_ambiguous` even when it said which Grant it was for, so an account with a second Grant over the same payee could not pay. The name only picks among Grants that hold
   the payment anyway, and is compared as before: a false version or hash is still refused. **This changes when a signature is given.** Migration: none; upgrade it with the Console, which picks by the same file.

@@ -14,3 +14,4 @@ src/binding/claims.ts -text
 
 # T-429: the shared cases of a Grant envelope that shows delegation, a byte copy of transaction-controls packages/core/fixtures.
 test/fixtures/grant-delegation.v1.json -text
+test/fixtures/grant-pages.v1.json -text

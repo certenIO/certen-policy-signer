@@ -1,0 +1,2615 @@
+{
+ "version": 1,
+ "note": "FICTIONAL parties. T-449: the response threshold of a key page and the spelling of a delegate. Written by packages/core/src/testing/gen-grant-pages.ts; the copies in other repositories are byte for byte.",
+ "cases": [
+  {
+   "id": "gp-01",
+   "title": "one accepts, the page asks for two responses: one key has not decided",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 2
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "threshold_not_met"
+   }
+  },
+  {
+   "id": "gp-02",
+   "title": "the same key twice is one response",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 2
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "threshold_not_met"
+   }
+  },
+  {
+   "id": "gp-03",
+   "title": "both of them respond",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 2
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/1"
+    ]
+   }
+  },
+  {
+   "id": "gp-04",
+   "title": "the accept threshold is the larger one",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 2,
+       "responseThreshold": 1
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "threshold_not_met"
+   }
+  },
+  {
+   "id": "gp-05",
+   "title": "the accept threshold is the larger one and is reached",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 2,
+       "responseThreshold": 1
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/1"
+    ]
+   }
+  },
+  {
+   "id": "gp-06",
+   "title": "a response threshold of 0 asks for nothing",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 0
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/1"
+    ]
+   }
+  },
+  {
+   "id": "gp-07",
+   "title": "a page of which no response threshold is said reads as before",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/1"
+    ]
+   }
+  },
+  {
+   "id": "gp-08",
+   "title": "a page given whole: its key alone does not reach two responses",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 2,
+       "entries": [
+        {
+         "keyHash": "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+        },
+        {
+         "delegate": "acc://fic-officer-a.acme/book"
+        }
+       ]
+      },
+      "acc://agent-one.fic-grantor.acme/book/1": {
+       "book": "acc://agent-one.fic-grantor.acme/book",
+       "keyHashes": [
+        "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+        }
+       ]
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "threshold_not_met"
+   }
+  },
+  {
+   "id": "gp-09",
+   "title": "the first page waits for a response, the second has decided",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/2",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "5324d9d82aecef3a9128e609b0f38fca948489536caee4b831f230751b5c09715c1f30c13e93cc5afa0c9af2d9e7aa86a236aed518f0d16d76bdaaa87e8d110d"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 2
+      },
+      "acc://fic-grantor.acme/book/2": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/2"
+    ]
+   }
+  },
+  {
+   "id": "gp-10",
+   "title": "a response threshold that is text",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": "2"
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "chain_snapshot_malformed"
+   }
+  },
+  {
+   "id": "gp-11",
+   "title": "a response threshold that is negative",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": -1
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "chain_snapshot_malformed"
+   }
+  },
+  {
+   "id": "gp-12",
+   "title": "a response threshold that is a fraction",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": 1.5
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "chain_snapshot_malformed"
+   }
+  },
+  {
+   "id": "gp-13",
+   "title": "a response threshold that is null",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "27e490c43d6e43bb69f00a65dffbf0f34c83308d6904d3373b8f96b11437af4660d6c67d16f5fe99bd9e9f3fab290258573075fe5992f399a52165381c11b407"
+      },
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-grantor.acme/book/1",
+       "publicKey": "808480954a5be92da3ef15b986e99a6e69cad6d4041bd05070b9162c6a6be2ff",
+       "signature": "1fe854073eadb2590fd18f8bd46aa1de82a67fcaab9896b0d9bbd37e5322ea5e054a3471a3affc96e7c4d9dc7cc908f59de753695fdd0966529778031d9ec20f"
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05",
+        "d532a4dbe7037a1e8fc89cfa54f304fd6623ab3ccbfc8011318899432042417f"
+       ],
+       "threshold": 1,
+       "responseThreshold": null
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "chain_snapshot_malformed"
+   }
+  },
+  {
+   "id": "gp-14",
+   "title": "the page spells its delegate with capitals: it is the same book",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-officer-a.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "80fa37054a0aac16e561a6a69efcec35ca68bdac503ed4142411fef150f138be1e7f5d15ce9b371ea9c2bb2471b65c72ffffceb4782ba34bdae0b336a5948e00",
+       "delegators": [
+        "acc://fic-grantor.acme/book/1"
+       ]
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "delegate": "acc://FIC-Officer-A.acme/Book"
+        }
+       ]
+      },
+      "acc://fic-officer-a.acme/book/1": {
+       "book": "acc://fic-officer-a.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+        }
+       ]
+      },
+      "acc://agent-one.fic-grantor.acme/book/1": {
+       "book": "acc://agent-one.fic-grantor.acme/book",
+       "keyHashes": [
+        "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+        }
+       ]
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": true,
+    "pages": [
+     "acc://fic-grantor.acme/book/1"
+    ]
+   }
+  },
+  {
+   "id": "gp-15",
+   "title": "two entries whose delegates differ by capitals only: Accumulate takes no such page",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-officer-a.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "80fa37054a0aac16e561a6a69efcec35ca68bdac503ed4142411fef150f138be1e7f5d15ce9b371ea9c2bb2471b65c72ffffceb4782ba34bdae0b336a5948e00",
+       "delegators": [
+        "acc://fic-grantor.acme/book/1"
+       ]
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "delegate": "acc://fic-officer-a.acme/book"
+        },
+        {
+         "delegate": "acc://FIC-Officer-A.acme/book"
+        }
+       ]
+      },
+      "acc://fic-officer-a.acme/book/1": {
+       "book": "acc://fic-officer-a.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+        }
+       ]
+      },
+      "acc://agent-one.fic-grantor.acme/book/1": {
+       "book": "acc://agent-one.fic-grantor.acme/book",
+       "keyHashes": [
+        "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+        }
+       ]
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "chain_snapshot_malformed",
+    "detail": "acc://fic-grantor.acme/book/1"
+   }
+  },
+  {
+   "id": "gp-16",
+   "title": "capitals, and another book",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://fic-officer-a.acme/book/1",
+       "publicKey": "d9425a301463841d7e774e37b1a59a7aca40a62f294b49e4447d2679e76945fc",
+       "signature": "80fa37054a0aac16e561a6a69efcec35ca68bdac503ed4142411fef150f138be1e7f5d15ce9b371ea9c2bb2471b65c72ffffceb4782ba34bdae0b336a5948e00",
+       "delegators": [
+        "acc://fic-grantor.acme/book/1"
+       ]
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "delegate": "acc://FIC-Officer-AB.acme/book"
+        }
+       ]
+      },
+      "acc://fic-officer-a.acme/book/1": {
+       "book": "acc://fic-officer-a.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+        }
+       ]
+      },
+      "acc://agent-one.fic-grantor.acme/book/1": {
+       "book": "acc://agent-one.fic-grantor.acme/book",
+       "keyHashes": [
+        "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+        }
+       ]
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "delegation_not_on_page",
+    "detail": "acc://fic-officer-a.acme/book on acc://fic-grantor.acme/book/1"
+   }
+  },
+  {
+   "id": "gp-17",
+   "title": "the subject's own book, spelt with capitals, is still the subject's",
+   "input": {
+    "grant": {
+     "schema": "certen.grant/v1",
+     "grantId": "fic-agent-pay",
+     "version": 1,
+     "priorHash": null,
+     "issuedAt": 1800000000,
+     "subject": {
+      "type": "agent",
+      "adi": "acc://agent-one.fic-grantor.acme"
+     },
+     "grantor": {
+      "adi": "acc://fic-grantor.acme",
+      "keyBook": "acc://fic-grantor.acme/book"
+     },
+     "scope": {
+      "actions": [
+       "erc20.transfer"
+      ],
+      "accounts": [
+       {
+        "chainId": 84532,
+        "address": "0x1111111111111111111111111111111111111111"
+       }
+      ],
+      "beneficiaries": [
+       {
+        "chainId": 84532,
+        "address": "0x2222222222222222222222222222222222222222"
+       },
+       {
+        "chainId": 84532,
+        "address": "0x3333333333333333333333333333333333333333"
+       }
+      ],
+      "assets": [
+       {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       }
+      ]
+     },
+     "limits": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "perTransaction": "1000",
+       "cumulative": {
+        "amount": "5000",
+        "periodSeconds": 86400
+       },
+       "count": {
+        "max": 3,
+        "periodSeconds": 86400
+       }
+      }
+     ],
+     "validity": {
+      "notBefore": 1800000000,
+      "notAfter": 1810000000
+     },
+     "approvals": [
+      {
+       "asset": {
+        "chainId": 84532,
+        "token": "0x5555555555555555555555555555555555555555"
+       },
+       "tiers": [
+        {
+         "upTo": "400",
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          }
+         ]
+        },
+        {
+         "upTo": null,
+         "required": [
+          {
+           "book": "acc://fic-grantor.acme/treasury",
+           "threshold": 1
+          },
+          {
+           "book": "acc://fic-risk.acme/risk",
+           "threshold": 1
+          }
+         ]
+        }
+       ]
+      }
+     ],
+     "conditions": {
+      "all": []
+     }
+    },
+    "envelope": {
+     "payloadTag": "certen:grant:v1",
+     "payloadHash": "0x3b5481f178dbdc2719d10b50a1d7d0bdf7c6f6a0a903bcba147b4b7bfb1691a6",
+     "signatures": [
+      {
+       "alg": "ed25519",
+       "page": "acc://agent-one.fic-grantor.acme/book/1",
+       "publicKey": "e500e6acc8f265687ddab47fd64774b6fb4b201605dd5155ae819b185a88cb31",
+       "signature": "4ff3028c5a8db3e0f4ddb62b109ea989c1fde584428ac43301692fb60742457774e49d56b16e09d6e263a0cb62dca7feab57bfdc10b3c890e4909ef99f2eb309",
+       "delegators": [
+        "acc://fic-grantor.acme/book/1"
+       ]
+      }
+     ]
+    },
+    "chain": {
+     "pages": {
+      "acc://fic-grantor.acme/book/1": {
+       "book": "acc://fic-grantor.acme/book",
+       "keyHashes": [],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "delegate": "acc://Agent-one.fic-grantor.acme/book"
+        }
+       ]
+      },
+      "acc://fic-officer-a.acme/book/1": {
+       "book": "acc://fic-officer-a.acme/book",
+       "keyHashes": [
+        "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "cae959f49afef79f514e876c9da2af73c8b16c3560f24084109f5a4c4e7e8d05"
+        }
+       ]
+      },
+      "acc://agent-one.fic-grantor.acme/book/1": {
+       "book": "acc://agent-one.fic-grantor.acme/book",
+       "keyHashes": [
+        "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+       ],
+       "threshold": 1,
+       "version": 3,
+       "responseThreshold": 0,
+       "entries": [
+        {
+         "keyHash": "7ce1915183c926cab3fcefcc092ac0cc21a2049921eaed18d9f191025ad34862"
+        }
+       ]
+      }
+     },
+     "dataAccountAuthorities": [
+      "acc://fic-grantor.acme/book"
+     ],
+     "keyHashConvention": "accumulate"
+    },
+    "subjectBooks": [
+     "acc://agent-one.fic-grantor.acme/book"
+    ]
+   },
+   "expect": {
+    "ok": false,
+    "reason": "grant_signed_by_subject"
+   }
+  }
+ ]
+}

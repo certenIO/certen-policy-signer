@@ -9,7 +9,7 @@ import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import pino from 'pino';
 import { afterEach, describe, expect, it } from 'vitest';
-import { forUpdate } from '../src/binding/kernel-update.js';
+import { deadRow, forUpdate } from '../src/binding/kernel-update.js';
 import { keccak256 } from '../src/core/calldata-keccak.js';
 import { KernelControlCheck, buildKernelControl, readKernelReleaseList } from '../src/kernel-control.js';
 import { loadKernelReleaseList } from '../src/config.js';
@@ -190,7 +190,28 @@ it('the partition of an account is worked out by the console\'s own rules', () =
   expect(lines('../src/binding/kernel-partition.ts')).toEqual(lines('support/console/kernel/kernel/partition.ts'));
 });
 
+describe('the row of a verifier for which nobody signs, wherever it stands (T-448)', () => {
+  const a = '0x' + 'e1'.repeat(20), of = (...names: string[]) => names.map((name) => ({ address: a, codeHash: '0x' + 'cc'.repeat(32), name }));
+  it('of two rows with one address the one of the validators is seen, the first or the last', () => {
+    for (const names of [['B', 'V1'], ['V1', 'B'], ['B', 'C', 'v']]) {
+      expect(deadRow({ verifiers: of(...names) }, a.toUpperCase().replace('0X', '0x'))?.name, names.join()).toMatch(/^v/i);
+      expect(deadRow({ verifiers: of(...names), somebodySigns: [a] }, a), names.join()).toBeUndefined();
+      expect(deadRow({ verifiers: of(...names), somebodySigns: [a], nobodySigns: [a] }, a), names.join()).toBeDefined();
+    }
+    expect(deadRow({ verifiers: of('B', 'C') }, a)).toBeUndefined();
+    expect(deadRow({ verifiers: of('B'), nobodySigns: [a] }, a)?.name).toBe('B');
+  });
+});
+
 describe('the list in the config', () => {
+  it('a name with a blank at an end, or a sign that nobody sees, refuses the boot: "V1 " is not the name of the validators\' verifier to a program (T-448)', () => {
+    const list = (name: string, what = 'verifiers') => ({ kernelCreationHash: '0x' + 'aa'.repeat(32), chains: { 1: { verifiers: [], [what]: [{ address: '0x' + 'e1'.repeat(20), codeHash: '0x' + 'cc'.repeat(32), name }] } } });
+    const [NBSP, ZERO_WIDTH] = [0xa0, 0x200b].map((c) => String.fromCodePoint(c));
+    for (const what of ['verifiers', 'helpers']) {
+      for (const name of ['V1 ', ' V1', 'V1\t', 'V1' + NBSP, 'V1' + ZERO_WIDTH, ' ']) expect(() => readKernelReleaseList(list(name, what)), JSON.stringify([what, name])).toThrow(/name/);
+      for (const name of ['V1', 'Adapter v5 A', 'KernelAdapterV5 (BVN1)']) expect(() => readKernelReleaseList(list(name, what)), name).not.toThrow();
+    }
+  });
   const good = listOf(BACK) as unknown as Record<string, unknown>;
   const row0 = (over: object) => ({ ...good, chains: { [V.chainId]: { verifiers: [{ ...V.lists['all']![0]!, ...over }] } } });
   it.each<[string, unknown, RegExp]>([

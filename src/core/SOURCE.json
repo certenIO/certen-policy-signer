@@ -1,5 +1,5 @@
 {
-  "commit": "ea13a2c210c5705592148b40ec0fef2b1fd79766",
+  "commit": "412d11150879b221f4b41eda1a6ce4202ca2cc00",
   "dir": "packages/core/src",
   "files": {
     "bytes.ts": "a6e87147398be7fab345727dbef4f4cb1b953972dff446ccbe14d3caef61d7d7",
@@ -7,7 +7,7 @@
     "grant-profile.ts": "ecb0794eb28a3799522df995aa6a6d6494be9e752b03610d5ba7efda09f1e957",
     "registry-profile.ts": "7ac59237c6e4181404ae7703115c14e7216b944a2ba96cc07fe4d1ee975ce1ec",
     "hashes.ts": "89756b6644fc88db1a8893abc296686d0e720a6459f83f01a5d42ea77e2b09fa",
-    "envelope.ts": "4187f4e18a7e84878705fb74a232a6e757940036657cc1e96fc2fbe01f7d7cb7",
+    "envelope.ts": "c265c0d42c8194c00e4cafffeff72ffdb577051c4c0bd9462ae45fc8f0326a16",
     "grant.ts": "ad916342e7f129145e5f816289158e805cd12b08ed93cad649da03701650e368",
     "registry.ts": "3d4ffb5ade31de2611b0e21c7bb17f7ae3eb6419aef6fbb8d1a8874da641a3af",
     "account.ts": "3c3c514cb4667cbf4178d91aa64474887fd9f8e7d4b05364b7eb1b57236ff491",
@@ -16,7 +16,7 @@
     "acceptance.ts": "7eacf7b26a574daafc6f02cd0dcbc68d929d094ed73d94174e9a3a47f49035e5",
     "lineage-online.ts": "d61363d2f064254290c59c45108288ef7ea21538c17ccc81fb11420cc254b82d",
     "registry-online.ts": "e3dd7d22a069e32b7d228244a9833970b773371ad5fb6f826306908fba08fa03",
-    "reader.ts": "239d4807f600e0dda373cfba0d81b6189d00172f37c9eba98ad1fd3a9eb7721e",
+    "reader.ts": "72b1d1d301861985404927f60cd0d500ea70689a37bd3e0a745b73daa4ea4d58",
     "log.ts": "d3dfd063cf47260d3bcba847847e2c892a4f384cc1f04b6fefe2725ffd39c34c",
     "decision-identity.ts": "477872451e1cc69d979494ed67e4a69797273a6115c94eec9d8fe3e151001cdf",
     "decision-binding.ts": "78f8601c419d5abb19f414be195a9fb1eeb21f7fc8fea1c071cdd210c807987c",

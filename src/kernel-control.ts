@@ -14,7 +14,7 @@ import { readKernelIntent } from './binding/kernel-entry.js';
 import { kernelPayload } from './binding/kernel-amounts.js';
 import { isMidnightChain, readMidnightPayload } from './binding/kernel-midnight.js';
 import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } from './binding/kernel-partition.js';
-import { deadRow, forUpdate, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
+import { deadRow, forUpdate, frayedName, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
 import { evmNodes, nodeOf } from './evm-node.js';
@@ -45,6 +45,7 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
     for (const [i, x] of (chain['verifiers'] as unknown[]).entries()) {
       const at = `chain ${id}, verifier ${i}`;
       if (!isObj(x) || typeof x['address'] !== 'string' || !VERIFIER.test(x['address']) || typeof x['name'] !== 'string') return bad(at);
+      if (frayedName(x['name'])) return bad(`${at}: its name ${JSON.stringify(x['name'])} starts or ends with a blank or a sign that nobody sees`);
       if (typeof x['codeHash'] !== 'string' || !HASH.test(x['codeHash'])) return bad(`${at}: its codeHash is no hash`);
       const odd = strangeMember(x, MEMBERS);
       if (odd !== undefined) return bad(`${at}: it has a member ${JSON.stringify(odd)} that this signer does not know (${MEMBERS.join(', ')})`);
@@ -58,6 +59,8 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
       && typeof x['name'] === 'string' && strangeMember(x, MEMBERS) === undefined))) {
       return bad(`chain ${id}: its helpers are no list of an address, a codeHash and a name each`);
     }
+    const frayed = ((helpers ?? []) as { name: string }[]).find((x) => frayedName(x.name));
+    if (frayed !== undefined) return bad(`chain ${id}: the name ${JSON.stringify(frayed.name)} of a helper starts or ends with a blank or a sign that nobody sees`);
   }
   return v as unknown as KernelReleaseList;
 }

@@ -34,6 +34,15 @@ describe('a Grant envelope that shows delegation (T-429)', () => {
     for (const c of file.cases) expect(verifyGrantEnvelope(c.input), `${c.id} ${c.title}`).toMatchObject(c.expect);
   });
 
+  it('a page\'s response threshold counts, and a delegate is the same book in capitals: the shared cases of T-449, the same bytes too', () => {
+    const pages = readFileSync(fileURLToPath(new URL('./fixtures/grant-pages.v1.json', import.meta.url)));
+    expect(createHash('sha256').update(pages).digest('hex')).toBe('455c4db7988b7a0b9e94a4d21d32f4ec1a2636cc873986a0f0cfb877b57e511d');
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { cases } = JSON.parse(pages.toString('utf8')) as any;
+    expect(cases).toHaveLength(17);
+    for (const c of cases) expect(verifyGrantEnvelope(c.input), `${c.id} ${c.title}`).toMatchObject(c.expect);
+  });
+
   it('the Grant that two delegated officers issued is read, and no key page is asked for', async () => {
     const { reader, pagesAsked } = chain(file.entry.elements);
     expect(await read(reader)).toMatchObject({ ok: true, evidence: 'chain_enforced' });
