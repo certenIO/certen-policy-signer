@@ -11,6 +11,37 @@ Anything in that list appears here with a migration note before it ships in a re
 
 ## Unreleased
 
+- **A release list whose verifier or helper has a name with a blank at an end, or anywhere a sign that nobody sees or a blank that is no space, refuses the boot (T-448, T-460).** `V1 ` was read as another verifier than `V1`, so a change of control that added
+  it could be approved though nobody signs for it any more. The same holds now when the list has one address twice: every row is looked at. **Migration:** correct the name in the list.
+- **The response threshold of a key page counts for a Grant whoever signs it (T-449)**, as at Accumulate; it counted only when somebody signed as a delegate. A delegate, and a book of the subject, is the
+  same one however the chain capitalises it. This signer reads no key page to judge a Grant, so no vote changes by it.
+- **Two Grants that fit a kernel payment equally are told apart by the one that the payment names itself** (`grantRef`, in its claims). Until now such a payment was held as
+  `kernel_grant_ambiguous` even when it said which Grant it was for, so an account with a second Grant over the same payee could not pay. The name only picks among Grants that hold
+  the payment anyway, and is compared as before: a false version or hash is still refused. **This changes when a signature is given.** Migration: none; upgrade it with the Console, which picks by the same file.
+- `relay.evm[]` takes a `second_rpc_url`: a node of another provider, asked when the first cannot be reached, is over its limit, or is one of another chain. All that belongs
+  to one request is asked of one node. A chain without it is read as before.
+- The `env:` addresses of `relay.evm` are also resolved, and the block checked, when the relay is off but decision services (`admin.relay_clients`) or the release list read
+  the chains. Until now such an address was sent out as the text `env:NAME`, and every read failed. **Migration:** a config whose `relay.evm` names an unset variable
+  or a chain twice now refuses the boot in that case too.
+
+- **A seat rejects what a stranger parks on an account (T-437).** Such a transaction is no payment, so a seat with `binding` could not sign even a reject for it. When the Console has denied exactly that transaction, the seat now casts its
+  reject vote, with `submit_reject_vote: true`. Nothing else is ever signed for it. A Console from before this answers as before, and the seat withholds.
+- **A Grant can be signed by officers who are delegates of the grantor's page (T-429).** This signer reads such an entry. One from before this refuses the whole Grant account (`account_entry_undecodable`), so update every signer before the first one is written.
+- **Breaking: a change of the verifiers of a kernel account needs a release list (T-408).** New key `kernel.release_list_file` (or `kernel.release_list` inline). Without it such a change gets no approval, by name
+  (`kernel_release_list_missing`), from the machine vote and from officer intake. Rejects and payments are as before.
+  So does one on a chain for which the list names no verifier, and a change of attestors on Midnight: name every chain of your kernel accounts.
+  With it, a change that leaves the account without a whole pair of verifiers (payments and changes of control, over one anchor) for the next rules of Accumulate, though the list names one, is never approved
+  (`kernel_update_coming`): from the update on the account could not pay, or could never be changed again. The verifier of the validators (`V1`) counts only when the list names it in `somebodySigns`. When that cannot be known the approval is refused too (`kernel_update_coming_unknown`), and when a configured node does not answer the request waits (`kernel_verifiers_unreadable`).
+  It waits too when the change is written for another epoch than the one the account is in (`kernel_epoch_differs`): two changes that are each right alone could lock the account one after the other.
+  The decision request has a new optional member `kernelNow`: which verifiers the account has now, and its epoch.
+  It also holds what a change adds to the list (T-426): a verifier, or a record of attestors on Midnight, that the list does not name with this code hash (`kernel_verifier_not_released`), and a helper that is not in its `helpers`
+  (`kernel_helper_not_released`), get no approval. Before, only the engine was told (`unknownTargets`). Every row of the list needs its `codeHash`.
+  Migration: write the published list, with `routing`, to a file beside the config, and give `relay.evm` a node for each chain of your kernel accounts. Do it before the next change of control, not only before the update.
+
+- **Further approvers of a kernel payment (T-362).** The transaction header can name key books that must approve this one payment beside those of the account (field 7, `authorities`). Such a payment was refused by name
+  (`kernel_intent_undecodable`, rule `header_field`); it is now read, and the display says of each "Also has to be approved by". 1 to 16 entries that begin with `acc://`, each at most 1,024 bytes; anything else is refused as rule `approvers`.
+  A header of exactly 64 bytes is refused as rule `header_64_bytes`: the network runs no such transaction.
+  Migration: an engine that approves kernel payments on its own must read `header.authorities` and decide what it means. The approval console asks a person unless a rule names such payments. Upgrade the console with this version: an older one refuses them.
 - **What a kernel payment claims (VF-26).** A payment from a kernel account can say in its header under which Grant, for which subject, by which mandate and after which policy it is made. The display and the policy request say it in
   words. An approval is withheld when the claims cannot be read (`kernel_claims_not_understood`, machine votes and officer intake), and, at a seat with bound decisions, when they name another Grant or subject than the one that the
   signer finds for the account itself (`grant_unverified`, `claimed_grant_differs` or `claimed_subject_differs`). A payment without claims is judged as before. A reject is never withheld for it. The type of the subject has to be that of the Grant too. The mandate,

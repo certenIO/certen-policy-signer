@@ -8,6 +8,7 @@
  * be priced and is refused by name; it is never read as zero. No network: mock node, FICTIONAL accounts; payloads are built here from the ABI, not
  * with the signer's reader.
  */
+import { kernelControlOfToday } from './support/kernel-list.js';
 import { describe, expect, it } from 'vitest';
 import pino from 'pino';
 import { MockAccumulateClient } from '../src/accumulate/client.js';
@@ -61,6 +62,7 @@ async function vote(tx: RawTx, ceiling: bigint | undefined, pricedCalls?: Priced
   acc.addPending(txHash, { rawTransaction: tx, body: tx.body, principal: String(tx.header['principal']) });
   const store = new MemoryStore();
   const orch = new Orchestrator({
+    kernelControl: kernelControlOfToday(),
     pauses: NO_PAUSES, accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7)), PAGE),
     policy: new MockPolicyClient(() => ({ decision: 'approve', reason: 'FICTIONAL engine approved' })), store, resolver: new Resolver(acc),
     logger: pino({ level: 'silent' }), now: () => NOW_S * 1000, ...(ceiling !== undefined ? { options: { guard: makeValueCeilingGuard(ceiling), ...(pricedCalls ? { pricedCalls } : {}) } } : {}),

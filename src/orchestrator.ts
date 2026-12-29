@@ -28,6 +28,7 @@ import { derivedSeat } from './binding/seats.js';
 import { buildPresentedRequest, presentOptionsOf } from './binding/request.js';
 import { legDeadlineRefusal } from './binding/leg-deadline.js';
 import { legOrderRefusal } from './binding/leg-order.js';
+import { KernelControlCheck, type KernelLook } from './kernel-control.js';
 import { unshownKernelRefusal, withDecisionTransaction } from './binding/decision-transaction.js';
 import { kernelPaymentAmounts, type PricedCall } from './binding/kernel-amounts.js';
 import { kernelTargets, type TargetPin } from './binding/kernel-targets.js';
@@ -124,6 +125,8 @@ export interface OrchestratorDeps {
   configVersion?: string;
   /** `decoders.evm_abi`: whom a kernel intent may name and be `targetKnown`. Absent: the question is not answered. */
   pins?: readonly TargetPin[];
+  /** VR T-408: holds a change of a kernel account's verifiers to the release list. Absent: there is no list, and none is approved. */
+  kernelControl?: KernelControlCheck;
   /** `decoders.labels`, shown beside addresses in the Phase 7 display (`PolicyRequest.display`). */
   displayLabels?: Record<string, string>;
   /**
@@ -214,10 +217,12 @@ export class Orchestrator {
   private readonly votes: VoteBackend;
   private readonly notifier: Notifier;
   private readonly humanOnly: Set<string>;
+  private readonly kernelControl: KernelControlCheck;
 
   constructor(private readonly d: OrchestratorDeps) {
     // DAX-F148: fail closed on a missing pause gate (a JavaScript caller, or a cast, can still omit it)
     if (d.pauses === undefined || d.pauses === null || typeof d.pauses.check !== 'function') throw new Error('orchestrator: a pause gate is required (deps.pauses with check()); without one a paused seat would still sign');
+    this.kernelControl = d.kernelControl ?? new KernelControlCheck();
     this.humanOnly = new Set((d.humanOnlyPages ?? []).map((p) => p.toLowerCase().replace(/\/+$/, '')));
     if (this.humanOnly.size > 0 && d.wrapper) throw new Error('orchestrator: human-only seats and wrapper mode cannot be combined (a wrapper vote travels a delegation path; a human-only page has none)');
     this.opt = {
@@ -275,10 +280,12 @@ export class Orchestrator {
     // the seat that asks: of the book the signature counts for, when this signer has one there
     const ours = (page: string | undefined): page is string => page !== undefined && sameUrl(bookOf(page), bookOf(authority));
     const signerUrl = this.isHumanOnly(authority) ? authority : ours(stored.signerUrl) ? stored.signerUrl : this.d.keyring.scopes().map((s) => s.page).find(ours) ?? stored.signerUrl;
+    const look = await this.kernelControl.look(rawTransaction);
     const { targetKnown: _k, unknownTargets: _u, ...rest } = stored;
     const request: PolicyRequest = {
       ...rest, ...(signerUrl === undefined ? {} : { signerUrl }), requestId: randomUUID(),
       ...(kernelTargets(rawTransaction, this.d.pins) ?? {}), ...(this.d.configVersion ? { configVersion: this.d.configVersion } : {}),
+      ...(look.now ? { kernelNow: look.now } : {}),
       expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
     };
     let decision;
@@ -829,7 +836,10 @@ export class Orchestrator {
 
     // 2. Decide
     const seat = this.seatOf(ref.signerUrl);
-    const policyReq = this.policyRequestOf(tx, ref, kind);
+    const look: KernelLook = await this.kernelControl.look(tx.rawTransaction);
+    // An outage of the node is no change of the account: what the last question said stays in this one, or each outage would be a new question to people.
+    const lastNow = look.unreadable === undefined ? undefined : (await store.getPolicyRequest(key))?.kernelNow;
+    const policyReq = this.policyRequestOf(tx, ref, kind, look.now ?? lastNow);
     // VR C11: an open question that is asked again with another display (an older signer stored it) is a change that people must be told about.
     const before = await store.get(key);
     if (before?.policyRequestId !== undefined) {
@@ -872,6 +882,14 @@ export class Orchestrator {
       const held = await store.update(key, { status: 'awaiting_policy', lastError: undefined, pending });
       // DAX-F213: a final transaction takes no later decision; the hold IS this seat's judgement, recorded now (never re-asked per poll).
       return final ? this.closeHeldFinal(tx, key, held, final, final.chainStatus) : held;
+    }
+
+    // VR T-408: before a bound decision is used up. The node that says which verifiers the account has did not answer, and the approval hangs on it: not a
+    // verdict, so nothing is signed and it is asked again.
+    const wait = decision.decision === 'approve' && !final ? this.kernelControl.wait(tx.rawTransaction, look) : undefined;
+    if (wait) {
+      logger.warn({ tx: ref.txHash, err: wait.reason }, `${wait.error}: withholding the approve vote and will retry`);
+      return store.update(key, { status: 'awaiting_policy', lastError: `${wait.error}: ${wait.reason}` });
     }
 
     // G-64: the engine has decided; the hold (if there was one) ends here and is kept as history.
@@ -1031,8 +1049,12 @@ export class Orchestrator {
     // after the transaction died must not become a late signature (0031).
     // VR C06-A8: and an order this signer does not understand is never approved (a reject still is: it can only end the transaction).
     // VR C11 WP2: and a kernel intent whose transaction was not in the question is not approved: nobody can have been shown what it does.
-    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? unshownKernelRefusal(policyReq, tx.rawTransaction);
+    const lateApprove = this.deadlineRefusal(tx) ?? this.legDeadlineRefusal(tx) ?? legOrderRefusal(tx.rawTransaction) ?? unshownKernelRefusal(policyReq, tx.rawTransaction)
+      // VR T-408: and a change of control that would lock the account at the next update of Accumulate is not approved.
+      ?? this.kernelControl.refusal(tx.rawTransaction, look);
     if (lateApprove) return this.refuseDeadline(tx, lateApprove, decision, bindingInfo);
+    const notice = this.kernelControl.notice(tx.rawTransaction, look);
+    if (notice) logger.warn({ tx: ref.txHash }, notice);
 
     // G-69: a human-only seat holds no key. Every check above (pause, binding, SR4 ceiling, G-65 key-page guard, signature data,
     // deadline) has run exactly as for a keyed seat; the approve signature is a person's to make.
@@ -1155,7 +1177,7 @@ export class Orchestrator {
   }
 
   /** The question about `tx` as this version asks it, with the display and its digest made from the transaction that was read. */
-  private policyRequestOf(tx: ResolvedTx, ref: PendingRef, kind: AttachmentKind | undefined): PolicyRequest {
+  private policyRequestOf(tx: ResolvedTx, ref: PendingRef, kind: AttachmentKind | undefined, kernelNow?: PolicyRequest['kernelNow']): PolicyRequest {
     // DAX-4S: a seat that requires binding tells the decision service the exact request the signer will bind (the ten members of the
     // core's request hash, the validator operation id among them, plus `legCount` and the intent's `grantRef`), so a service with no
     // chain access can build the same hash. A several-leg intent carries its `binding` too (`legCount` above 1): the decision service
@@ -1210,6 +1232,7 @@ export class Orchestrator {
       // DAX7C-F1: what actually executes, as a SIBLING of `binding` (never inside it), so a decision service can decode it instead of reading our
       // prose. Only for ONE mapped leg, already authenticated against the commitment; omitted (never null) otherwise.
       ...(presentedBinding?.ok && presentedBinding.value.execution !== null ? { execution: presentedBinding.value.execution } : {}),
+      ...(kernelNow ? { kernelNow } : {}),
       // Policy TTL for THIS request. Not the on-chain deadline, which is `header.expiresAt`.
       expiresAt: new Date(this.now() + this.opt.policyTtlSeconds * 1000).toISOString(),
     }, { labels: this.d.displayLabels }, tx.rawTransaction), tx.rawTransaction);

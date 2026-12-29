@@ -5,6 +5,9 @@
  * Every key here is generated inside the test by WebCrypto as NON-EXTRACTABLE and lives only in memory; no key
  * material is committed. Every party, page and credential string is FICTIONAL.
  */
+import { keccak256 } from '../src/core/calldata-keccak.js';
+import { KernelControlCheck, readKernelReleaseList } from '../src/kernel-control.js';
+import { kernelControlOfToday } from './support/kernel-list.js';
 import { nodeVotes } from './support/node-votes.js';
 import { MAGIC, kernelTx, payPayload, writeOf } from './support/kernel-entry.js';
 import { hashOf } from './support/honest-tx.js';
@@ -241,6 +244,7 @@ beforeEach(async () => {
   store = new MemoryStore();
   await store.savePolicyRequest(withDisplay({ requestId: 'r1', txHash: TX, account: PRINCIPAL, actionSummary: 'FICTIONAL payment', expiresAt: '2026-09-20T00:00:00Z', bodyType: 'writeData' }));
   intake = createOfficerIntake({
+    kernelControl: kernelControlOfToday(),
     humanPages: [HARBOR_P1, TREASURY_P1, ISSUANCE_P1, BOARD_P1], chain, readPage: chain.readPage,
     getPolicyRequest: (h) => store.getPolicyRequest(h), saveAwaiting: (pr) => store.savePolicyRequest(pr), landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
     onLanded: async (r) => { await advanceAwaitingHuman({ store, getTxSignatures: (h, p) => chain.getTxSignatures(h), getAuthoritySignatures: (h) => chain.getAuthoritySignatures(h), readPage: chain.readPage }, r.txHash, r.authority); },
@@ -1561,6 +1565,15 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
       expect(chain.submitted.map((s: any) => s.signatures[0].vote)).toEqual(['reject']);
     });
   }
+  it('T-426, T-431: what gives an account to a contract off the list, or to a verifier nobody signs for, is refused at this door too', async () => {
+    const op = (kind: number, b: string): string => kind.toString(16).padStart(64, '0') + b.repeat(20).padStart(64, '0') + 'd2'.repeat(32);
+    const give = (kind: number, b: string) => kernelTx([{ kind: 2, notAfter: nowS() + 3600, payload: (0x40).toString(16).padStart(64, '0') + '01'.repeat(32) + (1).toString(16).padStart(64, '0') + op(kind, b) }]);
+    for (const [kind, b, code] of [[1, '99', 'kernel_verifier_not_released'], [3, '99', 'kernel_helper_not_released'], [1, 'f1', 'kernel_verifier_nobody_signs']] as const) {
+      await put(give(kind, b));
+      const r = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+      expect({ status: r.status, error: r.json.error }, code).toEqual({ status: 409, error: code });
+    }
+  });
   // By the time the signature comes back, a kernel intent can only have grown late: the same transaction, a later clock. (Another body under the
   // hash is another transaction: the hash check refuses it, as the last test here and the T-10 block show.)
   for (const [name, legs] of [
@@ -1577,6 +1590,19 @@ describe('C01-A9: officer intake never submits an APPROVE on a late or undecodab
       expect(chain.submitted).toHaveLength(0);
     }, 15_000);
   }
+  it('T-408: a change of control that would lock the account by the time the signature comes back: nothing is submitted', async () => {
+    await put(kernelTx([{ kind: 2, notAfter: nowS() + 3600 }]));
+    const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect(prep.status).toBe(200);
+    const later = vi.spyOn(KernelControlCheck.prototype, 'refusal').mockReturnValue({ lastError: 'kernel_update_coming', reason: 'the account changed meanwhile', evidence: {} });
+    try {
+      const r = await intake(prep);
+      expect({ status: r.status, error: r.json.error }).toEqual({ status: 409, error: 'kernel_update_coming' });
+      expect(chain.submitted).toHaveLength(0);
+    } finally { later.mockRestore(); }
+    const again = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
+    expect((await intake(again)).json).toMatchObject({ status: 'landed' });
+  });
   it('undecodable by the time the signature comes back (another body under the hash): nothing is submitted', async () => {
     await put(kernelTx([{ notAfter: nowS() + 3600 }]));
     const prep = await prepare(alice, { ref: TX, page: HARBOR_P1, vote: 'approve' });
@@ -1788,9 +1814,10 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
     return { tx, hash: hashOf(tx) };
   };
   /** what a signer without a policy engine runs: it decodes what it reads */
-  async function boot(stored: PolicyRequest | undefined) {
+  async function boot(stored: PolicyRequest | undefined, kernelControl?: KernelControlCheck) {
     const registry = new DecoderRegistry([sendTokensDecoder]);
     const it = createOfficerIntake({
+      ...(kernelControl ? { kernelControl } : {}),
       humanPages: [HARBOR_P1], chain, readPage: chain.readPage, getPolicyRequest: async () => stored, decode: (b, principal) => registry.decode(b as TxBody, { principal }),
       landedTimeoutMs: 150, pollIntervalMs: 10, logger: silent,
     });
@@ -1833,6 +1860,37 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
       expect((await o.prep(hash, 'reject')).status).toBe(200);
       srv!.close();
     }
+  });
+  it('T-408: a change of control that would lock the account at the next update is not prepared for an approval, by name; a reject is', async () => {
+    const [old, pays, controls, kernel] = ['d4', 'a1', 'c1', '1a'].map((n) => '0x' + n.repeat(20)) as [string, string, string, string];
+    const row5 = (address: string, role: string) => ({ address, codeHash: '0x' + '01'.repeat(32), name: role, role, anchor: '0x' + 'e1'.repeat(20), partition: 'BVN1' });
+    const list = readKernelReleaseList({ kernelCreationHash: '0x' + 'aa'.repeat(32), chains: { 11155111: { verifiers: [row5(pays, 'payments'), row5(controls, 'control'), { address: old, codeHash: '0x' + '02'.repeat(32), name: 'A4', partition: 'BVN1' }] } } });
+    const w = (x: number | string): string => (typeof x === 'number' ? x.toString(16) : x.slice(2)).padStart(64, '0');
+    const back = kernelTx([{ ...open, kernel, kind: 2, payload: w(0x40) + '01'.repeat(32) + w(2) + [pays, controls].map((a) => w(2) + w(a) + w(0)).join('') }]).body;
+    let has: string[] | null = [old, pays, controls];
+    let epoch = '0x' + '00'.repeat(32);
+    const rpc = async (method: string, params: unknown) => { if (has === null) throw new Error('no answer'); if (method === 'eth_call' && (params as [{ data: string }])[0].data === '0x' + Buffer.from(keccak256(Buffer.from('epoch()'))).toString('hex').slice(0, 8)) return epoch; return method === 'eth_chainId' ? '0xaa36a7' : '0x' + [0, 1, 2, 3].map((i) => w(has![i] ?? 0)).join('') + '00'.repeat(128); };
+    const { hash } = put(back);
+    for (const [rpcs, world, want] of [
+      [new Map([[11155111n, rpc]]), has, [409, 'kernel_update_coming']], [undefined, has, [409, 'kernel_update_coming_unknown']], [new Map([[11155111n, rpc]]), null, [503, 'kernel_verifiers_unreadable']],
+      [new Map([[11155111n, rpc]]), [pays, controls, pays.replace('a1', 'a2'), old], [409, 'kernel_update_coming']],
+    ] as const) {
+      has = world as string[] | null;
+      const o = await boot(undefined, new KernelControlCheck({ list, ...(rpcs ? { rpcs } : {}) }));
+      const r = await o.prep(hash, 'approve');
+      expect([r.status, r.json.error]).toEqual(want);
+      expect((await o.prep(hash, 'reject')).status).toBe(200);
+      srv!.close();
+    }
+    has = [old, pays, controls]; epoch = '0x' + '11'.repeat(32);
+    const ahead = await boot(undefined, new KernelControlCheck({ list, rpcs: new Map([[11155111n, rpc]]) }));
+    expect((await ahead.prep(hash, 'approve')).json.reason).toMatch(/if it has run, this one can never be approved, and a new one has to be made$/);
+    expect([(await ahead.prep(hash, 'approve')).json.error, (await ahead.prep(hash, 'reject')).status]).toEqual(['kernel_epoch_differs', 200]);
+    srv!.close();
+    const o = await boot(undefined);
+    expect((await o.prep(hash, 'approve')).json.error).toBe('kernel_release_list_missing');
+    srv!.close();
+    expect((await (await boot(undefined, kernelControlOfToday())).prep(hash, 'approve')).status).toBe(200);
   });
   it('near miss: a kernel intent that fits, and another data write of that size, are prepared', async () => {
     const o = await boot(undefined);

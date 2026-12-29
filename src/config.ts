@@ -9,6 +9,7 @@ import { isIdentity } from './core/decision-identity.js';
 import { isAccUrl, isAdiUrl, isUnderAdi } from './core/grant-profile.js';
 import { derivedSeat, isSeat } from './binding/seats.js';
 import type { PricedCall } from './binding/kernel-amounts.js';
+import { readKernelReleaseList } from './kernel-control.js';
 
 /** Event names as a zod enum source — derived from the one list in notify.ts so the two cannot drift. */
 const NOTIFY_EVENT_NAMES = NOTIFY_EVENTS as [string, ...string[]] as unknown as readonly [
@@ -448,6 +449,7 @@ const Schema = z.object({
     evm: z.array(z.object({
       chain_id: z.number().int().positive(),
       rpc_url: z.string(),              // http(s) URL or `env:NAME` (provider URLs often embed a key)
+      second_rpc_url: z.string().optional(), // the same; asked only when the first does not answer for this chain
     }).strict()).default([]),
     timeout_ms: z.number().int().positive().default(15_000),
   }).strict().default({ enabled: false })),
@@ -464,6 +466,12 @@ const Schema = z.object({
       asset: z.object({ symbol: z.string().min(1), decimals: z.number().int().min(0).max(36) }).strict().optional(),
     }).strict()).default([]),
     labels: z.record(z.string()).default({}),
+  }).strict().default({})),
+  // VR T-408: the released verifiers of kernel accounts, in the form of the CERTEN SDK's release list. Without it no change of the verifiers of a kernel
+  // account is approved (`kernel_release_list_missing`). Which verifiers an account has now is asked at the node of its chain in `relay.evm`.
+  kernel: section(z.object({
+    release_list_file: z.string().optional(),            // JSON; relative to the config file
+    release_list: z.record(z.unknown()).optional(),      // the same, inline
   }).strict().default({})),
   admin: section(z.object({
     api_key: z.string().optional(),
@@ -522,7 +530,7 @@ export type Config = Omit<ParsedConfig, 'policy'> & { policy: NonNullable<Parsed
 /** Keys whose values are credentials (or may embed one) and never enter the config version. */
 const SECRET_KEYS = new Set([
   'token', 'api_key', 'hmac_secret', 'seed_hex', 'private_key_der_hex', 'auth_token', 'account_sid',
-  'webhook_url', 'governance_admin_key', 'rpc_url', 'key', 'password', 'secret', 'pin', 'access_token',
+  'webhook_url', 'governance_admin_key', 'rpc_url', 'second_rpc_url', 'key', 'password', 'secret', 'pin', 'access_token',
 ]);
 
 /** Canonical JSON: sorted object keys, no whitespace, `undefined` members dropped. */
@@ -788,6 +796,7 @@ export function loadConfig(path: string): Config {
   if (!parsed.policy && !intakeOnly) throw new Error('config: policy is required (policy.url) — only an intake-only signer runs without a policy engine');
   const cfg = parsed as Config;
   loadAbis(cfg, dirname(resolvePath(path)));
+  loadKernelReleaseList(cfg, dirname(resolvePath(path)));
   // Computed over the parsed config BEFORE any `env:` ref is resolved (so no secret value can reach the
   // hash), with ABI files inlined so a changed ABI is a changed version.
   cfg.configVersion = computeConfigVersion(cfg);
@@ -910,6 +919,7 @@ export function loadConfig(path: string): Config {
   if (cfg.admin.governance_admin_key) cfg.admin.governance_admin_key = resolveSecret(cfg.admin.governance_admin_key);
   for (const c of cfg.admin.relay_clients ?? []) c.key = resolveSecret(c.key) ?? '';
   validateRelay(cfg);
+  if (!cfg.relay.enabled && (cfg.admin.relay_clients?.length || cfg.kernel.release_list_file !== undefined || cfg.kernel.release_list !== undefined)) validateRelayEvm(cfg);
   validateRelayClients(cfg);
   return cfg;
 }
@@ -933,6 +943,19 @@ export function loadAbis(cfg: Pick<Config, 'decoders'>, baseDir: string): void {
       if (!Array.isArray(list)) throw new Error(`config: decoders.evm_abi ${e.name}: abi_file must hold a JSON ABI array or an artifact with \`abi\``);
       e.abi = list as Array<Record<string, unknown>>;
     }
+  }
+}
+
+/** Inline `kernel.release_list_file` as `release_list`. A list that cannot be read, or is not one, refuses the boot. Exported for tests. */
+export function loadKernelReleaseList(cfg: Pick<Config, 'kernel'>, baseDir: string): void {
+  const { release_list_file: file, release_list: inline } = cfg.kernel;
+  if (file !== undefined && inline !== undefined) throw new Error('config: kernel: set at most one of release_list_file or release_list');
+  if (file !== undefined) {
+    try { cfg.kernel.release_list = JSON.parse(readFileSync(resolvePath(baseDir, file), 'utf8')) as Record<string, unknown>; }
+    catch (err) { throw new Error(`config: kernel.release_list_file: cannot read ${file} (${(err as Error).message})`); }
+  }
+  if (cfg.kernel.release_list !== undefined) {
+    try { readKernelReleaseList(cfg.kernel.release_list); } catch (err) { throw new Error(`config: kernel.release_list: ${(err as Error).message}`); }
   }
 }
 
@@ -985,8 +1008,13 @@ export function validateRelay(cfg: { relay: Config['relay']; admin: { api_key?: 
     r.gateway.api_key = resolveSecret(r.gateway.api_key) ?? '';
     if (!r.gateway.api_key) throw new Error('config: relay.gateway.api_key resolved to nothing — check the env: ref, or remove relay.gateway');
   }
+  validateRelayEvm(cfg);
+}
+
+/** Resolve and check the nodes of `relay.evm`. The routes of the decision services and the check of a change of control read them with the relay off too. Exported for tests. */
+export function validateRelayEvm(cfg: { relay: Pick<Config['relay'], 'evm'> }): void {
   const seen = new Set<number>();
-  for (const c of r.evm) {
+  for (const c of cfg.relay.evm) {
     if (seen.has(c.chain_id)) throw new Error(`config: relay.evm lists chain_id ${c.chain_id} twice`);
     seen.add(c.chain_id);
     c.rpc_url = resolveSecret(c.rpc_url) ?? '';
@@ -994,6 +1022,11 @@ export function validateRelay(cfg: { relay: Config['relay']; admin: { api_key?: 
     try { ok = /^https?:$/.test(new URL(c.rpc_url).protocol); } catch { ok = false; }
     // Never echo the URL: a provider RPC URL usually carries its key.
     if (!ok) throw new Error(`config: relay.evm chain_id ${c.chain_id}: rpc_url must resolve to an http(s) URL`);
+    if (c.second_rpc_url === undefined) continue;
+    c.second_rpc_url = resolveSecret(c.second_rpc_url) ?? '';
+    try { ok = /^https?:$/.test(new URL(c.second_rpc_url).protocol); } catch { ok = false; }
+    if (!ok) throw new Error(`config: relay.evm chain_id ${c.chain_id}: second_rpc_url must resolve to an http(s) URL`);
+    if (c.second_rpc_url === c.rpc_url) throw new Error(`config: relay.evm chain_id ${c.chain_id}: second_rpc_url must be another address than rpc_url`);
   }
 }
 

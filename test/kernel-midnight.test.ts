@@ -5,6 +5,7 @@ import { kernelDisplay } from '../src/binding/kernel-display.js';
 import { readMidnightPayload } from '../src/binding/kernel-midnight.js';
 import { decodeKernelMidnightPayload, encodeKernelMidnightPayload, midnightKernelWord, midnightRecordId, type KernelMidnightPayload } from './support/console/kernel/kernel/sdk/kernel/midnight.js';
 import { decide } from './support/decision-rig.js';
+import { ADDED_RECORD } from './support/kernel-list.js';
 import { NOW_S, kernelTx } from './support/kernel-entry.js';
 
 const h = (b: string): `0x${string}` => `0x${b.repeat(32)}`;
@@ -12,7 +13,7 @@ const CHAIN = 6436001n;
 const A = h('b7');
 const kernel = midnightKernelWord(A);
 const pay = (shielded: boolean, token = h('c2'), amount = 7n): KernelMidnightPayload => ({ address: A, kind: 1, payment: { kind: shielded ? 'shielded' : 'unshielded', token, amount, recipient: h(shielded ? '00' : 'c1'), coinKey: h(shielded ? 'c3' : '00'), encKey: h(shielded ? 'c4' : '00') } });
-const added = { keys: Array.from({ length: 8 }, () => ({ x: 0n, y: 1n })), powers: [3, 0, 0, 0, 0, 0, 0, 0], threshold: 2 };
+const added = ADDED_RECORD;
 const control = (withRecord: boolean): KernelMidnightPayload => ({ address: A, kind: 2, salt: h('5a'), ops: [...(withRecord ? [{ op: 'add' as const, id: midnightRecordId(CHAIN, added) }] : []), { op: 'remove', id: h('d1') }], ...(withRecord ? { added } : {}) });
 const FORMS: Array<[string, KernelMidnightPayload]> = [['unshielded', pay(false)], ['shielded', pay(true)], ['a removal', control(false)], ['an exchange of records', control(true)]];
 const hexOf = (p: KernelMidnightPayload): string => Buffer.from(encodeKernelMidnightPayload(p, CHAIN)).toString('hex');

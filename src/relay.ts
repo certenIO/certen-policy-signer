@@ -21,6 +21,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeTxRecord, isDefinitiveNotFound } from './accumulate/raw-client.js';
 import { Logger } from './logger.js';
+import { nodeOf, type EvmNode } from './evm-node.js';
 
 export const RELAY_PREFIX = '/v1/relay';
 
@@ -45,7 +46,7 @@ export interface RelayDeps {
   /** Accumulate v3 `query` (RawAccumulateClient.query). The only Accumulate call the relay can make. */
   query: (scope: string, query?: unknown) => Promise<any>;
   gateway?: { url: string; apiKey: string };
-  evm: Array<{ chainId: number; rpcUrl: string }>;
+  evm: EvmNode[];
   timeoutMs?: number;
   logger: Logger;
   /** Test seam; defaults to the global fetch. */
@@ -90,7 +91,10 @@ export function readCapped(req: http.IncomingMessage, cap: number): Promise<stri
 
 /** The gateway sends no larger evidence file. */
 const MAX_EVIDENCE_FILE = 64 * 1024 * 1024;
-const EVIDENCE_TIMEOUT_MS = 120_000;
+/** Each step of an evidence file has its own end: the gateway's answer, the reader who takes it, and the wait of the next one for both. */
+const EVIDENCE_TIMEOUT_MS = 45_000;
+const EVIDENCE_READER_MS = 45_000;
+const EVIDENCE_WAIT_MS = 60_000;
 /** One evidence file of a kernel payment, by the SHA-256 of its bytes. */
 const EVIDENCE_FILE = /^\/v1\/relay\/gateway\/transaction\/([^/]+)\/evidence\/([^/]+)$/;
 
@@ -165,12 +169,51 @@ export function makeUpstream(d: UpstreamDeps): Upstream {
   };
 }
 
+/**
+ * One evidence file of a payment from the gateway, sent on as the bytes that came, and only when they hash to the name that was asked for. Shared by the hub
+ * relay and the decision-service relay. One file at a time, until its last byte has left or its reader has gone: a file can be large, and two together would be twice
+ * that in the memory of a seat's signer. A gateway or a reader that hangs is given up, and who has waited too long is told so, before anything is loaded for them.
+ */
+export function makeEvidenceFiles(d: UpstreamDeps & { gateway?: { url: string; apiKey: string }; evidenceMs?: { gateway: number; reader: number; wait: number }; maxFile?: number }): (res: http.ServerResponse, id: string, sha: string) => Promise<void> {
+  const ms = d.evidenceMs ?? { gateway: EVIDENCE_TIMEOUT_MS, reader: EVIDENCE_READER_MS, wait: EVIDENCE_WAIT_MS };
+  const fileOf = makeUpstreamBytes({ ...d, timeoutMs: ms.gateway, gatewayApiKey: d.gateway?.apiKey });
+  let last: Promise<unknown> = Promise.resolve();
+  const one = async (res: http.ServerResponse, gateway: { url: string; apiKey: string }, id: string, sha: string): Promise<void> => {
+    const file = await fileOf(`${gateway.url.replace(/\/+$/, '')}/v1/transaction/${id.toLowerCase()}/evidence/${sha}`, { method: 'GET', headers: { 'x-api-key': gateway.apiKey } }, d.maxFile ?? MAX_EVIDENCE_FILE);
+    if ('error' in file) return send(res, 502, { error: file.error });
+    if (file.status !== 200) return send(res, file.status, { error: 'the gateway did not send the evidence file' });
+    if (createHash('sha256').update(file.bytes).digest('hex') !== sha) return send(res, 502, { error: 'the evidence file does not hash to its name' });
+    res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    await new Promise<void>((done) => {
+      if (res.destroyed) return done();
+      const slow = setTimeout(() => { d.logger.warn({}, 'relay: an evidence file was not taken in time'); res.destroy(); done(); }, ms.reader);
+      res.once('close', () => { clearTimeout(slow); done(); });
+      res.end(file.bytes);
+    });
+  };
+  return async (res, id, sha) => {
+    if (!UUID.test(id)) return send(res, 400, { error: 'id must be a UUID' });
+    if (!/^[0-9a-f]{64}$/.test(sha)) return send(res, 400, { error: 'an evidence file is named by its SHA-256, 64 lowercase hex characters' });
+    const gateway = d.gateway;
+    if (!gateway) return send(res, 503, { error: 'relay gateway not configured' });
+    let waits = true;
+    const late = setTimeout(() => { waits = false; send(res, 503, { error: 'another evidence file is being sent; ask again' }); }, ms.wait);
+    const mine = last.then(() => {
+      clearTimeout(late);
+      // answered already, or the asker has gone: nothing is loaded for nobody
+      return waits && !res.destroyed ? one(res, gateway, id, sha) : undefined;
+    });
+    last = mine.catch(() => undefined);
+    return mine;
+  };
+}
+
 export function createRelayHandler(d: RelayDeps): RelayHandler {
   if (!d.token) throw new Error('relay: refusing to start without a token');
-  const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
+  const chains = new Map(d.evm.map((c) => [c.chainId, c]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
 
-  const fileOf = makeUpstreamBytes({ fetchImpl: d.fetchImpl, timeoutMs: EVIDENCE_TIMEOUT_MS, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
+  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway });
 
   return async (req, res, url) => {
     const path = url.pathname;
@@ -205,19 +248,7 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
     if (path.startsWith(`${RELAY_PREFIX}/gateway/`)) {
       if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
       const ef = EVIDENCE_FILE.exec(path);
-      if (ef) {
-        const [, id, sha] = ef as unknown as [string, string, string];
-        if (!UUID.test(id)) return send(res, 400, { error: 'id must be a UUID' });
-        if (!/^[0-9a-f]{64}$/.test(sha)) return send(res, 400, { error: 'an evidence file is named by its SHA-256, 64 lowercase hex characters' });
-        if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
-        const file = await fileOf(`${d.gateway.url.replace(/\/+$/, '')}/v1/transaction/${id.toLowerCase()}/evidence/${sha}`, { method: 'GET', headers: { 'x-api-key': d.gateway.apiKey } }, MAX_EVIDENCE_FILE);
-        if ('error' in file) return send(res, 502, { error: file.error });
-        if (file.status !== 200) return send(res, file.status, { error: 'the gateway did not send the evidence file' });
-        if (createHash('sha256').update(file.bytes).digest('hex') !== sha) return send(res, 502, { error: 'the evidence file does not hash to its name' });
-        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': file.bytes.length, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
-        res.end(file.bytes);
-        return;
-      }
+      if (ef) return evidenceFile(res, ef[1]!, ef[2]!);
       let target: string | undefined;
       let bad: string | undefined;
       for (const r of GATEWAY_ROUTES) {
@@ -247,8 +278,8 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
     if (em) {
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(em[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(em[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(em[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       if (Number(req.headers['content-length'] ?? 0) > MAX_RPC_BODY) return send(res, 413, { error: 'body too large' });
       const raw = await readCapped(req, MAX_RPC_BODY);
       if (raw === null) return send(res, 413, { error: 'body too large' });
@@ -257,7 +288,7 @@ export function createRelayHandler(d: RelayDeps): RelayHandler {
       catch { return send(res, 400, { jsonrpc: '2.0', id: null, error: { code: -32700, message: 'parse error' } }); }
       const checked = checkRpc(parsed);
       if ('reject' in checked) return send(res, 200, checked.reject);
-      const out = await upstream(rpcUrl, {
+      const out = await upstream(await nodeOf(node, upstream), {
         method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(checked.forward),
       });
       if ('error' in out) return send(res, 502, { error: out.error });

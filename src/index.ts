@@ -36,7 +36,9 @@ import { createCertenIntentDecoder } from './decode/decoders/certen-intent.js';
 import { buildSelectorTable } from './decode/abi.js';
 import { buildOfficerIntake, startIntakeOnly } from './intake-only.js';
 import { buildUnpinnedReadOnly, isUnpinnedReadOnly } from './unpinned.js';
+import { buildKernelControl } from './kernel-control.js';
 import { awaitingGovernanceRequest } from './display.js';
+import { evmNodes } from './evm-node.js';
 
 /** Host of an endpoint URL, for the startup log when `wallet.network` carries no label. */
 function hostOf(endpoint: string): string {
@@ -77,7 +79,7 @@ async function main() {
       token: cfg.relay.token!,
       query: (scope, q) => reader.query(scope, q),
       gateway: cfg.relay.gateway ? { url: cfg.relay.gateway.url, apiKey: cfg.relay.gateway.api_key } : undefined,
-      evm: cfg.relay.evm.map((c) => ({ chainId: c.chain_id, rpcUrl: c.rpc_url })),
+      evm: evmNodes(cfg.relay.evm),
       timeoutMs: cfg.relay.timeout_ms,
       logger,
     });
@@ -353,6 +355,7 @@ async function main() {
   const orchestrator = new Orchestrator({
     accumulate, keyring, policy, store, resolver, logger, votes,
     notifier, orgId: cfg.wallet.org_id, scopeRules, configVersion: cfg.configVersion, displayLabels: cfg.decoders.labels, pins,
+    kernelControl: buildKernelControl(cfg, logger),
     // G-65: an updateKeyPage is approved only after its operations are checked against the page as it reads now.
     readPage: (page) => readPage(accumulate, page),
     humanOnlyPages: humanScopes.map((s) => s.page),
@@ -461,7 +464,7 @@ async function main() {
       token: cfg.relay.token!,
       query: (scope, q) => (accumulate as RawAccumulateClient).query(scope, q),
       gateway: cfg.relay.gateway ? { url: cfg.relay.gateway.url, apiKey: cfg.relay.gateway.api_key } : undefined,
-      evm: cfg.relay.evm.map((c) => ({ chainId: c.chain_id, rpcUrl: c.rpc_url })),
+      evm: evmNodes(cfg.relay.evm),
       timeoutMs: cfg.relay.timeout_ms,
       logger,
     });
@@ -492,7 +495,7 @@ async function main() {
       reservedKeys: [cfg.admin.api_key, cfg.admin.governance_admin_key, cfg.relay.token],
       query: (scope, q) => accumulate.query(scope, q),
       gateway: gw,
-      evm: cfg.relay.evm.map((c) => ({ chainId: c.chain_id, rpcUrl: c.rpc_url })),
+      evm: evmNodes(cfg.relay.evm),
       getPolicyRequest: (h) => store.getPolicyRequest(h),
       governanceKey: cfg.admin.governance_admin_key,
       ...(readCache ? { chainReader: () => readCache.evaluation() } : {}),

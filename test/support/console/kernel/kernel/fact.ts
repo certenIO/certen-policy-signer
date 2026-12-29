@@ -11,6 +11,7 @@ import { readCalldata } from '../core/calldata.js';
 import { findToken, type TokenRegistry } from '../core/calldata-registry.js';
 import type { KernelCallFact, KernelFact, KernelMove } from '../policy/kernel-fact.js';
 import { decodedOf } from './decoded.js';
+import { plainText } from './plain-text.js';
 import { isFlaggedCall, tokenCallOf } from './token-call.js';
 import type { KernelReading, KernelRefusal } from './read.js';
 import { chainInfo } from './sdk/chains.js';
@@ -50,8 +51,9 @@ export function kernelFactOf(reading: KernelReading, refusal: KernelRefusal | nu
   if (reading.state === 'none') return { status: 'none' };
   if (reading.state === 'unreadable') return { status: 'unchecked' };
   const { legs, kind } = reading.intent;
+  const approvers = reading.approvers.map(plainText);
   const networks = legs.map((l) => String(l.chainId));
   const deadlines = legs.map((l) => String(l.notAfter));
-  if (kind === 'control') return { status: 'control', networks, deadlines };
-  return { status: 'payment', networks, deadlines, calls: legs.flatMap((l, i) => legFacts(l, i, registry)), decoded: decodedOf(legs, registry, anchors) };
+  if (kind === 'control') return { status: 'control', networks, deadlines, approvers };
+  return { status: 'payment', networks, deadlines, approvers, calls: legs.flatMap((l, i) => legFacts(l, i, registry)), decoded: decodedOf(legs, registry, anchors) };
 }

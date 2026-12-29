@@ -4,13 +4,16 @@
  * Every credential below is a throwaway test string, not a secret; every party is FICTIONAL.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pino from 'pino';
 import { loadConfig, computeConfigVersion, pricedCallsOf } from '../src/config.js';
-import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps } from '../src/relay-clients.js';
+import { createRelayClientsHandler, EVIDENCE_LIST_MAX_BYTES, RelayClientsDeps, SEAT_EVIDENCE_FILE_MAX_BYTES } from '../src/relay-clients.js';
+import { makeEvidenceFiles } from '../src/relay.js';
 import { KERNEL_EXECUTED_TOPIC, LEAF_CONSUMED_TOPIC } from '../src/binding/evm-execution.js';
 import { createServer } from '../src/server.js';
 import type { KeyPageOp, KeyPageResult } from '../src/ops/keypage.js';
@@ -59,6 +62,17 @@ beforeAll(() => {
   write('abi/FDBUSD.json', JSON.stringify([{ type: 'function', name: 'transferWithReference', inputs: [{ name: 'to', type: 'address' }, { name: 'amount', type: 'uint256' }, { name: 'paymentRef', type: 'bytes32' }] }]));
 });
 afterAll(() => { for (const [k, v] of Object.entries(saved)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; } });
+
+describe('the nodes of a decision service, with the hub relay off (VR C11)', () => {
+  const relay = (rpc: string) => baseYaml(`relay:\n  enabled: false\n  evm: [{ chain_id: 84532, rpc_url: "${rpc}" }]\n`);
+  it('an env: address is resolved, not sent out as its name', () => {
+    process.env.P6_TEST_RPC = 'http://127.0.0.1:9/key';
+    try { expect(loadConfig(write('rpc.yaml', relay('env:P6_TEST_RPC'))).relay.evm[0]!.rpc_url).toBe('http://127.0.0.1:9/key'); } finally { delete process.env.P6_TEST_RPC; }
+  });
+  it('one that is not set refuses the boot', () => {
+    expect(() => loadConfig(write('rpc2.yaml', relay('env:P6_TEST_RPC_UNSET')))).toThrow(/relay.evm chain_id 84532: rpc_url/);
+  });
+});
 
 describe('configVersion (6.3)', () => {
   it('is sha256: + 64 hex, stable across loads, and inlines the ABI file', () => {
@@ -314,6 +328,95 @@ describe('relay clients: routes', () => {
       gwSays = { status: 200, body: file };
       const r = await fetch(`http://127.0.0.1:${port}/relay${paths[1]}`, { headers: C });
       expect(await r.text()).toBe(file);
+    });
+  });
+
+  // VR T-393: the file that proves an EVM leg, for the Console's evidence bundle
+  describe('GET /relay/transaction/:id/evidence/:sha256/file', () => {
+    const body = JSON.stringify({ format: 'x', pad: 'a'.repeat(EVIDENCE_LIST_MAX_BYTES) }) + '\n';
+    const sha = createHash('sha256').update(body).digest('hex');
+    const at = `/relay/transaction/${UUIDV}/evidence/${sha}/file`;
+    afterEach(() => { gwSays = undefined; });
+    it('sends the bytes that hash to the name, larger than the limit of the list, and nothing else', async () => {
+      gwSays = { status: 200, body };
+      const two = await Promise.all([1, 2].map(() => fetch(`http://127.0.0.1:${port}${at}`, { headers: C })));
+      for (const r of two) expect([r.status, r.headers.get('content-type'), await r.text()]).toEqual([200, 'application/octet-stream', body]);
+      expect(gwHeaders['x-api-key']).toBe(GW_KEY);
+      gwSays = { status: 200, body: `${body} ` };
+      expect((await call(port, 'GET', at, C)).status).toBe(502);
+      gwSays = { status: 404, body: '{"code":"KERNEL_EVIDENCE_NOT_FOUND"}' };
+      expect((await call(port, 'GET', at, C)).status).toBe(404);
+    });
+    it('needs the client scope proof and GET, and asks nobody for a bad name', async () => {
+      expect((await call(port, 'GET', at, T)).status).toBe(403);
+      expect((await call(port, 'POST', at, C)).status).toBe(405);
+      for (const p of [at.replace(sha, sha.toUpperCase()), at.replace(sha, 'abc'), at.replace(UUIDV, 'nope')]) expect((await call(port, 'GET', p, C)).status, p).toBe(400);
+      expect(upstreamCalls).toEqual([]);
+    });
+  });
+
+  describe('one evidence file at a time (makeEvidenceFiles)', () => {
+    const big = Buffer.alloc(25 * 1024 * 1024, 7);
+    const sha = createHash('sha256').update(big).digest('hex');
+    /** `hang`: the gateway never answers. Counts how often it was asked. */
+    async function serve(ms: { gateway: number; reader: number; wait: number }, hang = false, maxFile?: number) {
+      const asked: number[] = [];
+      const fetchImpl = (async (_u: string, init: RequestInit) => {
+        asked.push(Date.now());
+        if (hang) return new Promise((_, no) => init.signal!.addEventListener('abort', () => no(new DOMException('late', 'TimeoutError'))));
+        return new Response(new Uint8Array(big), { status: 200 });
+      }) as unknown as typeof fetch;
+      const relay = makeEvidenceFiles({ fetchImpl, logger: silent, gateway: { url: 'http://gw', apiKey: 'k' }, evidenceMs: ms, ...(maxFile ? { maxFile } : {}) });
+      const s = http.createServer((_q, res) => { void relay(res, UUIDV, sha); });
+      await new Promise<void>((r) => s.listen(0, '127.0.0.1', r));
+      const url = `http://127.0.0.1:${(s.address() as { port: number }).port}`;
+      return { asked, url, relay, close: () => { s.closeAllConnections(); s.close(); } };
+    }
+    /** An answer whose bytes leave only when the reader takes them (`take`); a socket of this computer may swallow them all at once. */
+    class Answer extends EventEmitter {
+      status = 0; destroyed = false; ended = false;
+      writeHead(s: number) { this.status = s; return this; }
+      end() { this.ended = true; return this; }
+      take() { this.emit('close'); }
+      destroy() { this.destroyed = true; this.emit('close'); return this; }
+    }
+    const ask = (x: Awaited<ReturnType<typeof serve>>) => { const res = new Answer(); return { res, done: x.relay(res as unknown as http.ServerResponse, UUIDV, sha) }; };
+    const until = async (ok: () => boolean) => { for (let i = 0; i < 400 && !ok(); i++) await new Promise((r) => setTimeout(r, 10)); expect(ok()).toBe(true); };
+
+    it('the next file is asked for only when the last byte of this one has left', async () => {
+      const x = await serve({ gateway: 5_000, reader: 30_000, wait: 30_000 });
+      const [one, two] = [ask(x), ask(x)];
+      await until(() => one.res.ended);
+      await new Promise((r) => setTimeout(r, 150));
+      expect([x.asked.length, two.res.status]).toEqual([1, 0]);
+      one.res.take();
+      await until(() => two.res.ended);
+      two.res.take();
+      await Promise.all([one.done, two.done]);
+      expect([one.res.status, two.res.status, x.asked.length]).toEqual([200, 200, 2]);
+      x.close();
+    });
+    it('a reader that takes nothing is given up; who waited too long has 503, and nothing is loaded for them', async () => {
+      const x = await serve({ gateway: 5_000, reader: 700, wait: 150 });
+      const [one, two] = [ask(x), ask(x)];
+      await until(() => two.res.status !== 0);
+      expect([two.res.status, one.res.destroyed]).toEqual([503, false]);
+      await Promise.all([one.done, two.done]);
+      expect([one.res.destroyed, x.asked.length]).toEqual([true, 1]);
+      x.close();
+    });
+    it('a gateway that hangs is given up, and the next one is asked', async () => {
+      const x = await serve({ gateway: 300, reader: 1_000, wait: 5_000 }, true);
+      const t = Date.now();
+      expect((await Promise.all([1, 2].map(() => fetch(x.url)))).map((r) => r.status)).toEqual([502, 502]);
+      expect(x.asked).toHaveLength(2);
+      expect(Date.now() - t).toBeLessThan(4_000);
+      x.close();
+    });
+    it('a file over the limit of a seat is refused', async () => {
+      const x = await serve({ gateway: 5_000, reader: 1_000, wait: 1_000 }, false, SEAT_EVIDENCE_FILE_MAX_BYTES);
+      expect(await (await fetch(x.url)).json()).toEqual({ error: 'upstream response too large' });
+      x.close();
     });
   });
 

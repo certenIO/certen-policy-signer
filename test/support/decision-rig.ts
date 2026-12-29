@@ -2,6 +2,8 @@
  * VR C11 WP2: one pending transaction through the real orchestrator and a real HTTP policy client, for the tests that look at what a decision service receives.
  * Loopback only; the node is a mock that holds the transaction under its own hash; FICTIONAL accounts.
  */
+import type { KernelControlCheck } from '../../src/kernel-control.js';
+import { kernelControlOfToday } from './kernel-list.js';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import pino from 'pino';
@@ -20,6 +22,7 @@ import { NO_PAUSES } from './no-pauses.js';
 export const RIG_PAGE = 'acc://fic-seat.acme/book/1';
 
 export interface RigOptions {
+  kernelControl?: KernelControlCheck;
   decision?: Decision['decision']; policy?: PolicyClient; nowS?: number; options?: OrchestratorOptions; store?: Store; page?: string;
   /** the resolver's answer, changed: a resolver that lets something through which the real one stops */
   tamper?: (r: ResolveResult) => ResolveResult;
@@ -38,7 +41,7 @@ export async function decide(tx: RawTx, o: RigOptions = {}) {
   const real = new Resolver(acc);
   const resolver = o.tamper ? { resolve: async (ref: Parameters<Resolver['resolve']>[0]) => o.tamper!(await real.resolve(ref)) } as Resolver : real;
   const orch = new Orchestrator({
-    pauses: NO_PAUSES, accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7)), page), policy, store, resolver,
+    pauses: NO_PAUSES, kernelControl: o.kernelControl ?? kernelControlOfToday(), accumulate: acc, keyring: singleKeyring(new LocalSigner(new Uint8Array(32).fill(7)), page), policy, store, resolver,
     logger: pino({ level: 'trace' }, { write: (s: string) => { log.push(s); } }), now: () => (o.nowS ?? NOW_S) * 1000, ...(o.options ? { options: o.options } : {}),
   });
   const run = () => orch.handle({ txHash, signerUrl: page });

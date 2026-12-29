@@ -21,9 +21,11 @@ import { memoryPauseStore } from './binding/pause-store.js';
 import { buildRegistry, loadDecoderModules, DecoderRegistry } from './decode/registry.js';
 import { createCertenIntentDecoder } from './decode/decoders/certen-intent.js';
 import { buildSelectorTable } from './decode/abi.js';
+import { buildKernelControl } from './kernel-control.js';
 import type { Keyring } from './signer/keyring.js';
 import type { Orchestrator } from './orchestrator.js';
 import type { TxBody } from './decode/types.js';
+import { evmNodes } from './evm-node.js';
 
 export async function buildDecoders(cfg: Config, logger: Logger): Promise<DecoderRegistry> {
   const externalDecoders = await loadDecoderModules(cfg.resolver.decoder_modules);
@@ -47,6 +49,7 @@ export function buildOfficerIntake(cfg: Config, accumulate: RawAccumulateClient,
     saveAwaiting: (pr) => store.savePolicyRequest(pr),
     decode: (body, principal) => decoders.decode(body as TxBody, { principal }),
     labels: cfg.decoders.labels,
+    kernelControl: buildKernelControl(cfg, logger),
     ...(judgeKernel === 'no-policy-engine' ? {} : { judgeKernel }),
     ...(refreshDisplay ? { refreshDisplay } : {}),
     landedTimeoutMs: cfg.officer_intake.landed_timeout_ms,
@@ -92,7 +95,7 @@ export async function startIntakeOnly(cfg: Config, logger: Logger, opts: { accum
       reservedKeys: [cfg.admin.api_key, cfg.admin.governance_admin_key, cfg.relay.token],
       query: (scope, q) => accumulate.query(scope, q),
       gateway: gw,
-      evm: cfg.relay.evm.map((c) => ({ chainId: c.chain_id, rpcUrl: c.rpc_url })),
+      evm: evmNodes(cfg.relay.evm),
       getPolicyRequest: (h) => store.getPolicyRequest(h),
       governanceKey: cfg.admin.governance_admin_key,
       pages: () => [],                 // no page is held: POST /relay/governance refuses every page

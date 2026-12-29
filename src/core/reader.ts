@@ -19,7 +19,7 @@
  * fixtures of the rejected two-role model.
  */
 import { isAccUrl, isUnderAdi, validateGrant } from './grant-profile.js';
-import { verifyGrantEnvelope, type ChainSnapshot, type EnvelopeVerdict } from './envelope.js';
+import { bookOfPage, decodeEntry, validateEnvelope, verifyGrantEnvelope, type ChainSnapshot, type EnvelopeSignature, type EnvelopeVerdict, type PageSnapshot } from './envelope.js';
 import { SAFE_AFTER } from './account.js';
 import { readLineageOnline, type LineageOnlineEntry, type LineageOnlineResult } from './lineage-online.js';
 import { resolveSubjectOnline, type ResolveSubjectOnlineResult } from './registry-online.js';
@@ -28,12 +28,38 @@ import { resolveSubjectOnline, type ResolveSubjectOnlineResult } from './registr
  * AGT-5 (finding AGT-F46/F50): a subject's OWN books are the authorities of its ADI that are books OF that ADI. An enrolled agent's ADI also carries its
  * principal's book as a required authority (AGENT-IDENTITY.md section 3, the overseer); that book is the principal's, so taking it as a subject book
  * refused every agent Grant (signed by that book) and every registry owned by it (account_authority_includes_subject). Null (unreadable) stays null.
+ * T-449: names are compared as Accumulate compares them, without capitals: a book of the subject spelt with one was no subject book.
  */
 export function ownBooks(authorities: string[] | null, subjectAdi: string): string[] | null {
-  return authorities === null ? null : authorities.filter((b) => isUnderAdi(b, subjectAdi));
+  return authorities === null ? null : authorities.map((b) => b.toLowerCase()).filter((b) => isUnderAdi(b, subjectAdi));
 }
 
-export interface KeyPageInfo { url: string; keyHashes: string[]; threshold: number }
+/** `version`, `responseThreshold` and `entries` (each key, delegate book, or both in one entry) are what a delegated envelope is counted by (T-429); a reader that does not give them can answer nothing about delegates */
+export interface KeyPageInfo { url: string; keyHashes: string[]; threshold: number; version?: number; responseThreshold?: number; entries?: { keyHash?: string; delegate?: string }[] }
+
+/**
+ * T-429: the books whose pages a snapshot must hold for these signatures: none when no signature is a delegate's (the snapshot is then the one of before). Only the
+ * books on the paths are read: a delegate that nobody signs through is not asked for.
+ */
+export function booksOfDelegation(signatures: readonly Pick<EnvelopeSignature, 'page' | 'delegators'>[]): string[] {
+  const books = new Set<string>();
+  for (const s of signatures) if (s.delegators !== undefined) for (const url of [s.page, ...s.delegators]) { const b = bookOfPage(url); if (b !== null) books.add(b); }
+  return [...books].sort();
+}
+
+/** one page of a snapshot. `whole`: with version, response threshold and entries, exactly as the reader gave them (absent stays absent, and a delegated count refuses it by name) */
+export function pageSnapshot(book: string, p: KeyPageInfo, whole: boolean): PageSnapshot {
+  return {
+    book, keyHashes: [...p.keyHashes], threshold: p.threshold,
+    ...(whole && p.version !== undefined ? { version: p.version } : {}),
+    // T-449: a page that sets one asks for it whoever signs. 0 asks for nothing, and a snapshot for direct signers stays the one of before without it
+    ...(p.responseThreshold !== undefined && (whole || p.responseThreshold !== 0) ? { responseThreshold: p.responseThreshold } : {}),
+    ...(whole && p.entries !== undefined ? { entries: p.entries.map((e) => ({ ...(e.keyHash === undefined ? {} : { keyHash: e.keyHash }), ...(e.delegate === undefined ? {} : { delegate: e.delegate }) })) } : {}),
+  };
+}
+/** a page past the first can stand emptied, its thresholds 0 (update_key_page.go RemoveKey): nobody signs on it, and a snapshot leaves it out */
+const emptied = (p: KeyPageInfo): boolean => p.threshold === 0 && p.keyHashes.length === 0 && p.entries !== undefined && p.entries.length === 0;
+
 export interface DataEntry {
   /** the Accumulate transaction id of the WriteData that carried the entry (a record, never an input to a hash) */
   txId: string;
@@ -81,6 +107,15 @@ async function readAccount(reader: AccumulateReader, account: string): Promise<A
   return { authorities, history: h === null ? null : h.types.map((type) => ({ type })), incomplete: h === null ? false : h.incomplete, entries };
 }
 
+/** the books the head's envelope of this Grant goes through; none when it carries no delegate (the online verdict reads none of them) */
+function headDelegationBooks(entries: DataEntry[] | null, grantId: string): string[] {
+  for (const e of [...(entries ?? [])].reverse()) {
+    const d = decodeEntry({ account: 'grants', elements: e.elements });
+    if (d.ok && d.account === 'grants' && d.grant.grantId === grantId) return booksOfDelegation(d.envelope.signatures);
+  }
+  return [];
+}
+
 export type ReadLineageResult =
   | Exclude<LineageOnlineResult, { ok: true }>
   | (Omit<Extract<LineageOnlineResult, { ok: true }>, 'entries'> & { entries: Array<LineageOnlineEntry & { txId: string }> });
@@ -104,7 +139,13 @@ export async function readGrantLineage(
     const pages = await guarded(() => reader.keyBookPages!(a.grantorBook));
     if (pages !== null) {
       chain = { pages: {}, dataAccountAuthorities: facts.authorities, keyHashConvention: 'accumulate' };
-      for (const p of pages) chain.pages[p.url] = { book: a.grantorBook, keyHashes: [...p.keyHashes], threshold: p.threshold };
+      const books = headDelegationBooks(facts.entries, a.grantId);
+      for (const p of pages) if (books.length === 0 || !emptied(p)) chain.pages[p.url] = pageSnapshot(a.grantorBook, p, books.length > 0);
+      // a book that cannot be read stays out, and the advisory says delegation_snapshot_missing: never "it has no such officer"
+      for (const book of books.length === 0 ? [] : new Set([...books, ...subjectBooks])) {
+        if (book === a.grantorBook) continue;
+        for (const p of (await guarded(() => reader.keyBookPages!(book))) ?? []) if (!emptied(p)) chain.pages[p.url] = pageSnapshot(book, p, true);
+      }
     }
   }
   const r = readLineageOnline({
@@ -153,7 +194,9 @@ export async function readSubjectRegistry(
 type Snapshot = { ok: true; chain: ChainSnapshot; subjectBooks: string[] } | { ok: false; reason: 'authority_unreadable'; detail: string };
 
 /** OFFLINE or ADVISORY: reads the key pages NOW for the pack check or the head advisory. Never an online gate. */
-export async function snapshotFor(reader: AccumulateReader, a: { dataAccount: string; ownerBook: string; subjectAdi: string }): Promise<Snapshot> {
+export async function snapshotFor(reader: AccumulateReader, a: { dataAccount: string; ownerBook: string; subjectAdi: string; /** T-429: the signatures (made, or still to be made) the snapshot is for; with a delegate among them the pages carry their entries and the books on the paths are read too */ signatures?: readonly Pick<EnvelopeSignature, 'page' | 'delegators'>[] }): Promise<Snapshot> {
+  const delegation = booksOfDelegation(a.signatures ?? []);
+  const whole = delegation.length > 0;
   const unreadable = (detail: string): Snapshot => ({ ok: false, reason: 'authority_unreadable', detail });
   if (reader.keyBookPages === undefined) return unreadable('reader offers no key pages');
   const auths = await guarded(() => reader.authorities(a.dataAccount));
@@ -161,10 +204,14 @@ export async function snapshotFor(reader: AccumulateReader, a: { dataAccount: st
   const subj = ownBooks(await guarded(() => reader.authorities(a.subjectAdi)), a.subjectAdi);
   if (subj === null) return unreadable('authorities ' + a.subjectAdi);
   const pages: ChainSnapshot['pages'] = {};
-  for (const book of new Set([a.ownerBook, ...subj])) {
+  for (const book of new Set([a.ownerBook, ...subj, ...delegation])) {
     const b = await guarded(() => reader.keyBookPages!(book));
     if (b === null) return unreadable('keyBookPages ' + book);
-    for (const p of b) pages[p.url] = { book, keyHashes: [...p.keyHashes], threshold: p.threshold };
+    for (const p of b) {
+      if (whole && emptied(p)) continue;
+      if (whole && (p.entries === undefined || p.version === undefined || p.responseThreshold === undefined)) return unreadable('entries of ' + p.url);
+      pages[p.url] = pageSnapshot(book, p, whole);
+    }
   }
   // the pages come from a real Accumulate key page, so the key hashes are over the stored key bytes (GR-42)
   return { ok: true, chain: { pages, dataAccountAuthorities: [...auths], keyHashConvention: 'accumulate' }, subjectBooks: [...subj] };
@@ -174,7 +221,8 @@ export async function snapshotFor(reader: AccumulateReader, a: { dataAccount: st
 export async function verifyGrantEnvelopeViaReader(reader: AccumulateReader, grant: unknown, envelope: unknown): Promise<EnvelopeVerdict> {
   const g = validateGrant(grant);
   if (!g.ok) return { ok: false, reason: 'grant_malformed', detail: g.reason };
-  const snap = await snapshotFor(reader, { dataAccount: g.grant.grantor.adi + '/' + GRANTS_ACCOUNT, ownerBook: g.grant.grantor.keyBook, subjectAdi: g.grant.subject.adi });
+  const ev = validateEnvelope(envelope);
+  const snap = await snapshotFor(reader, { dataAccount: g.grant.grantor.adi + '/' + GRANTS_ACCOUNT, ownerBook: g.grant.grantor.keyBook, subjectAdi: g.grant.subject.adi, signatures: ev.ok ? ev.envelope.signatures : [] });
   if (!snap.ok) return snap;
   return verifyGrantEnvelope({ grant: g.grant, envelope, chain: snap.chain, subjectBooks: snap.subjectBooks });
 }

@@ -17,7 +17,7 @@ import http from 'node:http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { normalizeTxRecord, relaySignatureView } from './accumulate/raw-client.js';
 import { extractAcceptance } from './decode/facts.js';
-import { ACC_URL, DOT_SEGMENT, HEX64, UUID, accError, makeUpstream, readCapped, send } from './relay.js';
+import { ACC_URL, DOT_SEGMENT, HEX64, UUID, accError, makeEvidenceFiles, makeUpstream, readCapped, send } from './relay.js';
 import type { AccountAuthOp, KeyPageOp, KeyPageResult } from './ops/keypage.js';
 import type { ProposalScope } from './officer/intake.js';
 import type { PageState } from './ops/rotate.js';
@@ -27,6 +27,7 @@ import { Logger } from './logger.js';
 import type { CountedReader } from './binding/read-cache.js';
 import { relayAccountRoute } from './binding/relay-routes.js';
 import { ExecutionInputError, findExecution, findKernelExecution, rpcOver } from './binding/evm-execution.js';
+import { nodeOf, type EvmNode } from './evm-node.js';
 
 export const RELAY_CLIENT_PREFIX = '/relay';
 export type RelayScope = 'proof' | 'tx' | 'pending' | 'governance' | 'chain' | 'pause';
@@ -37,7 +38,7 @@ export interface RelayClientsDeps {
   reservedKeys: Array<string | undefined>;
   query: (scope: string, query?: unknown) => Promise<any>;
   gateway?: { url: string; apiKey: string };
-  evm: Array<{ chainId: number; rpcUrl: string }>;
+  evm: EvmNode[];
   getPolicyRequest: (txHash: string) => Promise<PolicyRequest | undefined>;
   /** `admin.governance_admin_key`. Absent => the governance route is 403. */
   governanceKey?: string;
@@ -132,6 +133,8 @@ export function toAccountAuthOp(o: unknown): AccountAuthOp | string {
   return { op: 'remove-authority', authority: r.authority.replace(/\/+$/, '') };
 }
 
+/** A seat's signer has little memory and signs with it: it relays no larger evidence file (the largest seen live, of Arbitrum Sepolia on 28 December 2026, has 7.3 MiB). The hub's relay takes 64 MiB. */
+export const SEAT_EVIDENCE_FILE_MAX_BYTES = 24 * 1024 * 1024;
 export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHandler {
   const reserved = d.reservedKeys.filter((k): k is string => !!k);
   for (const c of d.clients) {
@@ -139,7 +142,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
     if (reserved.includes(c.key)) throw new Error(`relay client ${c.name}: key must not equal an admin or relay credential`);
   }
   const byName = new Map(d.clients.map((c) => [c.name, c]));
-  const chains = new Map(d.evm.map((c) => [c.chainId, c.rpcUrl]));
+  const chains = new Map(d.evm.map((c) => [c.chainId, c]));
   const upstream = makeUpstream({ fetchImpl: d.fetchImpl, timeoutMs: d.timeoutMs, logger: d.logger, gatewayApiKey: d.gateway?.apiKey });
   /**
    * VR C11 (review 5, G2). An empty answer to a call is what a contract without that function gives, and also what a node gives that has no contract there, or
@@ -159,6 +162,7 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
   };
   const DUMMY = 'x'.repeat(32);
 
+  const evidenceFile = makeEvidenceFiles({ fetchImpl: d.fetchImpl, logger: d.logger, gateway: d.gateway, maxFile: SEAT_EVIDENCE_FILE_MAX_BYTES });
   async function gatewayGet(res: http.ServerResponse, path: string, maxBytes?: number) {
     if (!d.gateway) return send(res, 503, { error: 'relay gateway not configured' });
     const out = await upstream(d.gateway.url.replace(/\/+$/, '') + path, {
@@ -244,6 +248,12 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!UUID.test(m[1])) return send(res, 400, { error: 'id must be a UUID' });
       return gatewayGet(res, `/v1/transaction/${m[1].toLowerCase()}`, EVIDENCE_LIST_MAX_BYTES);
     }
+    // GET /relay/transaction/:id/evidence/:sha256/file  VR T-393: one evidence file of any size, byte for byte and hashed here, for the Console's evidence bundle.
+    if ((m = /^\/relay\/transaction\/([^/]+)\/evidence\/([^/]+)\/file$/.exec(path))) {
+      if (!need('proof')) return send(res, 403, { error: 'forbidden: scope proof required' });
+      if (method !== 'GET') return send(res, 405, { error: 'method not allowed' });
+      return evidenceFile(res, m[1], m[2]);
+    }
     // GET /relay/transaction/:id/evidence/:sha256  VR T-203: one evidence file that is canonical JSON and small: the entry of the Midnight attestors. It is
     // written out again from what was read, which for canonical JSON is the same bytes: the asker hashes them. A larger file, or one that is no JSON, is 502.
     if ((m = /^\/relay\/transaction\/([^/]+)\/evidence\/([^/]+)$/.exec(path))) {
@@ -301,14 +311,15 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(m[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(m[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(m[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       const raw = await readCapped(req, 64 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
       let b: { to?: unknown; data?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (typeof b?.to !== 'string' || !/^0x[0-9a-fA-F]{40}$/.test(b.to)) return send(res, 400, { error: 'to must be a 0x 20-byte address' });
       if (typeof b.data !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(b.data)) return send(res, 400, { error: 'data must be 0x hex bytes' });
+      const rpcUrl = await nodeOf(node, upstream);
       const out = await upstream(rpcUrl, {
         method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' },
         body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_call', params: [{ to: b.to, data: b.data }, 'latest'] }),
@@ -328,13 +339,14 @@ export function createRelayClientsHandler(d: RelayClientsDeps): RelayClientsHand
       if (!need('tx')) return send(res, 403, { error: 'forbidden: scope tx required' });
       if (method !== 'POST') return send(res, 405, { error: 'method not allowed' });
       if (!/^[1-9][0-9]{0,15}$/.test(m[1])) return send(res, 400, { error: 'chainId must be a positive integer' });
-      const rpcUrl = chains.get(Number(m[1]));
-      if (!rpcUrl) return send(res, 404, { error: 'unknown chain' });
+      const node = chains.get(Number(m[1]));
+      if (!node) return send(res, 404, { error: 'unknown chain' });
       const raw = await readCapped(req, 16 * 1024);
       if (raw === null) return send(res, 413, { error: 'body too large' });
       let b: { account?: unknown; operationId?: unknown; kernel?: unknown; kind?: unknown; transactionHash?: unknown; fromBlock?: unknown; fromTime?: unknown };
       try { b = JSON.parse(raw); } catch { return send(res, 400, { error: 'body must be JSON' }); }
       if (b === null || typeof b !== 'object' || Array.isArray(b)) return send(res, 400, { error: 'body must be a JSON object' });
+      const rpcUrl = await nodeOf(node, upstream);
       const rpc = rpcOver((body) => upstream(rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
       const start = { ...(b.fromBlock !== undefined ? { fromBlock: b.fromBlock as number } : {}), ...(b.fromTime !== undefined ? { fromTime: b.fromTime as number } : {}) };
       try {

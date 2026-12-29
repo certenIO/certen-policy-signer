@@ -18,6 +18,8 @@ export const TAGS = {
   subject: 'certen:subject:v1',
   subject2: 'certen:subject:v2',
   envelopeSig: 'certen:envelope-sig:v1',
+  /** T-429: the signature of an officer who signs for a page as its delegate; the path is part of what is signed */
+  envelopeSigDelegated: 'certen:envelope-sig:v2',
   declog: 'certen:declog:v1',
   declogGenesis: 'certen:declog:d0/v1',
   /** finding EWA-F9 (GRANT.md section 6b, SA-02): the one preimage of a service id */
@@ -144,6 +146,17 @@ export function envelopeSigPreimage(payloadTag: string, payloadHash: string, pag
   return taggedPreimage(TAGS.envelopeSig, [utf8(payloadTag), hash32(payloadHash, 'payloadHash'), utf8(page)]);
 }
 export const envelopeDigest = (payloadTag: string, payloadHash: string, page: string): Uint8Array => sha256(envelopeSigPreimage(payloadTag, payloadHash, page));
+
+/**
+ * What a key signs as a DELEGATE (T-429): SHA-256( lp("certen:envelope-sig:v2") || lp(payloadTag) || lp(payloadHash bytes) || lp(page URL) || lp(delegator page 1) || ... ),
+ * the delegator pages nearest first. Another tag than a direct signature's, and every page a field of its own: a direct signature is never a delegated one, and a path
+ * can be neither cut, lengthened nor changed after the officer signed it.
+ */
+export function delegatedEnvelopeSigPreimage(payloadTag: string, payloadHash: string, page: string, delegators: readonly string[]): Uint8Array {
+  if (delegators.length === 0) throw new CoreError('envelope_malformed', 'delegators');
+  return taggedPreimage(TAGS.envelopeSigDelegated, [utf8(payloadTag), hash32(payloadHash, 'payloadHash'), utf8(page), ...delegators.map((d) => utf8(d))]);
+}
+export const delegatedEnvelopeDigest = (payloadTag: string, payloadHash: string, page: string, delegators: readonly string[]): Uint8Array => sha256(delegatedEnvelopeSigPreimage(payloadTag, payloadHash, page, delegators));
 
 // ---- decision log --------------------------------------------------------------------------------------------
 

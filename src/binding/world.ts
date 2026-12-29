@@ -37,5 +37,5 @@ export interface BindingWorld {
     asserted: { adi: string; assertedBy: string } | null;
   }): Promise<WorldFacts>;
   /** VR T-217: which Grant holds a payment from a kernel account, whose entry names none (kernel-actions.ts); absent: a seat that binds signs no approval of one */
-  kernelGrant?(q: { grantorAdi: string; grantorBook: string | null; actions: readonly KernelAction[] }): Promise<KernelGrantChoice>;
+  kernelGrant?(q: { grantorAdi: string; grantorBook: string | null; actions: readonly KernelAction[]; claimed?: string | null }): Promise<KernelGrantChoice>;
 }

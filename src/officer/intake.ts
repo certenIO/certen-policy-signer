@@ -44,6 +44,7 @@ import { hexBytes, parseOfficerKey, toCanonicalDer, verifyOfficerTxSignature } f
 import { legDeadlineRefusal } from '../binding/leg-deadline.js';
 import { legOrderRefusal } from '../binding/leg-order.js';
 import { bodyHashRefusal } from '../binding/body-hash.js';
+import { KernelControlCheck } from '../kernel-control.js';
 import { unshownKernelRefusal, withDecisionTransaction } from '../binding/decision-transaction.js';
 
 export const PREPARE_TTL_MS = 10 * 60_000;
@@ -93,6 +94,8 @@ export interface OfficerIntakeDeps {
    * Absent only in the intake-only process, which has no policy engine: nobody judged the payment there in the first place.
    */
   judgeKernel?: KernelJudge;
+  /** VR T-408: holds a change of a kernel account's verifiers to the release list. Absent: there is no list, and none is approved here. */
+  kernelControl?: KernelControlCheck;
   landedTimeoutMs: number;
   /**
    * G-69: told when a person's signature on a TRANSACTION ref has landed on chain, so the request a
@@ -359,6 +362,18 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
     const raw = p.rawTransaction as { body?: unknown } | undefined;
     const body = raw && typeof raw === 'object' ? raw.body : undefined;
     return body && typeof body === 'object' && typeof (body as { type?: unknown }).type === 'string' ? body as { type: string; [k: string]: unknown } : undefined;
+  }
+
+  /** VR T-408: why this change of a kernel account's verifiers gets no approval here, or undefined. */
+  const kernelControl = d.kernelControl ?? new KernelControlCheck();
+  async function lockedKernel(rawTransaction: unknown): Promise<{ status: number; error: string; reason: string } | undefined> {
+    const look = await kernelControl.look(rawTransaction);
+    const wait = kernelControl.wait(rawTransaction, look);
+    if (wait) return { status: 503, error: wait.error, reason: `${wait.reason}. ${wait.error === 'kernel_epoch_differs' ? 'If the other change is still under way, try again when it has run; if it has run, this one can never be approved, and a new one has to be made' : 'Try again in a minute'}` };
+    const refused = kernelControl.refusal(rawTransaction, look);
+    const notice = refused ? undefined : kernelControl.notice(rawTransaction, look);
+    if (notice) d.logger.warn({ audit: 'officer_kernel_notice' }, notice);
+    return refused && { status: 409, error: refused.lastError, reason: refused.reason };
   }
 
   /**
@@ -710,6 +725,11 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
         d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: 'kernel_display_incomplete' }, 'officer prepare refused: the stored display does not show the kernel intent');
         return send(res, 409, { error: 'kernel_display_incomplete', reason: 'refusing to approve: this is a kernel intent and the request that was shown does not say what it does; load it again in a minute' });
       }
+      const locked = vote === 'approve' ? await lockedKernel(live.rawTransaction) : undefined;
+      if (locked) {
+        d.logger.warn({ audit: 'officer_prepare_refused', keyHash, page, ref: ref.hash, refusal: locked.error }, `officer prepare refused: ${locked.error}`);
+        return send(res, locked.status, { error: locked.error, reason: locked.reason });
+      }
       kind = 'transaction'; refStr = ref.hash; principal = pr.account; txHash = ref.hash; display = pr.display; summaryHash = pr.summaryHash;
       const wait = vote === 'approve' ? await oldApprovals({ txHash, principal, keyHash, page, delegators, summaryHash }) : undefined;
       if (wait) {
@@ -914,6 +934,13 @@ export function createOfficerIntake(d: OfficerIntakeDeps): OfficerIntake {
         d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: wait.body.error, approveAgain: wait.body.approveAgain }, `officer signature REFUSED: ${wait.body.error}; nothing submitted`);
         return send(res, wait.status, wait.body);
       }
+    }
+
+    // 5c. VR T-408: read again, because the account may have changed since the approval was prepared.
+    const locked = rec.kind === 'transaction' && rec.vote === 'approve' ? await lockedKernel(rawTransaction) : undefined;
+    if (locked) {
+      d.logger.warn({ audit: 'officer_signature_refused', prepareId: rec.prepareId, ref: rec.ref, keyHash: rec.keyHash, refusal: locked.error }, `officer signature REFUSED: ${locked.error}`);
+      return send(res, locked.status, { error: locked.error, reason: locked.reason });
     }
 
     // 5d. VR C11: the rules are asked again, with the facts of this moment. A person's hand-off may be hours old, and a hit may have come since. A refusal

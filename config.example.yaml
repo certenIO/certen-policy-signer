@@ -210,6 +210,13 @@ resolver:
 #     - { chain_id: 84532, address: "0x2d9e724dE974A81E97ee553B3482cAFA6d5Fe46b", name: FDBUSD, abi_file: "abi/FDBUSD.json", asset: { symbol: FDBUSD, decimals: 2 } }
 #   labels: { "0xe66e6f40f1d7a1c06abace493f38c03800ac565a": "Delta Equipment (FICTIONAL)" }
 
+# Released verifiers of CERTEN kernel accounts, in the form of the CERTEN SDK's release list, with `routing` (the routing table of
+# Accumulate) beside `chains`; the approval console takes the same JSON. Without it no change of the verifiers of a kernel account is approved
+# (`kernel_release_list_missing`), and none on a chain that the list does not name, Midnight included. One that would lock the account at the next update of Accumulate never is (`kernel_update_coming`). Which
+# verifiers an account has now is asked at the node of its chain in `relay.evm`, also when the relay itself is off.
+# kernel:
+#   release_list_file: "kernel-release.json"    # relative to this file
+
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
 #  TRIGGERS — how pending transactions are discovered.
 # ══════════════════════════════════════════════════════════════════════════════════════════════════════
@@ -387,7 +394,8 @@ admin:
 #   bind: "127.0.0.1:8090"              # omit to share the health listener
 #   gateway: { url: "https://gateway.example", api_key: "env:RELAY_GATEWAY_API_KEY" }  # scope proof:read; transaction:read too for who approved a kernel payment
 #   evm:
-#     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL" }
+#     # second_rpc_url: optional, of another provider; all of one request goes to it when the first does not answer for this chain
+#     - { chain_id: 84532, rpc_url: "env:BASE_SEPOLIA_RPC_URL", second_rpc_url: "env:BASE_SEPOLIA_RPC_URL_2" }
 
 observability:
   log_level: "info"
