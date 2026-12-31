@@ -9,6 +9,7 @@ import { describe, expect, it } from 'vitest';
 import type { Rpc } from '../src/binding/evm-execution.js';
 import { keccak256 } from '../src/core/calldata-keccak.js';
 import { loadKernelReleaseList } from '../src/config.js';
+import { unlisted } from '../src/binding/kernel-update.js';
 import { KernelControlCheck, readKernelReleaseList } from '../src/kernel-control.js';
 import { decide } from './support/decision-rig.js';
 import { NOW_S, kernelTx, word } from './support/kernel-entry.js';
@@ -98,6 +99,20 @@ describe('an account that has no room for the pair of the list (T-552)', () => {
   ])('and not %s', async (_n, list, has, add, gone) => {
     expect((await vote(list, has, add, gone)).votes).toBe(0);
   });
+});
+
+/** The rule itself (binding/kernel-update.ts): in a vote the rule about the update to come can answer first, and would hide it. */
+describe('the rule says `room` only where nothing else is left', () => {
+  const says = (o: { has?: string[] | null; add?: string[]; gone?: string[]; partition?: string | null; moving?: string; chain?: object }): string => unlisted({ chain: (o.chain ?? NEXT.chains[CHAIN]) as never,
+    partition: o.partition === undefined ? 'BVN1' : o.partition, movingTo: o.moving ?? null, current: o.has === undefined ? ['A4', 'X', 'Y'].map((n) => at[n]!) : o.has?.map((n) => at[n]!) ?? null,
+    ops: [...(o.add ?? []).map((n) => ({ add: true, address: at[n]! })), ...(o.gone ?? ['X']).map((n) => ({ add: false, address: at[n]! }))] }).verdict;
+  it('the account is full, one goes, none comes, and one that works stays', () => {
+    expect([says({}), says({ partition: 'bvn1' }), says({ partition: 'BVN2', moving: 'BVN1' }), says({ has: ['A4', 'A9', 'X', 'Y'] })]).toEqual(['room', 'room', 'room', 'room']);
+  });
+  it.each<[string, Parameters<typeof says>[0]]>([
+    ['another comes', { add: ['B4'] }], ['nobody signs for what stays', { has: ['V1', 'X', 'Y'] }], ['nobody knows where the account is', { partition: null }], ['the pair is one of another partition', { partition: 'BVN2' }],
+    ['nobody knows what it has', { has: null }], ['two go', { gone: ['X', 'Y'] }], ['there is room', { has: ['A4', 'X'] }],
+  ])('not when %s', (_n, o) => expect(says(o)).toBe('goes'));
 });
 
 describe('minutes before the next list begins (T-546)', () => {
