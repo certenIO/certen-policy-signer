@@ -109,8 +109,9 @@ export function forUpdate(c: UpdateChange): ForUpdate {
 /**
  * VR T-514: what the change does to verifiers that the list does not name. Such a one can be what keeps the account alive, a pair that a list of before does not know yet, or a stranger's:
  * nobody can tell from here, so it is neither taken away nor left alone without a word.
- * `goes`: one is taken away, and no whole pair that the list knows stays. `room` (T-552): the same, and there is no other way on. The account is full, so the pair that the list names for its
- * partition cannot come first; one goes, in a change of its own, and one that the list knows to work stays. The CERTEN SDK (`kernelNext`) says to do so. `alone`: something is taken away, and of what
+ * `goes`: one is taken away, and no whole pair that the list knows stays. `room` (T-552): the same, and the account is full, so the pair that the list names for its partition cannot come first; one
+ * goes, in a change of its own, and one that the list knows to work stays. The CERTEN SDK (`kernelNext`) says to do so. Only while there are two or more that the list does not name: the last one stays,
+ * and what makes room is one that the list names, or two changes would take a pair away that the list does not know. `alone`: something is taken away, and of what
  * stays the list knows none that works. `unknown`: what the account has is not known, so nobody can say what stays; or where it is is not, and `who` goes and nothing that stays reads the same partition.
  * `fine`: none of these. `who`: the verifiers it is about. A list knows one also by naming it in `nobodySigns`: that is the word with which a stranger's is taken away.
  * No list has to be the right one for this: with one of before the update as with the next, a pair of version 5 is not taken away and version 4 left alone. Pure.
@@ -125,9 +126,9 @@ export function unlisted(c: UpdateChange): Unlisted {
   const after = [...new Set([...now.filter((a) => last.get(a) !== false), ...adds])];
   const live = (a: string): UpdateRow[] => (deadRow(c.chain, a) === undefined ? rows.filter((r) => low(r.address) === a) : []);
   const works = after.some((a) => live(a).some((r) => r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
-  const strange = gone.filter((a) => a !== NOBODY && !marked.has(a) && !rows.some((r) => low(r.address) === a));
+  const unnamed = (a: string): boolean => a !== NOBODY && !marked.has(a) && !rows.some((r) => low(r.address) === a), strange = gone.filter(unnamed);
   if (strange.length > 0 && !wholeOf(c)(after)) {
-    const full = pairsOf(c).some((pair) => now.length + pair.filter((a) => !now.includes(a)).length > 4);
+    const full = now.filter(unnamed).length > 1 && pairsOf(c).some((pair) => now.length + pair.filter((a) => !now.includes(a)).length > 4);
     return { verdict: c.current !== null && full && works && homes.length > 0 && gone.length === 1 && adds.length === 0 ? 'room' : 'goes', who: strange };
   }
   if (!works) return c.current === null ? { verdict: 'unknown', who: [] } : { verdict: 'alone', who: after };

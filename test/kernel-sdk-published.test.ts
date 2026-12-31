@@ -16,7 +16,7 @@ interface Row { address: string; codeHash: string; name: string; role?: string; 
 const V = JSON.parse(readFileSync(join(KERNEL_FIXTURES, 'update-coming.json'), 'utf8')) as { stranger: string; lists: Record<string, Row[]> };
 const CHAIN = 84532, KERNEL = '0x' + 'be'.repeat(20), HOME = 'BVN1', NOW = 1_800_000_000;
 const row = (n: string): Row => V.lists['all']!.find((r) => r.name === n)!;
-const at = (n: string): string => (n === 'stranger' ? V.stranger : row(n).address).toLowerCase();
+const at = (n: string): string => (n === 'stranger' ? V.stranger : n === 'stranger2' ? '0x' + '6f'.repeat(20) : row(n).address).toLowerCase();
 
 const built = new Map<string, Promise<KernelIntent>>();
 const intentOf = (add: string[], remove: string[]): Promise<KernelIntent> => {
@@ -33,7 +33,7 @@ const intentOf = (add: string[], remove: string[]): Promise<KernelIntent> => {
 const some = <T>(xs: readonly T[], most: number): T[][] => xs.reduce<T[][]>((all, x) => [...all, ...all.filter((s) => s.length < most).map((s) => [...s, x])], [[]]);
 
 /** Every account of one to three of these verifiers, and every change of at most two additions to it that leaves it four at most. */
-const HELD = ['OLD', 'A', 'C', 'A9', 'V1', 'stranger'], ADDED = ['OLD2', 'A', 'C', 'V1'];
+const HELD = ['OLD', 'A', 'C', 'A9', 'V1', 'stranger', 'stranger2'], ADDED = ['OLD2', 'A', 'C', 'V1'];
 const LISTS: [string, object][] = [['version 4 only', {}], ['pair of BVN2 only', {}], ['all', {}], ['all', { somebodySigns: [at('V1')] }], ['all', { nobodySigns: [at('A'), at('V1')] }], ['version 4 only', { nobodySigns: [at('stranger')] }]];
 /** What the review refuses about what the change leaves the account with. The rules about halves, order and partitions are the console's, not the signer's. */
 const LEAVES = ['update_coming', 'update_coming_unknown', 'verifiers_unknown'], PROVES = ['update_level', 'nobody_signs'];
@@ -43,7 +43,7 @@ describe('the rule is the one of the published SDK', () => {
   it.each(LISTS)('list "%s" %j', async (list, marks) => {
     const verifiers = V.lists[list]!.filter((r) => HELD.includes(r.name) || ADDED.includes(r.name)), chain = { verifiers, ...marks } as UpdateChain;
     const release = { kernelCreationHash: '0x' + 'aa'.repeat(32), chains: { [CHAIN]: { verifiers, ...marks } } } as unknown as KernelReleaseList;
-    const count = { all: 0, refused: 0, stricter: 0, neverRuns: 0 };
+    const count = { all: 0, refused: 0, stricter: 0, neverRuns: 0, room: 0 };
     for (const has of some(HELD, 3).filter((s) => s.length > 0)) {
       for (const add of some(ADDED.filter((n) => !has.includes(n) && verifiers.some((r) => r.name === n)), 2)) {
         for (const remove of some(has, 3)) {
@@ -56,6 +56,8 @@ describe('the rule is the one of the published SDK', () => {
           const refuses = left === 'lost' || left === 'unknown' || !['fine', 'room'].includes(strange.verdict) || dead;
           count.all++;
           if (refuses) count.refused++;
+          // One of two that the list does not name goes, to make room for its pair: the one case that is let through here and in a newer SDK, and told.
+          if (strange.verdict === 'room') { count.room++; expect([remove.length, has.filter((n) => n.startsWith('stranger')).length], about).toEqual([1, 2]); }
           const unasked = refusedAt(), levels = refuses && unasked.length > 0 ? [] : [0, 1, 2].map(refusedAt), has_ = (rules: string[], of: string[]): boolean => rules.some((x) => of.includes(x));
           // 1. What the SDK refuses about the update to come, whatever the level, is refused here.
           if (has_(unasked, LEAVES)) expect(refuses, `${about}: the SDK says ${unasked}`).toBe(true);
@@ -73,6 +75,7 @@ describe('the rule is the one of the published SDK', () => {
     expect(count.all).toBeGreaterThan(200);
     expect(count.refused).toBeGreaterThan(50);
     expect(count.refused).toBeLessThan(count.all);
+    expect(count.room > 0).toBe(list === 'all' && !('nobodySigns' in marks));
     if (SDK === '0.23.0') expect(count.stricter).toBeGreaterThan(0);
     else expect(count.stricter, `refused here and not by the SDK ${SDK}`).toBe(0);
   }, 120_000);

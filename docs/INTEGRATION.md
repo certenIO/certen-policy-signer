@@ -280,8 +280,8 @@ Under every policy the signer casts no approve vote on such a change when
 - it takes away a verifier that the list does not name, and no whole pair that the list names stays; or, of what stays, the list names none that works (`kernel_verifiers_unknown`).
   Nobody here can tell whether such a verifier is a pair of the next rules that a list of before does not know, or a stranger's. So with an old list too the pair is not taken away and version 4
   left alone, which would lock the account for good at the update. To be rid of a stranger's: add a pair of the list first, or name the address in `nobodySigns` of the chain.
-  One way stays open: when the account is full, so that the pair of the list has no room (four verifiers at most), and one that works stays, a single such verifier may go in a change of
-  its own. It is written to the log by its address, and the console shows it on the page;
+  One way stays open: when the account is full, so that the pair of the list has no room (four verifiers at most), and one that works stays, one of several such verifiers may go in a change of
+  its own. It is written to the log by its address, and the console shows it on the page. The last such one stays: one that the list names makes the room then;
 - it takes a verifier away, and what stays is not known (`kernel_verifiers_unknown`): no node says what the account has (`relay.evm`), or the list has no `routing` and nothing that stays reads the
   partition of what goes;
 - it adds a verifier for which nobody signs any more (`kernel_verifier_nobody_signs`): one that the list names in `nobodySigns`, or the validators' (`V`, `V1`) without

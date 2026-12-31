@@ -85,6 +85,7 @@ describe('with only the list of before the update', () => {
 });
 
 describe('an account that has no room for the pair of the list (T-552)', () => {
+  const WITH_D9 = listOf('testnet-next', [...pair, name('A4'), name('B4'), V1, name('D9', { partition: 'BVN2' })], { nobodySigns: [at['V1']] });
   it('may take one away that the list does not name, in a change of its own, and the log says which', async () => {
     for (const [has, gone] of [[['A4', 'X', 'Y'], 'X'], [['A4', 'X', 'Y'], 'Y'], [['A4', 'B4', 'X', 'Y'], 'X']] as [string[], string][]) {
       const r = await vote(NEXT, has, [], [gone]);
@@ -94,6 +95,8 @@ describe('an account that has no room for the pair of the list (T-552)', () => {
   });
   it.each<[string, object, string[], string[], string[]]>([
     ['with the list of before, which names no pair', BEFORE, ['A4', 'X', 'Y'], [], ['X']], ['when there is room', NEXT, ['A4', 'X'], [], ['X']], ['two at once', NEXT, ['A4', 'X', 'Y'], [], ['X', 'Y']],
+    ['the only one, beside one for which nobody signs', NEXT, ['A4', 'V1', 'X'], [], ['X']], ['the only one, beside one of another partition', WITH_D9, ['A4', 'D9', 'X'], [], ['X']],
+    ['the only one, beside another of version 4', NEXT, ['A4', 'B4', 'V1', 'X'], [], ['X']], ['when what stays reads another partition', WITH_D9, ['D9', 'X', 'Y'], [], ['X']],
     ['when another comes in its place', NEXT, ['A4', 'X', 'Y'], ['B4'], ['X']], ['when nobody signs for what stays', NEXT, ['V1', 'X', 'Y'], [], ['X']],
     ['when a half of the pair has nobody who signs', { ...NEXT, chains: { [CHAIN]: { verifiers: NEXT.chains[CHAIN]!.verifiers, nobodySigns: [at['V1'], at['C9']] } } }, ['A4', 'X', 'Y'], [], ['X']],
   ])('and not %s', async (_n, list, has, add, gone) => {
@@ -111,8 +114,21 @@ describe('the rule says `room` only where nothing else is left', () => {
   });
   it.each<[string, Parameters<typeof says>[0]]>([
     ['another comes', { add: ['B4'] }], ['nobody signs for what stays', { has: ['V1', 'X', 'Y'] }], ['nobody knows where the account is', { partition: null }], ['the pair is one of another partition', { partition: 'BVN2' }],
+    ['the only one that the list does not name goes', { has: ['A4', 'V1', 'X'] }], ['what stays reads another partition', { has: ['D9', 'X', 'Y'], chain: { verifiers: [...pair, name('A4'), name('D9', { partition: 'BVN2' })] } }],
     ['nobody knows what it has', { has: null }], ['two go', { gone: ['X', 'Y'] }], ['there is room', { has: ['A4', 'X'] }],
   ])('not when %s', (_n, o) => expect(says(o)).toBe('goes'));
+});
+
+describe('two that the list does not name can be the pair of the account', () => {
+  const WITH_D9 = listOf('testnet-next', [...pair, name('A4'), name('B4'), V1, name('D9', { partition: 'BVN2' })], { nobodySigns: [at['V1']] });
+  it.each(['V1', 'D9', 'B4'])('so they do not both go, one after the other, with %s beside them; what goes then is that one, and it leaves the room', async (other) => {
+    expect(await vote(WITH_D9, ['A4', other, 'X', 'Y'], [], ['X'])).toMatchObject(YES);
+    const r = await vote(WITH_D9, ['A4', other, 'Y'], [], ['Y']);
+    expect(r).toMatchObject(UNKNOWN);
+    expect(r.reason).toMatch(/take away one that the list names/);
+    expect(await vote(WITH_D9, ['A4', other, 'Y'], [], [other])).toMatchObject(YES);
+    expect(await vote(WITH_D9, ['A4', 'Y'], ['A9', 'C9'], [])).toMatchObject(YES);
+  });
 });
 
 describe('minutes before the next list begins (T-546)', () => {

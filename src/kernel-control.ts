@@ -12,7 +12,7 @@
  * before does not have, or a stranger's. So it is neither taken away nor left alone, whichever list this signer has. The list can carry the one that follows it (`later`): it goes by from its
  * `validFrom` on, by the clock alone, and in the console in the same second (binding/kernel-release.ts). Every refusal names the list that was asked.
  *
- * T-552: an account without room for the pair of the list may let one such verifier go, in a change of its own; the log says which. T-546: a reject is final, so a change that the list of now
+ * T-552: an account without room for the pair of the list may let one of several such verifiers go, in a change of its own; the log says which. T-546: a reject is final, so a change that the list of now
  * refuses and the next one allows waits when that one begins within minutes: the clock of the console, or of whoever approved it, can be ahead of this one.
  */
 import { keccak256 } from './core/calldata-keccak.js';
@@ -242,7 +242,7 @@ export class KernelControlCheck {
         : `this takes ${left.who.join(' and ')} away from kernel ${c.kernel}, and nothing that stays reads the same partition of Accumulate. Which partition the account is on is not known, because the release list has no routing table that says so (routing), so ${left.who.length === 1 ? 'this can be its own one' : 'one of these can be its own'}`);
     }
     if (left.verdict === 'goes') {
-      return refuse('kernel_verifiers_unknown', `this takes ${left.who.join(' and ')} away from kernel ${c.kernel}, and this signer's release list does not name ${left.who.length === 1 ? 'it' : 'them'} for chain ${c.chainId}, so nobody here can tell whether that is what the account needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${left.who.length === 1 ? 'it' : 'them'}, or, to be rid of a stranger's, add a pair of the list first (where there is no room for one, take a single one away in a change of its own), or name it in \`nobodySigns\` of the chain`);
+      return refuse('kernel_verifiers_unknown', `this takes ${left.who.join(' and ')} away from kernel ${c.kernel}, and this signer's release list does not name ${left.who.length === 1 ? 'it' : 'them'} for chain ${c.chainId}, so nobody here can tell whether that is what the account needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${left.who.length === 1 ? 'it' : 'them'}, or, to be rid of a stranger's, add a pair of the list first (where there is no room for one, take away one that the list names, or, of several that it does not name, a single one, in a change of its own), or name it in \`nobodySigns\` of the chain`);
     }
     if (left.verdict === 'alone') {
       return refuse('kernel_verifiers_unknown', `after this change kernel ${c.kernel} has ${left.who.length === 0 ? 'no verifier' : `only ${left.who.join(' and ')}`}, and this signer's release list names none of ${left.who.length === 0 ? 'its own' : 'them'} for chain ${c.chainId} as one that works${home === null ? '' : ` on partition ${home}`}. Whether the account could still pay, or ever be changed again, nobody here can tell`);
