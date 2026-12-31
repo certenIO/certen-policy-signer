@@ -61,6 +61,18 @@ export function rowsForUpdate(chain: UpdateChain | null, homes: readonly string[
   return (chain?.verifiers ?? []).filter((r) => r.role !== undefined && r.partition !== undefined && !dead.has(low(r.address)) && (homes.length === 0 || homes.some((p) => same(p, r.partition!))));
 }
 
+/** Whether these verifiers hold a whole pair for the next rules on a partition of the change, or one of the validators for which somebody signs. */
+function wholeOf(c: UpdateChange): (set: readonly string[]) => boolean {
+  const next = rowsForUpdate(c.chain, [c.partition, c.movingTo].filter((p): p is string => p !== null)), signed = signedOf(c.chain);
+  return (set) => set.some(signed) || next.some((a) => a.role === 'payments' && a.anchor !== undefined && set.includes(low(a.address))
+    && next.some((b) => b.role === 'control' && b.anchor !== undefined && low(b.anchor) === low(a.anchor!) && same(b.partition!, a.partition!) && set.includes(low(b.address))));
+}
+/** One of the validators for which the list says that somebody signs. */
+function signedOf(chain: UpdateChain | null): (a: string) => boolean {
+  const dead = new Set((chain?.nobodySigns ?? []).map(low)), alive = new Set((chain?.somebodySigns ?? []).map(low));
+  return (a) => (chain?.verifiers ?? []).some((r) => low(r.address) === a && ofValidators(r) && alive.has(a) && !dead.has(a));
+}
+
 export function forUpdate(c: UpdateChange): ForUpdate {
   const last = new Map(c.ops.map((o) => [low(o.address), o.add]));
   const homes = [c.partition, c.movingTo].filter((p): p is string => p !== null);
@@ -70,14 +82,12 @@ export function forUpdate(c: UpdateChange): ForUpdate {
   if (rowsForUpdate(c.chain, []).length === 0) return 'kept';
   const next = rowsForUpdate(c.chain, homes);
   if (next.length === 0) return 'elsewhere';
-  const dead = new Set((c.chain?.nobodySigns ?? []).map(low)), alive = new Set((c.chain?.somebodySigns ?? []).map(low));
-  const signed = (a: string): boolean => rows.some((r) => low(r.address) === a && ofValidators(r) && alive.has(a) && !dead.has(a));
+  const dead = new Set((c.chain?.nobodySigns ?? []).map(low)), signed = signedOf(c.chain);
   const lasts = (a: string): boolean => next.some((r) => low(r.address) === a) || signed(a);
   // Of version 4, and somebody signs: it proves today, so it can still bring in a pair.
   const today = (a: string): boolean => rows.some((r) => low(r.address) === a && !ofValidators(r) && r.role === undefined && r.anchor === undefined && !dead.has(a)
     && (r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
-  const whole = (set: readonly string[]): boolean => set.some(signed) || next.some((a) => a.role === 'payments' && a.anchor !== undefined && set.includes(low(a.address))
-    && next.some((b) => b.role === 'control' && b.anchor !== undefined && low(b.anchor) === low(a.anchor!) && same(b.partition!, a.partition!) && set.includes(low(b.address))));
+  const whole = wholeOf(c);
   const adds = [...last].filter(([, there]) => there).map(([a]) => a);
   const takes = [...last].some(([a, there]) => !there && lasts(a));
   const now = c.current === null ? null : c.current.map(low).filter((a) => a !== NOBODY);
@@ -89,4 +99,25 @@ export function forUpdate(c: UpdateChange): ForUpdate {
   }
   if (now === null) return !takes && adds.length === 0 ? 'kept' : 'unknown';
   return adds.length === 0 && !whole(now) && after.some(today) ? 'unprepared' : 'lost';
+}
+
+/**
+ * VR T-514: what the change does to verifiers that the list does not name. Such a one can be what keeps the account alive, a pair that a list of before does not know yet, or a stranger's:
+ * nobody can tell from here, so it is neither taken away nor left alone without a word.
+ * `goes`: one is taken away, and no whole pair that the list knows stays. `alone`: something is taken away, and of what stays the list knows none that works. `unknown`: what the account has is
+ * not known, so nobody can say what stays. `fine`: none of these. `who`: the verifiers it is about. A list knows one also by naming it in `nobodySigns`: that is the word with which a stranger's is taken away.
+ * No list has to be the right one for this: with one of before the update as with the next, a pair of version 5 is not taken away and version 4 left alone. Pure.
+ */
+export interface Unlisted { verdict: 'fine' | 'goes' | 'alone' | 'unknown'; who: string[] }
+export function unlisted(c: UpdateChange): Unlisted {
+  const last = new Map(c.ops.map((o) => [low(o.address), o.add])), rows = c.chain?.verifiers ?? [];
+  const gone = [...last].filter(([, there]) => !there).map(([a]) => a), adds = [...last].filter(([, there]) => there).map(([a]) => a);
+  if (gone.length === 0 || rows.length === 0) return { verdict: 'fine', who: [] };
+  const marked = new Set((c.chain?.nobodySigns ?? []).map(low)), homes = [c.partition, c.movingTo].filter((p): p is string => p !== null);
+  const after = [...(c.current ?? []).map(low).filter((a) => a !== NOBODY && last.get(a) !== false), ...adds];
+  const strange = gone.filter((a) => !marked.has(a) && !rows.some((r) => low(r.address) === a));
+  if (strange.length > 0 && !wholeOf(c)(after)) return { verdict: 'goes', who: strange };
+  const works = (a: string): boolean => deadRow(c.chain, a) === undefined && rows.some((r) => low(r.address) === a && (r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
+  if (after.some(works)) return { verdict: 'fine', who: [] };
+  return c.current === null ? { verdict: 'unknown', who: [] } : { verdict: 'alone', who: [...new Set(after)] };
 }

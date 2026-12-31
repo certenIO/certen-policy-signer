@@ -12,12 +12,13 @@
     }
   },
   "kernel": {
-    "commit": "9f73dbcf15e0bb8a2cd64871e4d319767b0f6716",
+    "commit": "33d470a4443a2725b76ac5baf4664612c8284c16",
     "files": {
       "binding/kernel-actions.ts": "2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
       "contract/binding/kernel-midnight.ts": "30f551d11b86d81109497f48e675d8b3ae65d80afb219ba39c9114ef3b475f69",
-      "contract/binding/kernel-update.ts": "4d597254830df0208cc26a691c91eb64b3ef65cd083c0512eac8b7dcbea04363",
+      "contract/binding/kernel-release.ts": "0ebf3cc6430b887426754ca8d4a85ce9633aa936ec6714566803fd0596b54565",
+      "contract/binding/kernel-update.ts": "c298cda27fac8fd462409960737a29662ac0f735a0673700dd69ffb9c9b48b88",
       "contract/core/calldata-keccak.ts": "f67b16d5da2569ac59fe95e96763fb5bf9742c900858b73c7afc1c05e6a9d223",
       "core/acceptance.ts": "7eacf7b26a574daafc6f02cd0dcbc68d929d094ed73d94174e9a3a47f49035e5",
       "core/account.ts": "3c3c514cb4667cbf4178d91aa64474887fd9f8e7d4b05364b7eb1b57236ff491",
@@ -39,25 +40,27 @@
       "kernel/anchors.ts": "95d557b8a8451b7e24c3766b758f1fbb6e977285e5cf144736a41d29f3573b80",
       "kernel/decoded.ts": "11be1b548229e95213e7baa7c4ecee484fa577a2f7bb0494834eead96e3a220a",
       "kernel/fact.ts": "78e71b60d4cca4a7d024b00d4027499d1a0e2fe7599149a7ee4b87dd74e2b563",
-      "kernel/gate.ts": "7b52883d030371a2e8d2e5fded709e67c74dbf27227f3ac312ccc949ec8a8ad4",
+      "kernel/gate.ts": "d1b889134bed9bc896a8675ef61b30b921676d50b3fbf099aa22cdfe1c3aa7d7",
       "kernel/old-signer.ts": "03f490db8af9f1d8a4b267aab48a4c438fde3afe932cfd9a67c6333c24bbf018",
       "kernel/partition.ts": "b5e448fd3e8bbcd053371924b6442f47de38a0b4291e25d7d89ff594719216e4",
       "kernel/plain-text.ts": "4dcbb4b090d59d16a3b59b190f6ab9870d54a54d72f69a04ecb6b4274187463a",
-      "kernel/read.ts": "34b2099418624ccbb3c6cb9426b9c27bba6e09cd8c48d4624db750a9f862693b",
-      "kernel/release.ts": "548485a746109818790e1f4c85516ea24d14b26ecac5b986681a8044fc084011",
+      "kernel/read.ts": "37bc1e2bbd4311179d812e4e5f6487c27ef581d6f97994398c61ba2bc371cc3e",
+      "kernel/release.ts": "8c36faae036f64072ab3c4de175b69ea3a9a924566ec101037804fcde48a9677",
       "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
       "kernel/sdk/chains.ts": "26e1efec7f60d42c3470d99be38f9f61153004c3d8e16119870ca6b3dfe3b617",
-      "kernel/sdk/error-codes.ts": "19c491be192d33b1c98da8324bee52d155b06f073bfad29dcf621e9ffa0637d9",
-      "kernel/sdk/errors.ts": "c3f497769b90fedd94baef0bc2ec2a253de834494950cfbea2f7efbbc64155e0",
+      "kernel/sdk/error-codes.ts": "cf836a7eaf636c46212e20127c7bef0c5891f20d12b43634d96a648c67fc5202",
+      "kernel/sdk/errors.ts": "d97beb3a5eab4c64502bdb9ad73acf0dd46510d76baa8465cad648645feb2514",
       "kernel/sdk/execution-proof.ts": "735197d0ebb69c611f4e037e2d2cfc9acb9861a460263389c9ed2aa6f9c1187f",
+      "kernel/sdk/header-fields.ts": "5dade44359885d524a8a9cdcd39dc520fb2c307e2ac52d4bd9627d1e60b0ca97",
       "kernel/sdk/intent-states.ts": "7713d941a73c0f9e2eb3b020016306249d0887ae89aa2498b7eedc3f398455d8",
-      "kernel/sdk/kernel/build.ts": "8ef2184a23f9bf48dc53c85384b768da48610373c71233e53b68db15aaadd407",
+      "kernel/sdk/kernel/build.ts": "b6785793ebae491e58f29deb3922c0069f846257818d8cc45564af015e338206",
       "kernel/sdk/kernel/claims.ts": "f1954b90a9e12853495b756c7e2e571fe1e671bb32962879fab62626c06a4a16",
       "kernel/sdk/kernel/midnight-state.ts": "4ce6f00804356584ab620c6b8d2de9bdb27734bf8edf27dc0191a0857a2c1313",
       "kernel/sdk/kernel/midnight.ts": "f288baa16d3de3452d9f067a7924009abe5b4e40c0b0c520bb00b211909c7a65",
       "kernel/sdk/kernel/order.ts": "9a12e32b5ea488d3eca61ee09699dff417aa37ab4913d426ca5e9cde6f893d8b",
-      "kernel/sdk/kernel/wire.ts": "8a2770826987853d7f146a31781ffb3176b06cca26fa44e5fd7764cc2feb932c",
+      "kernel/sdk/kernel/wire.ts": "3909e54340a53124b016751fe5dffc79ddfe50fcdb9bbe25720939027848a7ed",
       "kernel/sdk/midnight-address.ts": "bef9e85e751a5fed63ab41b3a90a3cf0426b414a2764c95ead8cfcf4ee81ad28",
+      "kernel/sdk/parameters.ts": "2571a05b21b9ab3706ebf1699b7a8ffae21f55b77add720ca5985db60bf30afc",
       "kernel/sdk/random.ts": "b887fd2eca56b60ab6e76a0ddb840b1d4aebeacdbb8c6c0ac9b4bf214a04d71a",
       "kernel/sdk/retry-safety.ts": "1662d271be1138e6fa1b1fa812d050fc2966175b215272969fe8f28799e261b7",
       "kernel/sdk/send-state.ts": "4f6ee05e3bf652ccf79b508dd80cffc84aa95dfe2925dfc0f305fbe254743b92",
@@ -85,7 +88,7 @@
     }
   },
   "types": {
-    "commit": "7bcff547d0d689b50e7c9c2c59a7c84a4d0dc109",
+    "commit": "9bad7e6edd58f078d8b8ca2899c2c8b64104fcc5",
     "files": {
       "src/types.ts": "6dd2f2ee1fc60fb2f32d5adba0271313b8264cbdf16be0f6b3cf9fc619578e8f",
       "src/binding/leg-order.ts": "fbe03c2284eb4fc5151c2556a77c04d884d18cc3eca93589cf05121b5e8ff22b",
@@ -94,7 +97,8 @@
       "src/binding/request.ts": "1496bfe46c287cd30899a780d0ad533f494d64e1a527bacf70a11063e9849cf7",
       "src/binding/operation-id.ts": "5a6e7fdc2d91307c52cdd11cb23382d0a643b1861f6b2769b2a2fede03e3bcae",
       "src/binding/policy-binding.ts": "cc9ab2c51f25f58d7bc4e7bda46a600ee7d52ecefb86bc9c0d990bb096b2cd4a",
-      "src/binding/kernel-update.ts": "4d597254830df0208cc26a691c91eb64b3ef65cd083c0512eac8b7dcbea04363"
+      "src/binding/kernel-update.ts": "c298cda27fac8fd462409960737a29662ac0f735a0673700dd69ffb9c9b48b88",
+      "src/binding/kernel-release.ts": "0ebf3cc6430b887426754ca8d4a85ce9633aa936ec6714566803fd0596b54565"
     }
   }
 }

@@ -11,7 +11,7 @@ import { isFlaggedCall } from '../binding/kernel-actions.js';
 import type { TokenRegistry } from '../core/calldata-registry.js';
 import { tokenCallOf } from './token-call.js';
 import { kernelRefusal, readKernelRequest, type KernelReading, type KernelRefusal } from './read.js';
-import type { KernelReleaseList } from './release.js';
+import { releaseNow, type KernelReleaseList } from './release.js';
 import { kernelDigest, kernelView, plainText, type KernelView } from './view.js';
 import { isDisplay, verifiedSummaryHash } from '../handoff/summary.js';
 
@@ -26,7 +26,7 @@ export interface KernelContext {
   instructions?: ReadonlyMap<string, unknown>;
   /** the seat approves only calls that it understands (SEAT_DECODED_REVIEW=required without SEAT_ALLOW_RAW): see `unlistedCall` */
   understoodOnly?: boolean;
-  /** the released verifiers; null when the seat has no list */
+  /** the released verifiers, with the lists that follow; null when the seat has no list */
   release: KernelReleaseList | null;
 }
 
@@ -77,7 +77,7 @@ export function kernelScreen(request: PolicyRequest, ctx: KernelContext, nowMs: 
   const reading = readKernelRequest(request);
   if (reading.state === 'none') return undefined;
   const refusal = kernelRefusalAt(reading, ctx, nowMs);
-  const view = reading.state === 'read' ? kernelView(reading, ctx.registry, ctx.release, { anchors: ctx.anchors ?? new Set(), instructions: ctx.instructions ?? new Map() }) : null;
+  const view = reading.state === 'read' ? kernelView(reading, ctx.registry, releaseNow(ctx.release, nowMs), { anchors: ctx.anchors ?? new Set(), instructions: ctx.instructions ?? new Map() }) : null;
   const unread = reading.state === 'unreadable' ? reading : null;
   return { about: unread?.about ?? 'kernel', contradicted: unread?.sent === true, view, refusal, digest: view === null || refusal !== null ? null : kernelDigest(view), signerLines: signerLines(request) };
 }

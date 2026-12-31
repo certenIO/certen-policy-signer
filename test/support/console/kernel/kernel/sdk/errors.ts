@@ -38,6 +38,7 @@ export class CertenError extends Error {
   /** The writes that have left, or may have, before this error, in their order. */
   public readonly sent?: readonly SentWrite[];
   private again?: string;
+  private stopped?: string;
   /** With `outcomeUnknown`: the Idempotency-Key that write carried, where the gateway answers a repeat with the same key for the first one. */
   public readonly idempotencyKey?: string;
 
@@ -66,6 +67,12 @@ export class CertenError extends Error {
     return Object.assign(this, { sent: all, outcomeUnknown: this.outcomeUnknown || canSucceedLater(this.status, this.code), again: this.again ?? again });
   }
 
+  /** The refusal is about a request that an earlier call, or somebody else, may have signed: this one did nothing, and that one can be on its way. */
+  speaksOfAnEarlier(write: SentWrite): this { return Object.assign(this, { sent: [write, ...(this.sent ?? [])], outcomeUnknown: true }); }
+
+  /** The call of several writes that this error ended: what goes on, which are out and which are left. It is all of `guidance` then: the general words, not to send it anew, read like a contradiction beside a call that may be repeated. */
+  stoppedAt(words: string): this { return Object.assign(this, { stopped: words }); }
+
   /**
    * True when sending this same request again can succeed, and cannot do a write twice.
    *
@@ -79,6 +86,7 @@ export class CertenError extends Error {
 
   /** What to do instead of sending the request again, when that is not obvious. */
   get guidance(): string | undefined {
+    if (this.stopped) return this.stopped;
     const by = sentInWords(this.sent ?? []);
     if (this.code === 'WRITE_NOT_SEEN') {
       return `Sign the same request again, by the same id${by ? ` (${by})` : ''}: its transaction and hash stay the same, so it cannot run twice. Never create a new request for it: that `
@@ -148,7 +156,7 @@ export const HEADER_AUTHORITY_NOT_EXECUTABLE = 'HEADER_AUTHORITY_NOT_EXECUTABLE'
  *
  * The gateway's operator has opted out of header authorities (`INTENT_HEADER_AUTHORITIES=reject`).
  * It refuses the field by name rather than dropping a co-signer the caller asked for. A payment from a
- * kernel account refuses the field on every gateway (`KERNEL_AUTHORITIES_ON_ACCOUNT`).
+ * kernel account refuses the field too where the gateway's proofs do not read it yet (`KERNEL_AUTHORITIES_ON_ACCOUNT`).
  *
  * The remedy is not a retry. Make the party that must co-sign an authority on the account that pays
  * (`<adi>/kernel`, via `governance` `add_authority`): every payment then waits for its signature.
@@ -159,7 +167,7 @@ export class CertenHeaderAuthorityNotExecutableError extends CertenBadRequestErr
     return 'This gateway has turned off header authorities (INTENT_HEADER_AUTHORITIES=reject). '
       + 'Remove additional_authorities and put the party that must co-sign on the account\'s authorities instead: governance '
       + 'add_authority on the account that pays (<adi>/kernel). Every payment from it then waits for that signature. A payment from a '
-      + 'kernel account takes no additional_authorities on any gateway.';
+      + 'kernel account takes additional_authorities only where the gateway has turned them on for it.';
   }
 }
 
