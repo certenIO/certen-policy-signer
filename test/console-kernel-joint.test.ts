@@ -267,7 +267,7 @@ describe('both refuse the same', () => {
 /** VR T-514: the Console and the signer go by the same list in the same second, and when they have two different ones, each names its own. The addresses are invented. */
 describe('the release list and the one that follows it, in both', () => {
   const CHAIN = 84532, FROM = NOW_S + 600, KERNEL = a20('1a'), EPOCH = h32('00');
-  const at: Record<string, string> = { A4: a20('a4'), B4: a20('b4'), A9: a20('a9'), C9: a20('c9'), X: a20('99') };
+  const at: Record<string, string> = { A4: a20('a4'), B4: a20('b4'), A9: a20('a9'), C9: a20('c9'), X: a20('99'), Y: a20('98') };
   const row = (n: string, more: object = {}) => ({ name: n, address: at[n]!, codeHash: h32('cc'), partition: 'BVN1', ...more });
   const pair = [row('A9', { role: 'payments', anchor: a20('e9') }), row('C9', { role: 'control', anchor: a20('e9') })];
   const list = (release: string, verifiers: object[]) => ({ release, kernelCreationHash: h32('aa'), chains: { [CHAIN]: { verifiers } }, routing: { overrides: [{ account: 'acc://bvn-BVN1.acme', partition: 'BVN1' }], routes: [{ partition: 'BVN1' }] } });
@@ -282,15 +282,15 @@ describe('the release list and the one that follows it, in both', () => {
     return writeOf([hex(encodeKernelIndex([{ chainId: BigInt(CHAIN), kernel: KERNEL, kind: 2, payloadHash: kernelKeccak(payload), epoch: EPOCH, notBefore: BigInt(NOW_S - 60), notAfter: BigInt(FROM + 3600), afterTx: h32('af') }] as never)), hex(payload)], KERNEL_ACCOUNT, {});
   };
   /** The two answers about one change at one time: the Console's (its page and its approval) on the request that the signer sends, and the signer's vote after a yes. */
-  const both = async (seat: object, signer: object, has: string[], add: string[], remove: string[], atS: number) => {
-    const control = () => new KernelControlCheck({ list: readKernelReleaseList(signer), rpcs: new Map([[BigInt(CHAIN), node(has)]]), now: () => atS * 1000 });
+  const both = async (seat: object, signer: object, has: string[] | null, add: string[], remove: string[], atS: number, signerAtS = atS) => {
+    const control = () => new KernelControlCheck({ list: readKernelReleaseList(signer), ...(has === null ? {} : { rpcs: new Map([[BigInt(CHAIN), node(has)]]) }), now: () => signerAtS * 1000 });
     const t = change(add, remove);
     const request = wire((await decide(t, { decision: 'pending', kernelControl: control() })).request);
     const ctx: KernelContext = { registry: { schema: 'certen.tokenreg/v1', tokens: [] }, release: kernelReleaseFromEnv({ SEAT_KERNEL_RELEASE_LIST: JSON.stringify(seat) }) };
     const screen = kernelScreen(request, ctx, atS * 1000)!, judged = judgeKernelApproval(request, screen.digest ?? 'x', ctx, atS * 1000);
     expect(judged.ok).toBe(screen.refusal === null);
     const vote = await decide(t, { kernelControl: control() }), receipt = await vote.store.getReceipt(vote.txHash);
-    return { console: screen.refusal?.code ?? 'ok', words: screen.refusal?.detail ?? '', signer: vote.out.lastError ?? vote.out.status, reason: receipt?.reason ?? '' };
+    return { console: screen.refusal?.code ?? 'ok', words: screen.refusal?.detail ?? '', signer: (vote.out.lastError ?? vote.out.status).split(':')[0], reason: receipt?.reason ?? '' };
   };
   const SAYS = { verifier_not_released: 'kernel_verifier_not_released', verifiers_unknown: 'kernel_verifiers_unknown', update_coming: 'kernel_update_coming', ok: 'signed' } as Record<string, string>;
   const CHANGES: [string, string[], string[], string[], string, string][] = [
@@ -299,9 +299,22 @@ describe('the release list and the one that follows it, in both', () => {
     ['the pair goes, the old one stays', ['A4', 'A9', 'C9'], [], ['A9', 'C9'], 'verifiers_unknown', 'update_coming'],
     ['one of two old ones goes, beside the pair', ['A4', 'B4', 'A9', 'C9'], [], ['B4'], 'ok', 'ok'],
     ['a stranger is added', ['A4'], ['X'], [], 'verifier_not_released', 'verifier_not_released'],
+    ['one of two strangers goes, and without that the pair has no room (T-552)', ['A4', 'X', 'Y'], [], ['X'], 'verifiers_unknown', 'ok'],
+    ['the last stranger goes, beside one of version 4 that is not needed', ['A4', 'B4', 'X'], [], ['X'], 'verifiers_unknown', 'verifiers_unknown'],
+    ['a stranger goes, and there is room', ['A4', 'X'], [], ['X'], 'verifiers_unknown', 'verifiers_unknown'],
   ];
   it.each(CHANGES)('%s: one answer in both, before the second and from it on', async (_n, has, add, remove, before, from) => {
-    for (const [s, want] of [[FROM - 1, before], [FROM, from]] as const) expect(await both(BOTH, BOTH, has, add, remove, s), String(s)).toMatchObject({ console: want, signer: SAYS[want] });
+    for (const [s, want] of [[FROM - 601, before], [FROM, from]] as const) expect(await both(BOTH, BOTH, has, add, remove, s), String(s)).toMatchObject({ console: want, signer: SAYS[want] });
+    // T-546: what is refused now and allowed in a minute is not refused for good
+    expect(await both(BOTH, BOTH, has, add, remove, FROM - 1)).toMatchObject({ console: before, signer: before !== 'ok' && from === 'ok' ? 'kernel_release_list_changes' : SAYS[before] });
+  });
+  it('when no node says what the account has, no verifier goes in either, so nobody approves what the signer then refuses for good (T-546)', async () => {
+    for (const s of [FROM - 601, FROM]) expect(await both(BOTH, BOTH, null, [], ['A4'], s), String(s)).toMatchObject({ console: 'verifiers_unknown', signer: 'kernel_verifiers_unknown' });
+  });
+  it.each(CHANGES)('%s: when the Console\'s clock is a minute ahead, the signer waits for what is right then, and casts its vote in its own minute (T-546)', async (_n, has, add, remove, before, from) => {
+    const [ahead, then] = [await both(BOTH, BOTH, has, add, remove, FROM, FROM - 60), await both(BOTH, BOTH, has, add, remove, FROM + 60, FROM)];
+    expect([ahead.console, then.console, then.signer]).toEqual([from, from, SAYS[from]]);
+    expect(ahead.signer).toBe(before !== 'ok' && from === 'ok' ? 'kernel_release_list_changes' : SAYS[before]);
   });
   it.each(CHANGES)('%s: when one has the new list and the other the old one, nothing gets through that one of them refuses, and the refusal names its list', async (_n, has, add, remove, before, from) => {
     const names = [`testnet-before, sha256 ${sumOf(OLD).slice(0, 12)}`, `testnet-next, sha256 ${sumOf(NEW).slice(0, 12)}`];

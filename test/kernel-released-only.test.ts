@@ -3,6 +3,8 @@
  * a seat whose own engine does not look at `unknownTargets` would give the account away. FICTIONAL.
  */
 import { describe, expect, it } from 'vitest';
+import type { Rpc } from '../src/binding/evm-execution.js';
+import { keccak256 } from '../src/core/calldata-keccak.js';
 import { KernelControlCheck, readKernelReleaseList } from '../src/kernel-control.js';
 import { encodeKernelMidnightPayload, midnightKernelWord, midnightRecordId } from './support/console/kernel/kernel/sdk/kernel/midnight.js';
 import { decide } from './support/decision-rig.js';
@@ -20,8 +22,12 @@ const evm = (...ops: [number, string, string][]) => kernelTx([{ chainId: CHAIN, 
   payload: word(0x40) + '01'.repeat(32) + word(ops.length) + ops.map(([k, x, c]) => word(k) + x.slice(2).padStart(64, '0') + c.slice(2)).join('') }]);
 const midnight = (ops: object) => kernelTx([{ chainId: Number(MIDNIGHT), kernel: midnightKernelWord(KERNEL_MN), kind: 2, notAfter: NOW_S + 3600,
   payload: Buffer.from(encodeKernelMidnightPayload({ address: KERNEL_MN, kind: 2, salt: h('5a'), ...ops } as never, MIDNIGHT)).toString('hex') }]);
-const vote = async (tx: unknown, l: object = list(), decision?: 'deny') => {
-  const r = await decide(tx as never, { kernelControl: new KernelControlCheck({ list: readKernelReleaseList(l) }), ...(decision ? { decision, options: { submitRejectVote: true } } : {}) });
+const EPOCH = '0x' + Buffer.from(keccak256(Buffer.from('epoch()'))).toString('hex').slice(0, 8);
+/** `has`: what a node says that the account has. Without one nobody knows it, and then no verifier is taken away (T-546). */
+const node = (has: string[]): Rpc => async (method, params) => (method === 'eth_chainId' ? '0x' + CHAIN.toString(16)
+  : (params as [{ data: string }])[0].data === EPOCH ? h('00') : '0x' + [0, 1, 2, 3].map((i) => (has[i] ?? '0x').slice(2).padStart(64, '0')).join('') + '00'.repeat(128));
+const vote = async (tx: unknown, l: object = list(), decision?: 'deny', has?: string[]) => {
+  const r = await decide(tx as never, { kernelControl: new KernelControlCheck({ list: readKernelReleaseList(l), ...(has ? { rpcs: new Map([[BigInt(CHAIN), node(has)]]) } : {}) }), ...(decision ? { decision, options: { submitRejectVote: true } } : {}) });
   return { said: r.out.lastError ?? r.out.status, votes: r.acc.submissions.length, reason: (await r.store.getReceipt(r.txHash))?.reason };
 };
 const no = (said: string) => ({ said, votes: 0 }), yes = { said: 'signed', votes: 1 };
@@ -45,8 +51,8 @@ describe('only what is released gets power over an account', () => {
     expect(new KernelControlCheck().refusal(evm([3, HELPER, CODE]), {})?.lastError).toBe('kernel_release_list_missing');
   });
   it('taking power away needs no row, but a word: a strange verifier goes when the list says that it is no use to anybody (T-514), and the helper goes without a list', async () => {
-    expect(await vote(evm([2, a('99'), h('00')]))).toMatchObject(no('kernel_verifiers_unknown'));
-    expect(await vote(evm([2, a('99'), h('00')]), list({ nobodySigns: [a('99')] }))).toMatchObject(yes);
+    for (const has of [undefined, [A, a('99')]]) expect(await vote(evm([2, a('99'), h('00')]), list(), undefined, has)).toMatchObject(no('kernel_verifiers_unknown'));
+    expect(await vote(evm([2, a('99'), h('00')]), list({ nobodySigns: [a('99')] }), undefined, [A, a('99')])).toMatchObject(yes);
     expect(new KernelControlCheck().refusal(evm([3, a('00'), h('00')]), {})).toBeUndefined();
   });
   it('T-431: nobody signs for the validators\' verifier unless the list says so, nor for one that the list calls dead: it is not added, also beside a good one, and it can go', async () => {
@@ -58,7 +64,7 @@ describe('only what is released gets power over an account', () => {
     expect(await vote(evm([1, V, CODE]), old({ somebodySigns: [V], nobodySigns: [up] }))).toMatchObject(no('kernel_verifier_nobody_signs'));
     expect(await vote(evm([1, V, CODE]), old({}, 'B'))).toMatchObject(yes);
     expect(await vote(evm([1, V, CODE]), old({ nobodySigns: [up] }, 'B'))).toMatchObject(no('kernel_verifier_nobody_signs'));
-    expect(await vote(evm([2, V, CODE]), old({}))).toMatchObject(yes);
+    expect(await vote(evm([2, V, CODE]), old({}), undefined, [A, V])).toMatchObject(yes);
   });
   it('a record of attestors on Midnight: by its id', async () => {
     const change = midnight({ ops: [{ op: 'add', id: ID }, { op: 'remove', id: h('d1') }], added: record });

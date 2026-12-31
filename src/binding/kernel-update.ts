@@ -61,11 +61,16 @@ export function rowsForUpdate(chain: UpdateChain | null, homes: readonly string[
   return (chain?.verifiers ?? []).filter((r) => r.role !== undefined && r.partition !== undefined && !dead.has(low(r.address)) && (homes.length === 0 || homes.some((p) => same(p, r.partition!))));
 }
 
+/** The whole pairs for the next rules that the list names for a partition of the change: the one for payments and the one for changes of control, over one anchor. */
+function pairsOf(c: UpdateChange): [string, string][] {
+  const next = rowsForUpdate(c.chain, [c.partition, c.movingTo].filter((p): p is string => p !== null));
+  return next.filter((a) => a.role === 'payments' && a.anchor !== undefined).flatMap((a) => next
+    .filter((b) => b.role === 'control' && b.anchor !== undefined && low(b.anchor) === low(a.anchor!) && same(b.partition!, a.partition!)).map((b): [string, string] => [low(a.address), low(b.address)]));
+}
 /** Whether these verifiers hold a whole pair for the next rules on a partition of the change, or one of the validators for which somebody signs. */
 function wholeOf(c: UpdateChange): (set: readonly string[]) => boolean {
-  const next = rowsForUpdate(c.chain, [c.partition, c.movingTo].filter((p): p is string => p !== null)), signed = signedOf(c.chain);
-  return (set) => set.some(signed) || next.some((a) => a.role === 'payments' && a.anchor !== undefined && set.includes(low(a.address))
-    && next.some((b) => b.role === 'control' && b.anchor !== undefined && low(b.anchor) === low(a.anchor!) && same(b.partition!, a.partition!) && set.includes(low(b.address))));
+  const pairs = pairsOf(c), signed = signedOf(c.chain);
+  return (set) => set.some(signed) || pairs.some((pair) => pair.every((a) => set.includes(a)));
 }
 /** One of the validators for which the list says that somebody signs. */
 function signedOf(chain: UpdateChain | null): (a: string) => boolean {
@@ -104,20 +109,31 @@ export function forUpdate(c: UpdateChange): ForUpdate {
 /**
  * VR T-514: what the change does to verifiers that the list does not name. Such a one can be what keeps the account alive, a pair that a list of before does not know yet, or a stranger's:
  * nobody can tell from here, so it is neither taken away nor left alone without a word.
- * `goes`: one is taken away, and no whole pair that the list knows stays. `alone`: something is taken away, and of what stays the list knows none that works. `unknown`: what the account has is
- * not known, so nobody can say what stays. `fine`: none of these. `who`: the verifiers it is about. A list knows one also by naming it in `nobodySigns`: that is the word with which a stranger's is taken away.
+ * `goes`: one is taken away, and no whole pair that the list knows stays. `room` (T-552): the same, and the account is full, so the pair that the list names for its partition cannot come first; one
+ * goes, in a change of its own, and one that the list knows to work stays. The CERTEN SDK (`kernelNext`) says to do so. Only while there are two or more that the list does not name: the last one stays,
+ * and what makes room is one that the list names, or two changes would take a pair away that the list does not know. `alone`: something is taken away, and of what
+ * stays the list knows none that works. `unknown`: what the account has is not known, so nobody can say what stays; or where it is is not, and `who` goes and nothing that stays reads the same partition.
+ * `fine`: none of these. `who`: the verifiers it is about. A list knows one also by naming it in `nobodySigns`: that is the word with which a stranger's is taken away.
  * No list has to be the right one for this: with one of before the update as with the next, a pair of version 5 is not taken away and version 4 left alone. Pure.
  */
-export interface Unlisted { verdict: 'fine' | 'goes' | 'alone' | 'unknown'; who: string[] }
+export interface Unlisted { verdict: 'fine' | 'room' | 'goes' | 'alone' | 'unknown'; who: string[] }
 export function unlisted(c: UpdateChange): Unlisted {
   const last = new Map(c.ops.map((o) => [low(o.address), o.add])), rows = c.chain?.verifiers ?? [];
   const gone = [...last].filter(([, there]) => !there).map(([a]) => a), adds = [...last].filter(([, there]) => there).map(([a]) => a);
   if (gone.length === 0 || rows.length === 0) return { verdict: 'fine', who: [] };
   const marked = new Set((c.chain?.nobodySigns ?? []).map(low)), homes = [c.partition, c.movingTo].filter((p): p is string => p !== null);
-  const after = [...(c.current ?? []).map(low).filter((a) => a !== NOBODY && last.get(a) !== false), ...adds];
-  const strange = gone.filter((a) => !marked.has(a) && !rows.some((r) => low(r.address) === a));
-  if (strange.length > 0 && !wholeOf(c)(after)) return { verdict: 'goes', who: strange };
-  const works = (a: string): boolean => deadRow(c.chain, a) === undefined && rows.some((r) => low(r.address) === a && (r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
-  if (after.some(works)) return { verdict: 'fine', who: [] };
-  return c.current === null ? { verdict: 'unknown', who: [] } : { verdict: 'alone', who: [...new Set(after)] };
+  const now = [...new Set((c.current ?? []).map(low).filter((a) => a !== NOBODY))];
+  const after = [...new Set([...now.filter((a) => last.get(a) !== false), ...adds])];
+  const live = (a: string): UpdateRow[] => (deadRow(c.chain, a) === undefined ? rows.filter((r) => low(r.address) === a) : []);
+  const works = after.some((a) => live(a).some((r) => r.partition === undefined || homes.length === 0 || homes.some((p) => same(p, r.partition!))));
+  const unnamed = (a: string): boolean => a !== NOBODY && !marked.has(a) && !rows.some((r) => low(r.address) === a), strange = gone.filter(unnamed);
+  if (strange.length > 0 && !wholeOf(c)(after)) {
+    const full = now.filter(unnamed).length > 1 && pairsOf(c).some((pair) => now.length + pair.filter((a) => !now.includes(a)).length > 4);
+    return { verdict: c.current !== null && full && works && homes.length > 0 && gone.length === 1 && adds.length === 0 ? 'room' : 'goes', who: strange };
+  }
+  if (!works) return c.current === null ? { verdict: 'unknown', who: [] } : { verdict: 'alone', who: after };
+  // Without the partition one of any counts, and what stays can read another one than what goes.
+  const read = (partition: string): boolean => after.some((a) => live(a).some((r) => r.partition === undefined || same(r.partition, partition)));
+  const lost = homes.length > 0 ? [] : gone.filter((a) => live(a).some((r) => r.partition !== undefined && !read(r.partition)));
+  return lost.length > 0 ? { verdict: 'unknown', who: lost } : { verdict: 'fine', who: [] };
 }

@@ -14,6 +14,20 @@ export interface DatedList { release?: string; later?: readonly LaterList<DatedL
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const MEMBERS = ['validFrom', 'sha256', 'list'];
+const OF_LIST = ['release', 'kernelCreationHash', 'routing', 'chains', 'later'], OF_CHAIN = ['verifiers', 'helpers', 'nobodySigns', 'somebodySigns'];
+
+/**
+ * VR T-546: a member of a list, or of one of its chains, that nobody reads, or undefined. With `Later` for `later` the list would not change over on the day, and with `nobodysigns` a verifier for which
+ * nobody signs would count: a misspelt member must not read as one that is not there.
+ */
+export function oddMember(list: Record<string, unknown>): string | undefined {
+  const odd = (x: object, known: readonly string[], at: string): string | undefined => {
+    const k = Object.keys(x).find((m) => !known.includes(m));
+    return k === undefined ? undefined : `${at}it has a member ${JSON.stringify(k)} that nobody here knows (${known.join(', ')})`;
+  };
+  const chains = isObj(list['chains']) ? Object.entries(list['chains']) : [];
+  return odd(list, OF_LIST, '') ?? chains.map(([id, c]) => (isObj(c) ? odd(c, OF_CHAIN, `chain ${id}: `) : undefined)).find((x) => x !== undefined);
+}
 
 /** The sum by which a list is named: that of the list itself, without those that follow it. */
 export function sumOf(list: object): string {
@@ -46,6 +60,12 @@ export function laterProblem(later: unknown, read: (list: unknown) => void): str
 export function releaseAt<L extends DatedList>(list: L, nowMs: number): L {
   const begun = (list.later ?? []).filter((x) => Number(x.validFrom) * 1000 <= nowMs);
   return begun.length === 0 ? list : (begun[begun.length - 1]!.list as L);
+}
+
+/** The list that follows the one of now, and when, if it begins within this time. */
+export function listSoon<L extends DatedList>(list: L, nowMs: number, withinMs: number): { fromMs: number; list: L } | undefined {
+  const next = (list.later ?? []).find((x) => Number(x.validFrom) * 1000 > nowMs);
+  return next === undefined || Number(next.validFrom) * 1000 - nowMs > withinMs ? undefined : { fromMs: Number(next.validFrom) * 1000, list: next.list as L };
 }
 
 const short = (l: DatedList): string => `${typeof l.release === 'string' ? l.release.replace(/[^\w.:-]/g, '?').slice(0, 60) : 'without a name'}, sha256 ${sumOf(l).slice(0, 12)}`;

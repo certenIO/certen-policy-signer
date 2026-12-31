@@ -279,7 +279,11 @@ Under every policy the signer casts no approve vote on such a change when
   added record of attestors is held to the list by its id. Taking the helper away needs no row for it;
 - it takes away a verifier that the list does not name, and no whole pair that the list names stays; or, of what stays, the list names none that works (`kernel_verifiers_unknown`).
   Nobody here can tell whether such a verifier is a pair of the next rules that a list of before does not know, or a stranger's. So with an old list too the pair is not taken away and version 4
-  left alone, which would lock the account for good at the update. To be rid of a stranger's: add a pair of the list first, or name the address in `nobodySigns` of the chain;
+  left alone, which would lock the account for good at the update. To be rid of a stranger's: add a pair of the list first, or name the address in `nobodySigns` of the chain.
+  One way stays open: when the account is full, so that the pair of the list has no room (four verifiers at most), and one that works stays, one of several such verifiers may go in a change of
+  its own. It is written to the log by its address, and the console shows it on the page. The last such one stays: one that the list names makes the room then;
+- it takes a verifier away, and what stays is not known (`kernel_verifiers_unknown`): no node says what the account has (`relay.evm`), or the list has no `routing` and nothing that stays reads the
+  partition of what goes;
 - it adds a verifier for which nobody signs any more (`kernel_verifier_nobody_signs`): one that the list names in `nobodySigns`, or the validators' (`V`, `V1`) without
   `somebodySigns`. It proves nothing, and whoever has its old keys could move what the account holds.
 
@@ -289,8 +293,7 @@ A listed verifier of another partition than the account's gives nobody power, it
 All signers that ask one approval console about the same account need the same list and a node for the same chains. `kernelNow` is part of what the console compares
 between two questions: when one signer sends it and another does not, each question opens the item anew and the votes start over.
 
-When the list names such verifiers only for other partitions than the account's, nothing was compared: the signer goes on and writes one warning to its log. The same goes for a verifier of the
-list that is taken away while no node says what the account has.
+When the list names such verifiers only for other partitions than the account's, nothing was compared: the signer goes on and writes one warning to its log.
 
 **The list and the one that follows it.** The list can carry its successors, so that nobody has to change a file at the hour of a release:
 
@@ -300,7 +303,7 @@ list that is taken away while no node says what the account has.
 ```
 
 From the second `validFrom` on the signer goes by that list, by its clock and without a restart. The approval console reads the same form and changes over in the same second. All lists are checked
-at the start: a wrong sum, or a list that cannot be read, refuses the boot. Every refusal above names the list that was asked by its release and sum, and the one that follows: when the console
+at the start: a wrong sum, a list that cannot be read, or a member that nobody reads (`Later` for `later`), refuses the boot. Every refusal above names the list that was asked by its release and sum, and the one that follows: when the console
 said yes and the signer no, compare the two.
 
 This signer is not told that Accumulate is about to move an account to another partition. A change that gets the account ready for the move, by adding the pair of the
@@ -308,7 +311,8 @@ partition it goes to, is refused (`kernel_update_coming`) until the account is t
 
 A node that is configured and does not answer is no verdict: the request waits (`kernel_verifiers_unreadable`) and is asked again. So does a change whose leg names
 another epoch than the one the account is in (`kernel_epoch_differs`): what the account has now is not what that change will meet. It is judged when the change before
-it has run. One that is out of date waits until its deadline. Officer intake holds an
+it has run. One that is out of date waits until its deadline. And so does, for ten minutes at most, a change that the list of now refuses and the next one allows
+(`kernel_release_list_changes`): the clock of whoever approved it can be ahead of this one, and a refusal here is final. Officer intake holds an
 approve to the same, when it is prepared and when it is submitted. A reject is never withheld for it.
 
 ### Wrapper mode: `wrapper` and `attachmentKind`
