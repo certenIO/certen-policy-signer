@@ -229,12 +229,14 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
   if (dead !== undefined) return { code: 'nobody_signs', detail: `nobody signs for verifier ${dead.name} (${low(dead.address)}) any more: added, it proves nothing, and whoever has its old keys could move what the account holds` };
   // T-514: the same rule as the signer's, with whichever list this console has.
   const strange = unlistedIn(list, change), them = strange.who.length === 1 ? 'it' : 'them';
-  // When the signer did not say what the account has, `who` is empty: the page says that it is not known, and the signer casts no approve vote (T-546).
-  if (strange.verdict === 'unknown' && strange.who.length > 0) {
-    return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away from ${account} on chain ${chainId}, and nothing that stays reads the same partition of Accumulate. The list of released verifiers has no routing table that says on which partition the account is, so ${them === 'it' ? 'this can be its own one' : 'one of these can be its own'}` };
+  // T-546: as in the signer, which would refuse it after the approval, for good.
+  if (strange.verdict === 'unknown') {
+    return { code: 'verifiers_unknown', detail: strange.who.length === 0
+      ? `this takes a verifier away from ${account} on chain ${chainId}, and the signer did not say which verifiers the account has now (kernelNow), so it is not known whether one that works stays. The signer needs a node for this network (relay.evm); the item opens again when it asks next`
+      : `this takes ${strange.who.join(' and ')} away from ${account} on chain ${chainId}, and nothing that stays reads the same partition of Accumulate. The list of released verifiers has no routing table that says on which partition the account is, so ${them === 'it' ? 'this can be its own one' : 'one of these can be its own'}` };
   }
   if (strange.verdict === 'goes') {
-    return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away, and the list of released verifiers does not name ${them} for chain ${chainId}, so nobody here can tell whether that is what ${account} needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${them}, or, to be rid of a stranger's, add a pair of the list first, or name it in "nobodySigns" of the chain` };
+    return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away, and the list of released verifiers does not name ${them} for chain ${chainId}, so nobody here can tell whether that is what ${account} needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${them}, or, to be rid of a stranger's, add a pair of the list first (where there is no room for one, take away one that the list names, or, of several that it does not name, a single one, in a change of its own), or name it in "nobodySigns" of the chain` };
   }
   if (strange.verdict === 'alone') {
     return { code: 'verifiers_unknown', detail: `after this change ${account} has ${strange.who.length === 0 ? 'no verifier' : `only ${strange.who.join(' and ')}`} on chain ${chainId}, and the list of released verifiers names none of ${strange.who.length === 0 ? 'its own' : 'them'} as one that works there. Whether the account could still pay, or ever be changed again, nobody here can tell` };

@@ -282,8 +282,8 @@ describe('the release list and the one that follows it, in both', () => {
     return writeOf([hex(encodeKernelIndex([{ chainId: BigInt(CHAIN), kernel: KERNEL, kind: 2, payloadHash: kernelKeccak(payload), epoch: EPOCH, notBefore: BigInt(NOW_S - 60), notAfter: BigInt(FROM + 3600), afterTx: h32('af') }] as never)), hex(payload)], KERNEL_ACCOUNT, {});
   };
   /** The two answers about one change at one time: the Console's (its page and its approval) on the request that the signer sends, and the signer's vote after a yes. */
-  const both = async (seat: object, signer: object, has: string[], add: string[], remove: string[], atS: number, signerAtS = atS) => {
-    const control = () => new KernelControlCheck({ list: readKernelReleaseList(signer), rpcs: new Map([[BigInt(CHAIN), node(has)]]), now: () => signerAtS * 1000 });
+  const both = async (seat: object, signer: object, has: string[] | null, add: string[], remove: string[], atS: number, signerAtS = atS) => {
+    const control = () => new KernelControlCheck({ list: readKernelReleaseList(signer), ...(has === null ? {} : { rpcs: new Map([[BigInt(CHAIN), node(has)]]) }), now: () => signerAtS * 1000 });
     const t = change(add, remove);
     const request = wire((await decide(t, { decision: 'pending', kernelControl: control() })).request);
     const ctx: KernelContext = { registry: { schema: 'certen.tokenreg/v1', tokens: [] }, release: kernelReleaseFromEnv({ SEAT_KERNEL_RELEASE_LIST: JSON.stringify(seat) }) };
@@ -300,12 +300,16 @@ describe('the release list and the one that follows it, in both', () => {
     ['one of two old ones goes, beside the pair', ['A4', 'B4', 'A9', 'C9'], [], ['B4'], 'ok', 'ok'],
     ['a stranger is added', ['A4'], ['X'], [], 'verifier_not_released', 'verifier_not_released'],
     ['one of two strangers goes, and without that the pair has no room (T-552)', ['A4', 'X', 'Y'], [], ['X'], 'verifiers_unknown', 'ok'],
+    ['the last stranger goes, beside one of version 4 that is not needed', ['A4', 'B4', 'X'], [], ['X'], 'verifiers_unknown', 'verifiers_unknown'],
     ['a stranger goes, and there is room', ['A4', 'X'], [], ['X'], 'verifiers_unknown', 'verifiers_unknown'],
   ];
   it.each(CHANGES)('%s: one answer in both, before the second and from it on', async (_n, has, add, remove, before, from) => {
     for (const [s, want] of [[FROM - 601, before], [FROM, from]] as const) expect(await both(BOTH, BOTH, has, add, remove, s), String(s)).toMatchObject({ console: want, signer: SAYS[want] });
     // T-546: what is refused now and allowed in a minute is not refused for good
     expect(await both(BOTH, BOTH, has, add, remove, FROM - 1)).toMatchObject({ console: before, signer: before !== 'ok' && from === 'ok' ? 'kernel_release_list_changes' : SAYS[before] });
+  });
+  it('when no node says what the account has, no verifier goes in either, so nobody approves what the signer then refuses for good (T-546)', async () => {
+    for (const s of [FROM - 601, FROM]) expect(await both(BOTH, BOTH, null, [], ['A4'], s), String(s)).toMatchObject({ console: 'verifiers_unknown', signer: 'kernel_verifiers_unknown' });
   });
   it.each(CHANGES)('%s: when the Console\'s clock is a minute ahead, the signer waits for what is right then, and casts its vote in its own minute (T-546)', async (_n, has, add, remove, before, from) => {
     const [ahead, then] = [await both(BOTH, BOTH, has, add, remove, FROM, FROM - 60), await both(BOTH, BOTH, has, add, remove, FROM + 60, FROM)];
