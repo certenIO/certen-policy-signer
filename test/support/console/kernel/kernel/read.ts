@@ -18,7 +18,7 @@
 import { TEXT_REPLACED } from '../review/storable.js';
 import { headerApprovers, headerFieldsBytes } from '../contract/binding/kernel-entry.js';
 import type { PolicyRequest } from '../contract/signer-types.js';
-import { helperRefusal, verifierRefusal, type KernelReleaseList, type VerifierRefusal } from './release.js';
+import { helperRefusal, releaseNow, releaseWords, verifierRefusal, type KernelReleaseList, type VerifierRefusal } from './release.js';
 import { decodeKernelIntent, type KernelIntent } from './sdk/kernel/build.js';
 import { KERNEL_MIDNIGHT_MAX_SHIELDED } from './sdk/kernel/midnight.js';
 import { readClaims, type KernelClaims } from './sdk/kernel/claims.js';
@@ -246,6 +246,9 @@ export function kernelRefusal(reading: KernelReading, nowMs: number, release: Ke
   if (BigInt(Math.floor(nowMs / 1000)) >= end) return { code: 'leaf_expiry_passed', detail: `the deadline ${end} (Unix seconds) has passed; it can no longer run` };
   if (kind === 'control') {
     if (release === null) return { code: 'release_list_missing', detail: 'this console has no list of released verifiers (SEAT_KERNEL_RELEASE_LIST), so a change of who controls the money cannot be checked' };
+    const list = releaseNow(release, nowMs)!;
+    // T-514: when the signer has another list than this console, the two answer differently, and this is the reason
+    const named = <T extends KernelRefusal>(r: T): T => ({ ...r, detail: `${r.detail}. This console goes by the release list ${releaseWords(release, nowMs)} (SEAT_KERNEL_RELEASE_LIST); a signer that answers otherwise has another one (kernel.release_list_file)` });
     for (const leg of legs) {
       const ops = [
         ...(leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => (o.kind === 1 ? { op: 'add' as const, address: o.addr, codeHash: o.codeHash } : { op: 'remove' as const, address: o.addr })),
@@ -255,11 +258,11 @@ export function kernelRefusal(reading: KernelReading, nowMs: number, release: Ke
       if (reading.now !== null && reading.now.epoch !== leg.epoch.toLowerCase()) {
         return { code: 'kernel_epoch_differs', detail: `this change is written for epoch ${leg.epoch} of the account, and the account is in ${reading.now.epoch}: another change comes before it, or has run since it was made. Until the account is in its epoch it cannot run, and nobody can say what it leaves` };
       }
-      const bad = verifierRefusal(release, { chainId: leg.chainId, account: reading.intent.header.principal, ops, now: reading.now?.verifiers ?? null });
-      if (bad !== null) return bad;
+      const bad = verifierRefusal(list, { chainId: leg.chainId, account: reading.intent.header.principal, ops, now: reading.now?.verifiers ?? null });
+      if (bad !== null) return named(bad);
       for (const o of (leg.ops ?? []).filter((x) => x.kind === 3)) {
-        const helper = helperRefusal(release, leg.chainId, { address: o.addr, codeHash: o.codeHash });
-        if (helper !== null) return helper;
+        const helper = helperRefusal(list, leg.chainId, { address: o.addr, codeHash: o.codeHash });
+        if (helper !== null) return named(helper);
       }
     }
   }

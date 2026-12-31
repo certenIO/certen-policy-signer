@@ -262,8 +262,8 @@ an `accumulate` entry whose only item is 32 bytes, or is SHA-512(x) followed by 
 ### What a kernel account has now: `kernelNow`
 
 A change of the verifiers of a kernel account (a CONTROL intent) comes with `kernelNow`, `{ chainId, kernel, epoch, verifiers }`: the verifiers that the account has
-now and the epoch it is in, as the kernel itself said at this signer's node. It is there only when `kernel.release_list_file` names a verifier for the next rules of Accumulate on that
-chain and `relay.evm` has a node for it. It is no part of the transaction and in no hash.
+now and the epoch it is in, as the kernel itself said at this signer's node. It is there only when `relay.evm` has a node for that chain, and `kernel.release_list_file` names a verifier for the
+next rules of Accumulate on it or the change takes a verifier away. It is no part of the transaction and in no hash.
 
 Under every policy the signer casts no approve vote on such a change when
 
@@ -276,7 +276,10 @@ Under every policy the signer casts no approve vote on such a change when
   about the update does not, because the update does not reach them;
 - it adds a verifier that the list does not name with this code hash (`kernel_verifier_not_released`), or sets a helper that is not in the list's `helpers`
   (`kernel_helper_not_released`; without a list `kernel_release_list_missing`): whoever such a contract obeys can move everything the account holds. On Midnight the
-  added record of attestors is held to the list by its id. Taking a verifier or the helper away needs no row for it;
+  added record of attestors is held to the list by its id. Taking the helper away needs no row for it;
+- it takes away a verifier that the list does not name, and no whole pair that the list names stays; or, of what stays, the list names none that works (`kernel_verifiers_unknown`).
+  Nobody here can tell whether such a verifier is a pair of the next rules that a list of before does not know, or a stranger's. So with an old list too the pair is not taken away and version 4
+  left alone, which would lock the account for good at the update. To be rid of a stranger's: add a pair of the list first, or name the address in `nobodySigns` of the chain;
 - it adds a verifier for which nobody signs any more (`kernel_verifier_nobody_signs`): one that the list names in `nobodySigns`, or the validators' (`V`, `V1`) without
   `somebodySigns`. It proves nothing, and whoever has its old keys could move what the account holds.
 
@@ -286,7 +289,19 @@ A listed verifier of another partition than the account's gives nobody power, it
 All signers that ask one approval console about the same account need the same list and a node for the same chains. `kernelNow` is part of what the console compares
 between two questions: when one signer sends it and another does not, each question opens the item anew and the votes start over.
 
-When the list names such verifiers only for other partitions than the account's, nothing was compared: the signer goes on and writes one warning to its log.
+When the list names such verifiers only for other partitions than the account's, nothing was compared: the signer goes on and writes one warning to its log. The same goes for a verifier of the
+list that is taken away while no node says what the account has.
+
+**The list and the one that follows it.** The list can carry its successors, so that nobody has to change a file at the hour of a release:
+
+```json
+{ "release": "...", "kernelCreationHash": "0x..", "chains": { }, "routing": { },
+  "later": [{ "validFrom": "1798826400", "sha256": "<sum of JSON.stringify(list)>", "list": { "release": "...", "kernelCreationHash": "0x..", "chains": { }, "routing": { } } }] }
+```
+
+From the second `validFrom` on the signer goes by that list, by its clock and without a restart. The approval console reads the same form and changes over in the same second. All lists are checked
+at the start: a wrong sum, or a list that cannot be read, refuses the boot. Every refusal above names the list that was asked by its release and sum, and the one that follows: when the console
+said yes and the signer no, compare the two.
 
 This signer is not told that Accumulate is about to move an account to another partition. A change that gets the account ready for the move, by adding the pair of the
 partition it goes to, is refused (`kernel_update_coming`) until the account is there; the CERTEN SDK and CLI take it with `movingTo` (`--moving-to`).

@@ -28,6 +28,7 @@ import {
 import { keccak256 } from '../execution-proof.js';
 import { bytesToHex, utf8 } from '../bytes.js';
 import { chainInfo } from '../chains.js';
+import { parameterProblem, type ParameterTable } from '../parameters.js';
 import { normalizeMidnightAddress } from '../midnight-address.js';
 import {
   KERNEL_MIDNIGHT_MAX_SHIELDED, decodeKernelMidnightPayload, encodeKernelMidnightPayload, isKernelMidnightChain, midnightKernelWord, midnightRecordId,
@@ -44,6 +45,11 @@ export const KERNEL_DEFAULT_CHECK_RETURN = true;
 /** Default window: notBefore = now - 60 s, notAfter = now + 24 h (INTENT_WIRE section 2). */
 export const KERNEL_DEFAULT_NOT_BEFORE_OFFSET_S = 60;
 export const KERNEL_DEFAULT_WINDOW_AHEAD_S = 24 * 3600;
+/**
+ * The window for a change that moves an account to the next pair of adapters: an hour less than the seven days that the verifiers take, for they count from the time of a block, and the clock here can be ahead of it. Many accounts are moved at once, and each needs a proof of its own.
+ * `kernelNext` puts it into the change that it gives (`windowSeconds`).
+ */
+export const KERNEL_RELEASE_WINDOW_AHEAD_S = KERNEL_MAX_WINDOW_S - 3600;
 /** `epoch()` selector. */
 export const KERNEL_EPOCH_SELECTOR = '0x' + bytesToHex(keccak256(utf8('epoch()')).subarray(0, 4));
 const SEL_APPROVE_HASH = '0x' + bytesToHex(keccak256(utf8('approveHash(bytes32,address,uint64)')).subarray(0, 4));
@@ -140,6 +146,8 @@ export interface BuildKernelIntentParams {
   /** Window for legs that set none. */
   notBefore?: bigint | number;
   notAfter?: bigint | number;
+  /** How long from now the window lasts, in seconds, where neither the leg nor `notAfter` says when it ends; default 24 hours, at most `KERNEL_RELEASE_WINDOW_AHEAD_S`. */
+  windowSeconds?: number;
 }
 
 /** A call as built, with whether the caller set its two safety fields itself (review warns only when it did not). */
@@ -186,6 +194,32 @@ export function checkKernelItemLengths(items: (Hex | Uint8Array)[]): void {
 }
 
 const OP_KINDS: Record<string, 1 | 2 | 3> = { add: 1, remove: 2, set_helper: 3, '1': 1, '2': 2, '3': 3 };
+// Every member of a spec (parameters.ts): 1 marks what holds the payment back.
+const BUILD: ParameterTable<BuildKernelIntentParams> = {
+  principalOrControlUrl: 0, legs: 0, evm: 0, midnight: 0, writeToState: 0, metadata: 0, order: 1, claims: 1, orderLegSeconds: 0, header: 0, now: 0, notBefore: 1, notAfter: 1, windowSeconds: 1,
+};
+const LEG: ParameterTable<KernelLegInput> = { chainId: 0, kernel: 0, calls: 0, ops: 0, salt: 0, payment: 0, change: 0, afterTx: 1, notBefore: 1, notAfter: 1 };
+const CALL: ParameterTable<KernelCallInput> = { target: 0, value: 0, data: 0, minGas: 1, checkReturn: 1 };
+const OP: ParameterTable<KernelOpInput> = { kind: 0, addr: 0, codeHash: 0 };
+const PAYMENT: ParameterTable<KernelMidnightPaymentInput> = { to: 0, toKind: 0, amount: 0, token: 0 };
+/** Refuse a member that the builder does not read: it would be dropped, and the payment signed without what it says. */
+function checkSpec(p: BuildKernelIntentParams): void {
+  const check = (what: string, given: unknown, table: Readonly<Record<string, 0 | 1 | 2>>) => {
+    const why = parameterProblem(what, given, table);
+    if (why !== null) fail(KERNEL_ERROR_CODES.build, why, { rule: 'unknown_member' });
+  };
+  if (Object.hasOwn(p, 'additionalAuthorities')) {
+    fail(KERNEL_ERROR_CODES.build, 'a kernel intent that is built here names no further approvers (additionalAuthorities): the way it is written has no place for them. Pay with execute.send or transaction.create, which take them', { rule: 'D-2', fields: ['additionalAuthorities'] });
+  }
+  check('a kernel intent', p, BUILD);
+  for (const [i, leg] of (Array.isArray(p.legs) ? p.legs : []).entries()) {
+    check(`legs[${i}]`, leg, LEG);
+    for (const [j, c] of (Array.isArray(leg.calls) ? leg.calls : []).entries()) check(`legs[${i}].calls[${j}]`, c, CALL);
+    for (const [j, o] of (Array.isArray(leg.ops) ? leg.ops : []).entries()) check(`legs[${i}].ops[${j}]`, o, OP);
+    if (leg.payment !== undefined) check(`legs[${i}].payment`, leg.payment, PAYMENT);
+    if (leg.change !== undefined) check(`legs[${i}].change`, leg.change, { add: 0, remove: 0 });
+  }
+}
 const ALLOWED_HEADER = new Set(['principal', 'memo', 'metadata']);
 const fail = kernelFail;
 
@@ -203,7 +237,8 @@ export function checkKernelHeaderFields(header: Record<string, unknown> | undefi
 
 /** Token calls that answer with a bool, or with nothing: a refusal can be an answer of false. ERC-721 shares two of them and answers with nothing. */
 const TOKEN_CALLS: ReadonlyMap<string, string> = new Map(
-  ['transfer(address,uint256)', 'transferFrom(address,address,uint256)', 'approve(address,uint256)', 'increaseAllowance(address,uint256)', 'decreaseAllowance(address,uint256)']
+  ['transfer(address,uint256)', 'transferFrom(address,address,uint256)', 'approve(address,uint256)', 'increaseAllowance(address,uint256)', 'decreaseAllowance(address,uint256)',
+    'increaseApproval(address,uint256)', 'decreaseApproval(address,uint256)'] // the older names of the two before
     .map((s) => [`0x${bytesToHex(keccak256(utf8(s)).slice(0, 4))}`, s]),
 );
 
@@ -281,9 +316,16 @@ function buildMidnight(leg: KernelLegInput, chainId: bigint, where: string): Ker
   };
 }
 
+/** The end of a window that nobody named. */
+function usualEnd(p: BuildKernelIntentParams, now: number): number {
+  const s = p.windowSeconds ?? KERNEL_DEFAULT_WINDOW_AHEAD_S;
+  if (!Number.isSafeInteger(s) || s < 1 || s > KERNEL_RELEASE_WINDOW_AHEAD_S) fail(KERNEL_ERROR_CODES.window, `windowSeconds is a whole number of seconds, at most ${KERNEL_RELEASE_WINDOW_AHEAD_S} (an hour less than 7 days), and not ${String(s)}`, { rule: 'window_seconds' });
+  return now + s;
+}
+
 function windowOf(leg: KernelLegInput, p: BuildKernelIntentParams, now: number, where: string): { notBefore: bigint; notAfter: bigint } {
   const notBefore = uint(leg.notBefore ?? p.notBefore ?? Math.max(0, now - KERNEL_DEFAULT_NOT_BEFORE_OFFSET_S), `${where}.notBefore`, KERNEL_ERROR_CODES.window);
-  const notAfter = uint(leg.notAfter ?? p.notAfter ?? now + KERNEL_DEFAULT_WINDOW_AHEAD_S, `${where}.notAfter`, KERNEL_ERROR_CODES.window);
+  const notAfter = uint(leg.notAfter ?? p.notAfter ?? usualEnd(p, now), `${where}.notAfter`, KERNEL_ERROR_CODES.window);
   if (notAfter <= BigInt(now)) fail(KERNEL_ERROR_CODES.window, `${where}: the window ended at ${notAfter}, before now (${now})`, { rule: 'window' });
   if (notBefore > notAfter) fail(KERNEL_ERROR_CODES.window, `${where}: notBefore is after notAfter`, { rule: 'window_order' });
   if (notAfter - notBefore > BigInt(KERNEL_MAX_WINDOW_S)) fail(KERNEL_ERROR_CODES.window, `${where}: the window is longer than 7 days`, { rule: 'window_too_long' });
@@ -292,6 +334,7 @@ function windowOf(leg: KernelLegInput, p: BuildKernelIntentParams, now: number, 
 
 /** Build a kernel intent. See the file comment for everything it refuses. */
 export async function buildKernelIntent(params: BuildKernelIntentParams): Promise<KernelIntent> {
+  checkSpec(params);
   let p = params;
   const account = checkKernelUrl(p.principalOrControlUrl);
   checkKernelHeaderFields(p.header, account);
@@ -306,7 +349,7 @@ export async function buildKernelIntent(params: BuildKernelIntentParams): Promis
     if (p.metadata !== undefined || p.header?.metadata !== undefined) fail(KERNEL_ERROR_CODES.build, 'an order is the header\'s metadata; give no metadata with it');
     const seconds = p.orderLegSeconds ?? p.legs.map(() => KERNEL_ORDER_DEFAULT_LEG_S);
     if (seconds.length !== p.legs.length) fail(KERNEL_ERROR_CODES.build, 'orderLegSeconds names one time for each leg');
-    const ends = kernelOrderedEnds(Number(p.notAfter ?? now + KERNEL_DEFAULT_WINDOW_AHEAD_S), now, seconds);
+    const ends = kernelOrderedEnds(Number(p.notAfter ?? usualEnd(p, now)), now, seconds);
     p = { ...p, metadata: kernelOrderMetadata(p.order), legs: p.legs.map((leg, i) => (leg.notAfter === undefined ? { ...leg, notAfter: ends[i] } : leg)) };
   }
   if (p.claims !== undefined) {

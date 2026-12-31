@@ -1890,7 +1890,9 @@ describe('VR C11 WP2: the officer view holds the transaction of a data write, an
     const o = await boot(undefined);
     expect((await o.prep(hash, 'approve')).json.error).toBe('kernel_release_list_missing');
     srv!.close();
-    expect((await (await boot(undefined, kernelControlOfToday())).prep(hash, 'approve')).status).toBe(200);
+    // T-514: with a list of before the update too, which names none of the pair
+    const early = await (await boot(undefined, kernelControlOfToday())).prep(hash, 'approve');
+    expect([early.status, early.json.error]).toEqual([409, 'kernel_verifiers_unknown']);
   });
   it('near miss: a kernel intent that fits, and another data write of that size, are prepared', async () => {
     const o = await boot(undefined);

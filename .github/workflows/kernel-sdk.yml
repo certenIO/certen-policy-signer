@@ -1,0 +1,20 @@
+# Once a week: is the rule for a change of verifiers still the one of the newest CERTEN SDK on npm? (VR T-514)
+# `npm test` holds it to the version that package.json names, so a release of the SDK turns no pull request red. This says that there is a difference to take over.
+name: kernel-sdk
+on:
+  schedule: [{ cron: "37 6 * * 1" }]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  newest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: "22", cache: npm }
+      - run: npm ci --ignore-scripts
+      - run: node scripts/fix-accumulate-encoding.mjs
+      - run: npm install --no-save --ignore-scripts @certen.io/sdk@latest
+      - run: node scripts/fix-accumulate-encoding.mjs
+      - run: npx vitest run test/kernel-sdk-published.test.ts

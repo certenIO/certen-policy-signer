@@ -4,6 +4,7 @@
  *   SEAT_KERNEL_RELEASE_LIST   the list as JSON text: {"kernelCreationHash": "0x..", "chains": {"<chain id>": {"verifiers": [{"address", "codeHash", "name"}]}}}.
  *                              Unset: no change of control of a kernel account can be approved at this seat (`release_list_missing`).
  *                              `helpers` beside `verifiers`, with the same rows: the contracts that may be set as an account's helper. Without it none may.
+ *                              `later` beside `chains`: the lists that follow, each from its `validFrom` on (src/contract/binding/kernel-release.ts, the signer's file).
  *
  * On a Midnight network a verifier is an attestor record: `address` is its 32-byte id, which fixes the record, and `codeHash` is not looked at.
  * A malformed list refuses to start: a list that is silently ignored would refuse, and one that is half read could allow.
@@ -13,7 +14,8 @@
  * account that gets one can stand still for good. So a change is held to the rules of the SDK (`verifierProblems`), as far as they can be known here: which verifiers an account
  * has now is known only when the signer says it (`kernelNow`). Where the account is, it works out from Accumulate's routing table, which the list carries as `routing`.
  */
-import { deadRow, forUpdate, frayedName, type ForUpdate } from '../contract/binding/kernel-update.js';
+import { laterProblem, listWords, releaseAt, type LaterList } from '../contract/binding/kernel-release.js';
+import { deadRow, forUpdate, frayedName, unlisted, type ForUpdate, type Unlisted, type UpdateChange } from '../contract/binding/kernel-update.js';
 import { partitionOf, routes, routingProblem, samePartition, strangeMember, type KernelRoutingTable } from './partition.js';
 
 export interface KernelReleaseVerifier {
@@ -33,6 +35,8 @@ export interface KernelReleaseList {
   release?: string;
   kernelCreationHash: string;
   chains: Record<string, { verifiers: KernelReleaseVerifier[]; /** The helpers an account may be given. */ helpers?: KernelReleaseVerifier[]; /** The verifiers for which nobody signs any more. */ nobodySigns?: string[]; /** The verifiers of the validators for which somebody signs: only such a one lasts when Accumulate changes its rules (T-408). */ somebodySigns?: string[] }>;
+  /** The lists that follow this one, each from its time on. */
+  later?: LaterList<KernelReleaseList>[];
   /** `routing` of a node's answer to `network-status`. Without it nobody here can say on which partition an account is. */
   routing?: KernelRoutingTable;
 }
@@ -66,9 +70,13 @@ function rowProblem(x: Record<string, unknown>): string | undefined {
 export function kernelReleaseFromEnv(env: Record<string, string | undefined>): KernelReleaseList | null {
   const text = (env['SEAT_KERNEL_RELEASE_LIST'] ?? '').trim();
   if (text === '') return null;
-  const bad = (why: string): never => { throw new KernelReleaseListError(`SEAT_KERNEL_RELEASE_LIST is not a release list: ${why}`); };
   let v: unknown;
-  try { v = JSON.parse(text); } catch { return bad('not JSON'); }
+  try { v = JSON.parse(text); } catch { throw new KernelReleaseListError('SEAT_KERNEL_RELEASE_LIST is not a release list: not JSON'); }
+  return readList(v);
+}
+
+function readList(v: unknown): KernelReleaseList {
+  const bad = (why: string): never => { throw new KernelReleaseListError(`SEAT_KERNEL_RELEASE_LIST is not a release list: ${why}`); };
   if (!isObj(v) || typeof v['kernelCreationHash'] !== 'string' || !HASH.test(v['kernelCreationHash']) || !isObj(v['chains'])) return bad('it needs kernelCreationHash and chains');
   const table = v['routing'] === undefined ? undefined : routingProblem(v['routing']);
   if (table !== undefined) return bad(`its routing: ${table}`);
@@ -104,8 +112,16 @@ export function kernelReleaseFromEnv(env: Record<string, string | undefined>): K
       if (other !== undefined) return bad(`chain ${id}, verifier ${i}: it reads partition ${x.partition} over anchor ${x.anchor}, and ${other.name} reads ${other.partition} over the same one`);
     }
   }
+  const next = v['later'] === undefined ? undefined : laterProblem(v['later'], readList);
+  if (next !== undefined) return bad(next);
   return v as unknown as KernelReleaseList;
 }
+
+/** The list that goes by at this time. */
+export const releaseNow = (list: KernelReleaseList | null, nowMs: number): KernelReleaseList | null => (list === null ? null : releaseAt(list, nowMs));
+
+/** Which list is asked, for whoever compares this console's answer with the signer's. */
+export const releaseWords = (list: KernelReleaseList, nowMs: number): string => listWords(list, nowMs);
 
 const rowsOf = (list: KernelReleaseList, chainId: bigint): KernelReleaseVerifier[] => (Object.hasOwn(list.chains, String(chainId)) ? list.chains[String(chainId)]!.verifiers : []);
 
@@ -131,8 +147,9 @@ export const isValidatorVerifier = (r: KernelReleaseVerifier): boolean => r.role
 
 /** What to say once at the start, or null: the rows that cannot be added to an account because nobody wrote the partition into them. Everything else works with such a list. */
 export function kernelReleaseWarning(list: KernelReleaseList | null): string | null {
-  const bare = Object.entries(list?.chains ?? {}).flatMap(([id, c]) => c.verifiers
-    .filter((r) => r.partition === undefined && !isValidatorVerifier(r) && r.address.length === 42).map((r) => `${r.name} (${low(r.address)}) on chain ${id}`));
+  const lists = list === null ? [] : [list, ...(list.later ?? []).map((x) => x.list)];
+  const bare = [...new Set(lists.flatMap((l) => Object.entries(l.chains)).flatMap(([id, c]) => c.verifiers
+    .filter((r) => r.partition === undefined && !isValidatorVerifier(r) && r.address.length === 42).map((r) => `${r.name} (${low(r.address)}) on chain ${id}`)))];
   return bare.length === 0 ? null : `SEAT_KERNEL_RELEASE_LIST does not say which partition of Accumulate these verifiers read: ${bare.join(', ')}. A change of control that adds one is refused (verifier_partition_unknown) until its row has "partition", as the published list names it, and the list has "routing". Payments are not touched`;
 }
 
@@ -145,7 +162,7 @@ export interface VerifierChange {
   /** The verifiers the account has now, by the word of the signer. Null: it did not say. */
   now: readonly string[] | null;
 }
-export interface VerifierRefusal { code: 'release_list_missing' | 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown' | 'nobody_signs'; detail: string }
+export interface VerifierRefusal { code: 'release_list_missing' | 'verifier_not_released' | 'verifier_partition_unknown' | 'verifier_partition' | 'control_pair_incomplete' | 'control_pair_order' | 'update_coming' | 'update_coming_unknown' | 'verifiers_unknown' | 'nobody_signs'; detail: string }
 
 /** Why this change of verifiers must not be approved, or null. */
 export function verifierRefusal(list: KernelReleaseList, change: VerifierChange): VerifierRefusal | null {
@@ -208,12 +225,27 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
   // T-431: as in the SDK and the signer.
   const dead = added.map((o) => deadRow(list.chains[String(chainId)] ?? null, o.address)).find((r) => r !== undefined);
   if (dead !== undefined) return { code: 'nobody_signs', detail: `nobody signs for verifier ${dead.name} (${low(dead.address)}) any more: added, it proves nothing, and whoever has its old keys could move what the account holds` };
+  // T-514: the same rule as the signer's, with whichever list this console has.
+  const strange = unlistedIn(list, change), them = strange.who.length === 1 ? 'it' : 'them';
+  if (strange.verdict === 'goes') {
+    return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away, and the list of released verifiers does not name ${them} for chain ${chainId}, so nobody here can tell whether that is what ${account} needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${them}, or, to be rid of a stranger's, add a pair of the list first, or name it in "nobodySigns" of the chain` };
+  }
+  if (strange.verdict === 'alone') {
+    return { code: 'verifiers_unknown', detail: `after this change ${account} has ${strange.who.length === 0 ? 'no verifier' : `only ${strange.who.join(' and ')}`} on chain ${chainId}, and the list of released verifiers names none of ${strange.who.length === 0 ? 'its own' : 'them'} as one that works there. Whether the account could still pay, or ever be changed again, nobody here can tell` };
+  }
   return null;
 }
 
+/** T-514: what the change does to verifiers that the list does not name. */
+export const unlistedIn = (list: KernelReleaseList, change: VerifierChange): Unlisted => unlisted(asked(list, change));
+
 /** What the change leaves the account with for the next update of Accumulate: the rule that the SDK and the signer hold it to as well. */
 export function leavesForUpdate(list: KernelReleaseList, change: VerifierChange): ForUpdate {
+  return forUpdate(asked(list, change));
+}
+
+function asked(list: KernelReleaseList, change: VerifierChange): UpdateChange {
   const ops = change.ops.filter((o) => o.address.length === 42).map((o) => ({ add: o.op === 'add', address: o.address }));
   const id = String(change.chainId);
-  return forUpdate({ chain: Object.hasOwn(list.chains, id) ? list.chains[id]! : null, partition: partitionOf(list.routing, change.account), movingTo: null, current: change.now, ops });
+  return { chain: Object.hasOwn(list.chains, id) ? list.chains[id]! : null, partition: partitionOf(list.routing, change.account), movingTo: null, current: change.now, ops };
 }

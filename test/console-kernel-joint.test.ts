@@ -1,14 +1,17 @@
 /**
- * VR C11 WP2: a request made by this signer, read by the Console's own kernel reader. The Console's files are byte copies of the branch vr/c11-t340
+ * VR C11 WP2: a request made by this signer, read by the Console's own kernel reader. The Console's files are byte copies of the commit that is pinned there
  * (test/support/console/PIN.json): its reader, its view and the SDK decoder it pinned. Nothing of the signer's reader takes part in the Console's side.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { sumOf } from '../src/binding/kernel-release.js';
+import { KernelControlCheck, readKernelReleaseList } from '../src/kernel-control.js';
 import type { PolicyRequest } from '../src/types.js';
 import { judgeKernelApproval, kernelScreen, type KernelContext } from './support/console/kernel/kernel/gate.js';
 import { readKernelRequest } from './support/console/kernel/kernel/read.js';
+import { kernelReleaseFromEnv } from './support/console/kernel/kernel/release.js';
 import { decodeKernelIntent } from './support/console/kernel/kernel/sdk/kernel/build.js';
 import { encodeKernelMidnightPayload, midnightKernelWord } from './support/console/kernel/kernel/sdk/kernel/midnight.js';
 import { kernelOrderMetadata } from './support/console/kernel/kernel/sdk/kernel/order.js';
@@ -28,7 +31,7 @@ const REMOVED: KernelOp = { kind: 2, addr: a20('43'), codeHash: h32('44') };
 const HELPER: KernelOp = { kind: 3, addr: a20('45'), codeHash: h32('46') };
 const CTX: KernelContext = {
   registry: { schema: 'certen.tokenreg/v1', tokens: [] },
-  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }], somebodySigns: [ADDED.addr], helpers: [{ address: HELPER.addr, codeHash: HELPER.codeHash, name: 'H' }] } } },
+  release: { kernelCreationHash: h32('01'), chains: { '11155111': { verifiers: [{ address: ADDED.addr, codeHash: ADDED.codeHash, name: 'V' }], somebodySigns: [ADDED.addr], nobodySigns: [REMOVED.addr], helpers: [{ address: HELPER.addr, codeHash: HELPER.codeHash, name: 'H' }] } } },
 };
 
 interface Leg { chainId: bigint; kernel: string; kind: 1 | 2; payload: Uint8Array; notAfter?: bigint }
@@ -258,5 +261,53 @@ describe('both refuse the same', () => {
     const r = await decide(tx([bad], MEMO));
     expect([r.out.status, r.out.lastError]).toEqual(['rejected', 'kernel_intent_undecodable']);
     expect(readKernelRequest(await asked(tx([bad], MEMO))).state).toBe('unreadable');
+  });
+});
+
+/** VR T-514: the Console and the signer go by the same list in the same second, and when they have two different ones, each names its own. The addresses are invented. */
+describe('the release list and the one that follows it, in both', () => {
+  const CHAIN = 84532, FROM = NOW_S + 600, KERNEL = a20('1a'), EPOCH = h32('00');
+  const at: Record<string, string> = { A4: a20('a4'), B4: a20('b4'), A9: a20('a9'), C9: a20('c9'), X: a20('99') };
+  const row = (n: string, more: object = {}) => ({ name: n, address: at[n]!, codeHash: h32('cc'), partition: 'BVN1', ...more });
+  const pair = [row('A9', { role: 'payments', anchor: a20('e9') }), row('C9', { role: 'control', anchor: a20('e9') })];
+  const list = (release: string, verifiers: object[]) => ({ release, kernelCreationHash: h32('aa'), chains: { [CHAIN]: { verifiers } }, routing: { overrides: [{ account: 'acc://bvn-BVN1.acme', partition: 'BVN1' }], routes: [{ partition: 'BVN1' }] } });
+  const OLD = list('testnet-before', [row('A4'), row('B4')]), NEW = list('testnet-next', [...pair, row('A4'), row('B4')]);
+  const BOTH = { ...OLD, later: [{ validFrom: String(FROM), sha256: sumOf(NEW), list: NEW }] };
+  const epochCall = Buffer.from(kernelKeccak(Buffer.from('epoch()')).slice(2), 'hex').subarray(0, 4).toString('hex');
+  const node = (has: string[]) => async (method: string, params: unknown): Promise<string> => (method === 'eth_chainId' ? '0x' + CHAIN.toString(16)
+    : (params as [{ data: string }])[0].data === '0x' + epochCall ? EPOCH : '0x' + [0, 1, 2, 3].map((i) => (has[i] ? at[has[i]!]!.slice(2) : '').padStart(64, '0')).join('') + '00'.repeat(128));
+  const change = (add: string[], remove: string[]): RawTx => {
+    const ops: KernelOp[] = [...add.map((n) => ({ kind: 1 as const, addr: at[n]!, codeHash: h32('cc') })), ...remove.map((n) => ({ kind: 2 as const, addr: at[n]!, codeHash: h32('00') }))];
+    const payload = encodeKernelControl(ops, h32('5a'));
+    return writeOf([hex(encodeKernelIndex([{ chainId: BigInt(CHAIN), kernel: KERNEL, kind: 2, payloadHash: kernelKeccak(payload), epoch: EPOCH, notBefore: BigInt(NOW_S - 60), notAfter: BigInt(FROM + 3600), afterTx: h32('af') }] as never)), hex(payload)], KERNEL_ACCOUNT, {});
+  };
+  /** The two answers about one change at one time: the Console's (its page and its approval) on the request that the signer sends, and the signer's vote after a yes. */
+  const both = async (seat: object, signer: object, has: string[], add: string[], remove: string[], atS: number) => {
+    const control = () => new KernelControlCheck({ list: readKernelReleaseList(signer), rpcs: new Map([[BigInt(CHAIN), node(has)]]), now: () => atS * 1000 });
+    const t = change(add, remove);
+    const request = wire((await decide(t, { decision: 'pending', kernelControl: control() })).request);
+    const ctx: KernelContext = { registry: { schema: 'certen.tokenreg/v1', tokens: [] }, release: kernelReleaseFromEnv({ SEAT_KERNEL_RELEASE_LIST: JSON.stringify(seat) }) };
+    const screen = kernelScreen(request, ctx, atS * 1000)!, judged = judgeKernelApproval(request, screen.digest ?? 'x', ctx, atS * 1000);
+    expect(judged.ok).toBe(screen.refusal === null);
+    const vote = await decide(t, { kernelControl: control() }), receipt = await vote.store.getReceipt(vote.txHash);
+    return { console: screen.refusal?.code ?? 'ok', words: screen.refusal?.detail ?? '', signer: vote.out.lastError ?? vote.out.status, reason: receipt?.reason ?? '' };
+  };
+  const SAYS = { verifier_not_released: 'kernel_verifier_not_released', verifiers_unknown: 'kernel_verifiers_unknown', update_coming: 'kernel_update_coming', ok: 'signed' } as Record<string, string>;
+  const CHANGES: [string, string[], string[], string[], string, string][] = [
+    ['the pair of version 5 is added', ['A4'], ['A9', 'C9'], [], 'verifier_not_released', 'ok'],
+    ['the old one goes, the pair stays', ['A4', 'A9', 'C9'], [], ['A4'], 'verifiers_unknown', 'ok'],
+    ['the pair goes, the old one stays', ['A4', 'A9', 'C9'], [], ['A9', 'C9'], 'verifiers_unknown', 'update_coming'],
+    ['one of two old ones goes, beside the pair', ['A4', 'B4', 'A9', 'C9'], [], ['B4'], 'ok', 'ok'],
+    ['a stranger is added', ['A4'], ['X'], [], 'verifier_not_released', 'verifier_not_released'],
+  ];
+  it.each(CHANGES)('%s: one answer in both, before the second and from it on', async (_n, has, add, remove, before, from) => {
+    for (const [s, want] of [[FROM - 1, before], [FROM, from]] as const) expect(await both(BOTH, BOTH, has, add, remove, s), String(s)).toMatchObject({ console: want, signer: SAYS[want] });
+  });
+  it.each(CHANGES)('%s: when one has the new list and the other the old one, nothing gets through that one of them refuses, and the refusal names its list', async (_n, has, add, remove, before, from) => {
+    const names = [`testnet-before, sha256 ${sumOf(OLD).slice(0, 12)}`, `testnet-next, sha256 ${sumOf(NEW).slice(0, 12)}`];
+    const [first, second] = [await both(OLD, NEW, has, add, remove, FROM), await both(NEW, OLD, has, add, remove, FROM)];
+    expect([first.console, first.signer, second.console, second.signer]).toEqual([before, SAYS[from], from, SAYS[before]]);
+    if (before !== 'ok') { expect(first.words).toContain(names[0]); expect(second.reason).toContain(names[0]); }
+    if (from !== 'ok') { expect(first.reason).toContain(names[1]); expect(second.words).toContain(names[1]); }
   });
 });

@@ -7,6 +7,10 @@
  *
  * T-426: whoever an added verifier or helper obeys can move everything the account holds. So one that the list does not name, with this code, gets no approval
  * here either, as in the console and the SDK. On Midnight a verifier is an attestor record, whose id fixes it. Taking one away gives nobody power.
+ *
+ * T-514: but it can leave the account with nothing that works. Of a verifier that the list does not name nobody here knows whether it is that: a pair of version 5 that the list of
+ * before does not have, or a stranger's. So it is neither taken away nor left alone, whichever list this signer has. The list can carry the one that follows it (`later`): it goes by from its
+ * `validFrom` on, by the clock alone, and in the console in the same second (binding/kernel-release.ts). Every refusal names the list that was asked.
  */
 import { keccak256 } from './core/calldata-keccak.js';
 import { rpcOver, type Rpc } from './binding/evm-execution.js';
@@ -14,7 +18,8 @@ import { readKernelIntent } from './binding/kernel-entry.js';
 import { kernelPayload } from './binding/kernel-amounts.js';
 import { isMidnightChain, readMidnightPayload } from './binding/kernel-midnight.js';
 import { partitionOf, routingProblem, strangeMember, type KernelRoutingTable } from './binding/kernel-partition.js';
-import { deadRow, forUpdate, frayedName, rowsForUpdate, type ForUpdate, type UpdateChain, type UpdateRow } from './binding/kernel-update.js';
+import { laterProblem, listWords, releaseAt, sumOf, type LaterList } from './binding/kernel-release.js';
+import { deadRow, forUpdate, frayedName, rowsForUpdate, unlisted, type ForUpdate, type UpdateChain, type UpdateChange, type UpdateRow } from './binding/kernel-update.js';
 import type { Logger } from './logger.js';
 import { makeUpstream } from './relay.js';
 import { evmNodes, nodeOf } from './evm-node.js';
@@ -23,7 +28,7 @@ import type { KernelNow } from './types.js';
 interface CodeRow { address: string; codeHash: string }
 /** The reader below has seen to it that each row has a code hash. */
 export type ReleaseChain = Omit<UpdateChain, 'verifiers'> & { verifiers: readonly (UpdateRow & CodeRow)[]; helpers?: readonly CodeRow[] };
-export interface KernelReleaseList { kernelCreationHash: string; chains: Record<string, ReleaseChain>; routing?: KernelRoutingTable }
+export interface KernelReleaseList { release?: string; /** The lists that follow, each from its time on. */ later?: LaterList<KernelReleaseList>[]; kernelCreationHash: string; chains: Record<string, ReleaseChain>; routing?: KernelRoutingTable }
 
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const VERIFIER = /^0x(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
@@ -62,6 +67,8 @@ export function readKernelReleaseList(v: unknown): KernelReleaseList {
     const frayed = ((helpers ?? []) as { name: string }[]).find((x) => frayedName(x.name));
     if (frayed !== undefined) return bad(`chain ${id}: the name ${JSON.stringify(frayed.name)} of a helper starts or ends with a blank, or holds a sign that nobody sees`);
   }
+  const next = v['later'] === undefined ? undefined : laterProblem(v['later'], readKernelReleaseList);
+  if (next !== undefined) return bad(next);
   return v as unknown as KernelReleaseList;
 }
 
@@ -118,20 +125,28 @@ function changeOf(rawTransaction: unknown): Change | undefined {
 /** `now`: absent when it was not needed, or no node of the chain is configured. `unreadable`: there is one, and it did not say. */
 export interface KernelLook { now?: KernelNow; unreadable?: string }
 export interface KernelWait { error: 'kernel_verifiers_unreadable' | 'kernel_epoch_differs'; reason: string }
-export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_verifier_nobody_signs' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
+export interface KernelControlRefusal { lastError: 'kernel_release_list_missing' | 'kernel_verifier_not_released' | 'kernel_helper_not_released' | 'kernel_verifier_nobody_signs' | 'kernel_verifiers_unknown' | 'kernel_update_coming' | 'kernel_update_coming_unknown'; reason: string; evidence: Record<string, unknown> }
 
 export class KernelControlCheck {
-  constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc>; nodes?: (chainId: bigint) => Promise<Rpc | undefined> } = {}) {}
+  constructor(private readonly d: { list?: KernelReleaseList; rpcs?: ReadonlyMap<bigint, Rpc>; nodes?: (chainId: bigint) => Promise<Rpc | undefined>; /** The clock that says which list goes by. */ now?: () => number } = {}) {}
+
+  /** The list that goes by now. */
+  private list(): KernelReleaseList | undefined {
+    return this.d.list === undefined ? undefined : releaseAt(this.d.list, this.now());
+  }
+  private now(): number { return (this.d.now ?? Date.now)(); }
 
   private chainOf(chainId: bigint): ReleaseChain | null {
-    const chains = this.d.list?.chains ?? {};
+    const chains = this.list()?.chains ?? {};
     return Object.hasOwn(chains, String(chainId)) ? chains[String(chainId)]! : null;
   }
 
   /** What the account has now, asked only where the answer decides something. */
   async look(rawTransaction: unknown): Promise<KernelLook> {
     const c = changeOf(rawTransaction);
-    if (c === undefined || c.ops.length === 0 || rowsForUpdate(this.chainOf(c.chainId), []).length === 0) return {};
+    const chain = c === undefined ? null : this.chainOf(c.chainId);
+    // what is taken away can be the last that works (T-514)
+    if (c === undefined || c.ops.length === 0 || !(rowsForUpdate(chain, []).length > 0 || (chain !== null && c.ops.some((o) => !o.add)))) return {};
     const rpc = this.d.rpcs?.get(c.chainId) ?? await this.d.nodes?.(c.chainId);
     if (rpc === undefined) return {};
     try { return { now: { chainId: String(c.chainId), kernel: c.kernel, ...await readNow(rpc, c.chainId, c.kernel) } }; } catch (e) { return { unreadable: e instanceof Error ? e.message : String(e) }; }
@@ -148,22 +163,32 @@ export class KernelControlCheck {
   /** What was not compared, for the log, or undefined. */
   notice(rawTransaction: unknown, look: KernelLook): string | undefined {
     const c = changeOf(rawTransaction);
-    if (c === undefined || c.ops.length === 0 || this.verdict(c, look) !== 'elsewhere') return undefined;
+    if (c === undefined || c.ops.length === 0) return undefined;
+    if (unlisted(this.asked(c, look)).verdict === 'unknown') return `kernel ${c.kernel} on chain ${c.chainId} loses a verifier, and it is not known what it has now (relay.evm), so it was not checked whether one stays that the release list names`;
+    if (this.verdict(c, look) !== 'elsewhere') return undefined;
     return `the release list names verifiers for the next rules of Accumulate only for another partition than that of ${c.account} on chain ${c.chainId}, so it was not checked whether kernel ${c.kernel} has one after this change`;
   }
 
   private verdict(c: Change, look: KernelLook): ForUpdate {
-    return forUpdate({ chain: this.chainOf(c.chainId), partition: partitionOf(this.d.list?.routing, c.account), movingTo: null, current: look.now?.verifiers ?? null, ops: c.ops });
+    return forUpdate(this.asked(c, look));
+  }
+
+  private asked(c: Change, look: KernelLook): UpdateChange {
+    return { chain: this.chainOf(c.chainId), partition: partitionOf(this.list()?.routing, c.account), movingTo: null, current: look.now?.verifiers ?? null, ops: c.ops };
   }
 
   /** Why this change gets no approval, or undefined. `look` is what `look()` gave for the same transaction. */
   refusal(rawTransaction: unknown, look: KernelLook): KernelControlRefusal | undefined {
     const c = changeOf(rawTransaction);
     if (c === undefined) return undefined;
+    const list = this.list();
+    // Which list was asked: when the console has another one, the two answers differ, and this is the reason.
+    const words = list === undefined ? '' : ` This signer goes by the release list ${listWords(this.d.list!, this.now())} (kernel.release_list_file); an approval console that answers otherwise has another one`;
     const refuse = (lastError: KernelControlRefusal['lastError'], why: string): KernelControlRefusal =>
-      ({ lastError, reason: `refusing to approve: ${why}`, evidence: { chainId: String(c.chainId), kernel: c.kernel, ...(look.now ? { verifiersNow: look.now.verifiers } : {}) } });
-    if (this.d.list === undefined || !this.chainOf(c.chainId)?.verifiers.length) {
-      return refuse('kernel_release_list_missing', `this changes the verifiers of kernel ${c.kernel}, and ${this.d.list === undefined ? 'this signer has no list of released verifiers' : `the list of released verifiers of this signer names none for chain ${c.chainId}`} (kernel.release_list_file), so it cannot see who would control the account, nor whether it could still pay after the next update of Accumulate`);
+      ({ lastError, reason: `refusing to approve: ${why}.${words}`.replace(/\.\.+/g, '.'), evidence: { chainId: String(c.chainId), kernel: c.kernel, ...(look.now ? { verifiersNow: look.now.verifiers } : {}),
+        ...(list === undefined ? {} : { releaseList: { release: list.release ?? null, sha256: sumOf(list) } }) } });
+    if (list === undefined || !this.chainOf(c.chainId)?.verifiers.length) {
+      return refuse('kernel_release_list_missing', `this changes the verifiers of kernel ${c.kernel}, and ${list === undefined ? 'this signer has no list of released verifiers' : `the list of released verifiers of this signer names none for chain ${c.chainId}`} (kernel.release_list_file), so it cannot see who would control the account, nor whether it could still pay after the next update of Accumulate`);
     }
     const chain = this.chainOf(c.chainId)!;
     const stranger = c.gives.find((g) => !((g.what === 'verifier' ? chain.verifiers : chain.helpers) ?? [])
@@ -177,7 +202,7 @@ export class KernelControlCheck {
     const unsigned = (): KernelControlRefusal | undefined => (dead === undefined ? undefined : refuse('kernel_verifier_nobody_signs',
       `nobody signs for verifier ${dead.name} (${dead.address.toLowerCase()}) any more: added to kernel ${c.kernel} it proves nothing, and whoever has its old keys could move what the account holds`));
     if (c.ops.length === 0) return unsigned();
-    const verdict = this.verdict(c, look), home = partitionOf(this.d.list.routing, c.account);
+    const verdict = this.verdict(c, look), home = partitionOf(list.routing, c.account);
     if (verdict === 'lost') {
       return refuse('kernel_update_coming', `after this change kernel ${c.kernel} has no whole pair of verifiers for the next rules of Accumulate${home === null ? '' : ` on partition ${home}`}, though the release list names one: one for payments and one for changes of control, over one anchor. From KourouPatch1 on the account could not pay, or could never be changed again, and nobody could help it then. Add the pair${home === null ? '' : ` for ${home}`}, both halves in one change, and leave it there. If Accumulate is about to move the account to another partition, this signer is not told of that, and it approves the pair for that partition only once the account is there`);
     }
@@ -185,7 +210,15 @@ export class KernelControlCheck {
       return refuse('kernel_update_coming_unknown', `it is not known whether kernel ${c.kernel} still has a verifier for the next rules of Accumulate after this change. ${look.now === undefined
         ? `This signer has no node for chain ${c.chainId} that says which verifiers the account has (relay.evm)` : 'The release list has no routing table that says which partition of Accumulate the account is on (routing)'}`);
     }
-    return unsigned();
+    if (dead !== undefined) return unsigned();
+    const left = unlisted(this.asked(c, look));
+    if (left.verdict === 'goes') {
+      return refuse('kernel_verifiers_unknown', `this takes ${left.who.join(' and ')} away from kernel ${c.kernel}, and this signer's release list does not name ${left.who.length === 1 ? 'it' : 'them'} for chain ${c.chainId}, so nobody here can tell whether that is what the account needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${left.who.length === 1 ? 'it' : 'them'}, or, to be rid of a stranger's, add a pair of the list first, or name it in \`nobodySigns\` of the chain`);
+    }
+    if (left.verdict === 'alone') {
+      return refuse('kernel_verifiers_unknown', `after this change kernel ${c.kernel} has ${left.who.length === 0 ? 'no verifier' : `only ${left.who.join(' and ')}`}, and this signer's release list names none of ${left.who.length === 0 ? 'its own' : 'them'} for chain ${c.chainId} as one that works${home === null ? '' : ` on partition ${home}`}. Whether the account could still pay, or ever be changed again, nobody here can tell`);
+    }
+    return undefined;
   }
 }
 
@@ -199,5 +232,7 @@ export function buildKernelControl(cfg: { kernel: { release_list?: Record<string
     const url = await nodeOf(n, upstream);
     return rpcOver((body) => upstream(url, { method: 'POST', headers: { 'content-type': 'application/json', accept: 'application/json' }, body }));
   };
-  return new KernelControlCheck({ ...(cfg.kernel.release_list === undefined ? {} : { list: readKernelReleaseList(cfg.kernel.release_list) }), nodes });
+  const list = cfg.kernel.release_list === undefined ? undefined : readKernelReleaseList(cfg.kernel.release_list);
+  if (list !== undefined) logger.info({ op: 'kernel-release', releaseList: listWords(list, Date.now()) }, 'the release list for changes of who controls a kernel account; the approval console has to say the same one');
+  return new KernelControlCheck({ ...(list === undefined ? {} : { list }), nodes });
 }
