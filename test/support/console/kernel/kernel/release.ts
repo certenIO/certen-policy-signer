@@ -14,7 +14,7 @@
  * account that gets one can stand still for good. So a change is held to the rules of the SDK (`verifierProblems`), as far as they can be known here: which verifiers an account
  * has now is known only when the signer says it (`kernelNow`). Where the account is, it works out from Accumulate's routing table, which the list carries as `routing`.
  */
-import { laterProblem, listWords, releaseAt, type LaterList } from '../contract/binding/kernel-release.js';
+import { laterProblem, listWords, oddMember, releaseAt, type LaterList } from '../contract/binding/kernel-release.js';
 import { deadRow, forUpdate, frayedName, unlisted, type ForUpdate, type Unlisted, type UpdateChange } from '../contract/binding/kernel-update.js';
 import { partitionOf, routes, routingProblem, samePartition, strangeMember, type KernelRoutingTable } from './partition.js';
 
@@ -78,6 +78,8 @@ export function kernelReleaseFromEnv(env: Record<string, string | undefined>): K
 function readList(v: unknown): KernelReleaseList {
   const bad = (why: string): never => { throw new KernelReleaseListError(`SEAT_KERNEL_RELEASE_LIST is not a release list: ${why}`); };
   if (!isObj(v) || typeof v['kernelCreationHash'] !== 'string' || !HASH.test(v['kernelCreationHash']) || !isObj(v['chains'])) return bad('it needs kernelCreationHash and chains');
+  const unread = oddMember(v);
+  if (unread !== undefined) return bad(unread);
   const table = v['routing'] === undefined ? undefined : routingProblem(v['routing']);
   if (table !== undefined) return bad(`its routing: ${table}`);
   for (const [id, chain] of Object.entries(v['chains'])) {
@@ -227,6 +229,10 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
   if (dead !== undefined) return { code: 'nobody_signs', detail: `nobody signs for verifier ${dead.name} (${low(dead.address)}) any more: added, it proves nothing, and whoever has its old keys could move what the account holds` };
   // T-514: the same rule as the signer's, with whichever list this console has.
   const strange = unlistedIn(list, change), them = strange.who.length === 1 ? 'it' : 'them';
+  // When the signer did not say what the account has, `who` is empty: the page says that it is not known, and the signer casts no approve vote (T-546).
+  if (strange.verdict === 'unknown' && strange.who.length > 0) {
+    return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away from ${account} on chain ${chainId}, and nothing that stays reads the same partition of Accumulate. The list of released verifiers has no routing table that says on which partition the account is, so ${them === 'it' ? 'this can be its own one' : 'one of these can be its own'}` };
+  }
   if (strange.verdict === 'goes') {
     return { code: 'verifiers_unknown', detail: `this takes ${strange.who.join(' and ')} away, and the list of released verifiers does not name ${them} for chain ${chainId}, so nobody here can tell whether that is what ${account} needs after the next update of Accumulate: a pair for it that a list of before does not know, or a stranger's. No whole pair that the list names stays. Take the list that names ${them}, or, to be rid of a stranger's, add a pair of the list first, or name it in "nobodySigns" of the chain` };
   }

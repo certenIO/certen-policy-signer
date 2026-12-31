@@ -19,7 +19,7 @@ import { describeKernelOrder } from './sdk/kernel/order.js';
 import { KERNEL_ZERO_HASH, type KernelCall, type KernelOp } from './sdk/kernel/wire.js';
 import type { KernelReading, KernelStateNow } from './read.js';
 import { partitionOf } from './partition.js';
-import { isValidatorVerifier, leavesForUpdate, releasedHelper, releasedRow, type KernelReleaseList } from './release.js';
+import { isValidatorVerifier, leavesForUpdate, releasedHelper, releasedRow, unlistedIn, type KernelReleaseList } from './release.js';
 import { plainText } from './plain-text.js';
 import { isFlaggedCall, tokenCallOf } from './token-call.js';
 
@@ -247,12 +247,20 @@ function notCompared(leg: KernelIntentLeg, now: KernelStateNow | null, account: 
   return [loud('NOT COMPARED WITH THE NEXT RULES OF ACCUMULATE', 'the list of released verifiers names some for them, but only for other partitions than the one this account is on. Whether the account still has one after this change was not checked')];
 }
 
+/** T-552: the one case in which a verifier goes that the list does not name. */
+function makesRoom(leg: KernelIntentLeg, now: KernelStateNow | null, account: string, release: KernelReleaseList | null): KernelRow[] {
+  const ops = (leg.ops ?? []).filter((o) => o.kind !== 3).map((o) => ({ op: o.kind === 1 ? 'add' as const : 'remove' as const, address: o.addr }));
+  const left = release === null ? undefined : unlistedIn(release, { chainId: leg.chainId, account, ops, now: now?.verifiers ?? null });
+  return left?.verdict !== 'room' ? [] : [loud('TAKES A VERIFIER AWAY THAT THE LIST DOES NOT NAME', `${left.who.join(' and ')} is not on the list of released verifiers, so nobody here can tell whose it is. The account has no room for the pair that the list names for the next rules of Accumulate (it has room for four), so one has to go first. Approve only if you know that this is the one; the pair comes next`)];
+}
+
 function controlRows(leg: KernelIntentLeg, changes: number, now: KernelStateNow | null, account: string, release: KernelReleaseList | null): KernelRow[] {
   const what = leg.midnight ? 'attestors' : 'verifiers';
   return [
     loud('THIS CHANGES WHO CONTROLS THE MONEY', changes === 0 ? NOTHING_CHANGES : `it changes the ${what} this account obeys. ${leg.midnight ? 'Whoever holds enough of the attestors\' keys can move what the account holds, and without them it stands still' : 'A verifier is a contract that decides whether a payment is genuine'}. Every payment signed before and not yet run stops being valid`),
     ...(now !== null ? setRows(leg, now, account, release) : [row(`The ${what} it has now`, 'not known here: this console reads no network, so it cannot name the set that results')]),
     ...notCompared(leg, now, account, release),
+    ...makesRoom(leg, now, account, release),
   ];
 }
 
