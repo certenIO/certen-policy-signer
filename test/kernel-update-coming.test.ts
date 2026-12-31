@@ -78,7 +78,9 @@ describe('the cases of the SDK, the console and the signer', () => {
     const dead = c.add.some((n) => c.nobodySigns.includes(n) || (/^V\d*$/.test(n) && !c.somebodySigns.includes(n)));
     // T-514: and whether the list names what is taken away
     const strange = c.want === 'elsewhere' && c.remove.some((n) => !V.lists[c.list!]!.some((x) => x.name === n));
-    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want] ?? (dead ? 'kernel_verifier_nobody_signs' : strange ? 'kernel_verifiers_unknown' : undefined);
+    // T-546: and whether anybody knows what stays
+    const blind = c.has === null && c.remove.length > 0 && c.add.length === 0;
+    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want] ?? (dead ? 'kernel_verifier_nobody_signs' : strange || blind ? 'kernel_verifiers_unknown' : undefined);
     expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere' && !dead && !strange);
     expect({ votes: r.acc.submissions.length, status: r.out.status, lastError: r.out.lastError }).toEqual(error ? { votes: 0, status: 'rejected', lastError: error } : { votes: 1, status: 'signed', lastError: undefined });
   });

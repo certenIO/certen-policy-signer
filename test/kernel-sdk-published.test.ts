@@ -2,8 +2,10 @@
  * VR T-514: the rule for a change of verifiers is written here once more (binding/kernel-update.ts), because this process holds keys and takes no chain code of others into itself. So
  * that the copy cannot fall behind unseen, it is held to the review that the CERTEN SDK publishes on npm (`reviewKernelIntent`), over every small account and change of the shared cases.
  * package.json names the version. The workflow kernel-sdk.yml runs this file once a week against the newest version.
+ * T-552: 0.23.0 is the last version that does not judge a verifier that the list does not name (its T-543). With every later one the two refuse the same.
  */
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { buildKernelIntent, reviewKernelIntent, type KernelIntent, type KernelReleaseList } from '@certen.io/sdk';
 import { describe, expect, it } from 'vitest';
@@ -34,7 +36,8 @@ const some = <T>(xs: readonly T[], most: number): T[][] => xs.reduce<T[][]>((all
 const HELD = ['OLD', 'A', 'C', 'A9', 'V1', 'stranger'], ADDED = ['OLD2', 'A', 'C', 'V1'];
 const LISTS: [string, object][] = [['version 4 only', {}], ['pair of BVN2 only', {}], ['all', {}], ['all', { somebodySigns: [at('V1')] }], ['all', { nobodySigns: [at('A'), at('V1')] }], ['version 4 only', { nobodySigns: [at('stranger')] }]];
 /** What the review refuses about what the change leaves the account with. The rules about halves, order and partitions are the console's, not the signer's. */
-const LEAVES = ['update_coming', 'update_coming_unknown'], PROVES = ['update_level', 'nobody_signs'];
+const LEAVES = ['update_coming', 'update_coming_unknown', 'verifiers_unknown'], PROVES = ['update_level', 'nobody_signs'];
+const SDK = (createRequire(import.meta.url)('@certen.io/sdk/package.json') as { version: string }).version;
 
 describe('the rule is the one of the published SDK', () => {
   it.each(LISTS)('list "%s" %j', async (list, marks) => {
@@ -50,7 +53,7 @@ describe('the rule is the one of the published SDK', () => {
             .filter((f) => f.level === 'refuse').map((f) => f.rule);
           const change = { chain, partition: HOME, movingTo: null, current: has.map(at), ops: [...add.map((n) => ({ add: true, address: at(n) })), ...remove.map((n) => ({ add: false, address: at(n) }))] };
           const left = forUpdate(change), strange = unlisted(change), dead = add.some((n) => deadRow(chain, at(n)) !== undefined);
-          const refuses = left === 'lost' || left === 'unknown' || strange.verdict !== 'fine' || dead;
+          const refuses = left === 'lost' || left === 'unknown' || !['fine', 'room'].includes(strange.verdict) || dead;
           count.all++;
           if (refuses) count.refused++;
           const unasked = refusedAt(), levels = refuses && unasked.length > 0 ? [] : [0, 1, 2].map(refusedAt), has_ = (rules: string[], of: string[]): boolean => rules.some((x) => of.includes(x));
@@ -62,7 +65,7 @@ describe('the rule is the one of the published SDK', () => {
             const works = (n: string): boolean => verifiers.some((x) => x.name === n && deadRow(chain, x.address) === undefined && (x.partition === undefined || x.partition === HOME));
             expect([has.filter((n) => !remove.includes(n)).some(works), add.some(works) || remove.length === 0], about).toEqual([false, true]);
           }
-          // 3. What is refused here and not there is one thing alone: a verifier that the list does not name goes, and no whole pair that it names stays.
+          // 3. What is refused here and not there is one thing alone, and with the newer SDK nothing: a verifier that the list does not name goes, and no whole pair that it names stays.
           if (refuses && !dead && unasked.length === 0 && !levels.every((x) => x.length > 0)) { count.stricter++; expect(strange.verdict, about).toBe('goes'); }
         }
       }
@@ -70,6 +73,7 @@ describe('the rule is the one of the published SDK', () => {
     expect(count.all).toBeGreaterThan(200);
     expect(count.refused).toBeGreaterThan(50);
     expect(count.refused).toBeLessThan(count.all);
-    expect(count.stricter).toBeGreaterThan(0);
+    if (SDK === '0.23.0') expect(count.stricter).toBeGreaterThan(0);
+    else expect(count.stricter, `refused here and not by the SDK ${SDK}`).toBe(0);
   }, 120_000);
 });

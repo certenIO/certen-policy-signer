@@ -14,9 +14,14 @@ Anything in that list appears here with a migration note before it ships in a re
 - **Breaking: a verifier that the release list does not name is neither taken away nor left alone without a word (T-514): `kernel_verifiers_unknown`.** With a list from before statement version 5 this signer approved a
   change that takes the pair of version 5 away and leaves version 4 alone: at Accumulate's next update the account would have been locked for good. It is now refused with any list, also one that is too old. The kernel is asked what the
   account has whenever a verifier is taken away, so such a change waits while the node does not answer. **Migration:** to take a stranger's verifier away, add a pair of the list first or name the address in `nobodySigns` of the chain.
+  An account that is full, so that the pair of the list has no room, may take a single such one away in a change of its own while one that works stays, and the log names it (T-552).
+- **Breaking: no verifier is taken away when it is not known what stays (T-546): `kernel_verifiers_unknown`.** Without a node in `relay.evm` for the chain, one that the list names was let go with a line in the log. **Migration:** name a node for each
+  chain whose accounts change their verifiers.
+- **A change that the list of now refuses and the next one allows waits when that one begins within ten minutes (T-546)**: `kernel_release_list_changes`. It was refused for good when the Console's clock was ahead of this one.
+- **A member of the release list, or of one of its chains, that nobody reads refuses the boot (T-546).** With `Later` for `later` the list would not have changed over on the day. **Migration:** correct the name of the member.
 - **The release list can carry the one that follows it** (`later`: `validFrom`, `sha256`, `list`). It goes by from that second on, without a restart, and in the Console in the same second. A plain list works as before.
   Refusals of a change of control name the list that was asked, by release and sum.
-- The rule for a change of verifiers is held to the one that the CERTEN SDK publishes on npm (0.23.0), by a test over every small account and change. The SDK is a development dependency only.
+- The rule for a change of verifiers is held to the one that the CERTEN SDK publishes on npm (0.23.0), by a test over every small account and change. The SDK is a development dependency only. With any later version the two have to refuse the same (T-552).
 - **A release list whose verifier or helper has a name with a blank at an end, or anywhere a sign that nobody sees or a blank that is no space, refuses the boot (T-448, T-460).** `V1 ` was read as another verifier than `V1`, so a change of control that added
   it could be approved though nobody signs for it any more. The same holds now when the list has one address twice: every row is looked at. **Migration:** correct the name in the list.
 - **The response threshold of a key page counts for a Grant whoever signs it (T-449)**, as at Accumulate; it counted only when somebody signed as a delegate. A delegate, and a book of the subject, is the
