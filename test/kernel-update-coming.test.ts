@@ -76,8 +76,10 @@ describe('the cases of the SDK, the console and the signer', () => {
     const r = await decide(change(c), { kernelControl: check(listOf(c), c.has ? await node({ has: c.has }) : undefined) });
     // T-431: the cases ask what is left for the update; a verifier nobody signs for is refused whatever is left
     const dead = c.add.some((n) => c.nobodySigns.includes(n) || (/^V\d*$/.test(n) && !c.somebodySigns.includes(n)));
-    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want] ?? (dead ? 'kernel_verifier_nobody_signs' : undefined);
-    expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere' && !dead);
+    // T-514: and whether the list names what is taken away
+    const strange = c.want === 'elsewhere' && c.remove.some((n) => !V.lists[c.list!]!.some((x) => x.name === n));
+    const error = { lost: 'kernel_update_coming', unknown: 'kernel_update_coming_unknown', unlisted: 'kernel_release_list_missing' }[c.want] ?? (dead ? 'kernel_verifier_nobody_signs' : strange ? 'kernel_verifiers_unknown' : undefined);
+    expect(r.log.some((l) => l.includes('names verifiers for the next rules of Accumulate only for another partition'))).toBe(c.want === 'elsewhere' && !dead && !strange);
     expect({ votes: r.acc.submissions.length, status: r.out.status, lastError: r.out.lastError }).toEqual(error ? { votes: 0, status: 'rejected', lastError: error } : { votes: 1, status: 'signed', lastError: undefined });
   });
 });
@@ -179,9 +181,13 @@ describe('a change that would lock the account', () => {
 
   it('the node is asked only where the answer decides something', async () => {
     const asked: string[] = [], url = await node({ has: ['OLD'], asked });
-    await decide(change({ add: ['OLD2'], remove: ['OLD'] }), { kernelControl: check(listOf({ list: 'version 4 only', nobodySigns: [], partition: 'BVN1' }), url) });
+    const before = check(listOf({ list: 'version 4 only', nobodySigns: [], partition: 'BVN1' }), url);
+    await decide(change({ add: ['OLD2'], remove: [] }), { kernelControl: before });
     await decide(kernelTx([{ chainId: V.chainId, notAfter: NOW_S + 3600 }]), { kernelControl: check(listOf(BACK), url) });
     expect(asked).toEqual([]);
+    // T-514: what is taken away can be the last that works, whichever list this is
+    await decide(change({ add: ['OLD2'], remove: ['OLD'] }), { kernelControl: before });
+    expect(asked).toContain('eth_call');
   });
 });
 

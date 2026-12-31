@@ -52,7 +52,9 @@
   "optionalDependencies": {
     "pkcs11js": "2.1.6"
   },
+  "//devDependencies": "@certen.io/sdk is there for test/kernel-sdk-published.test.ts alone (VR T-514): the rule for a change of verifiers is held to the one that the SDK publishes. Nothing under src/ imports it, and its axios is its own, so the signer ships the one it had.",
   "devDependencies": {
+    "@certen.io/sdk": "0.23.0",
     "@types/js-yaml": "^4.0.9",
     "@types/node": "^22.0.0",
     "esbuild": "^0.28.1",

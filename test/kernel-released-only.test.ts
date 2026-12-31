@@ -44,8 +44,9 @@ describe('only what is released gets power over an account', () => {
     expect(await vote(evm([3, HELPER, CODE]), list({ helpers: undefined }))).toMatchObject(no('kernel_helper_not_released'));
     expect(new KernelControlCheck().refusal(evm([3, HELPER, CODE]), {})?.lastError).toBe('kernel_release_list_missing');
   });
-  it('taking power away needs no row: a strange verifier goes, and the helper goes without a list', async () => {
-    expect(await vote(evm([2, a('99'), h('00')]))).toMatchObject(yes);
+  it('taking power away needs no row, but a word: a strange verifier goes when the list says that it is no use to anybody (T-514), and the helper goes without a list', async () => {
+    expect(await vote(evm([2, a('99'), h('00')]))).toMatchObject(no('kernel_verifiers_unknown'));
+    expect(await vote(evm([2, a('99'), h('00')]), list({ nobodySigns: [a('99')] }))).toMatchObject(yes);
     expect(new KernelControlCheck().refusal(evm([3, a('00'), h('00')]), {})).toBeUndefined();
   });
   it('T-431: nobody signs for the validators\' verifier unless the list says so, nor for one that the list calls dead: it is not added, also beside a good one, and it can go', async () => {

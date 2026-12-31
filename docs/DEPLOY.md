@@ -152,7 +152,7 @@ Helm chart enforces `replicaCount: 1` and `strategy: Recreate` for exactly that 
   not named there is refused as `kernel_call_unpriced`.
 - **A change of who controls a kernel account** — needs `kernel.release_list_file`, the published list of released verifiers with its
   `routing`, and a node for the chain in `relay.evm` (better two, of two providers: `rpc_url` and `second_rpc_url`). Without the list, or on a chain that it does not name (Midnight included), no such
-  change is approved. See
+  change is approved. The list can carry the one that follows it, with the time from which it goes by (`later`): put both in place before that time, in the signer and in the console. See
   "What a kernel account has now" in `docs/INTEGRATION.md`.
 - **Optional HMAC** — set `policy.auth: hmac` + `POLICY_HMAC_SECRET` and the signer will only act on
   decisions it can authenticate as coming from the org's engine. Turning it on and leaving the secret
