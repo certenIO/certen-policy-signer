@@ -14,6 +14,7 @@ import { createRelayClientsHandler } from '../src/relay-clients.js';
 import { FileStore } from '../src/store/store.js';
 import type { PolicyRequest } from '../src/types.js';
 import { closeServers, decide, listenOn, wire } from './support/decision-rig.js';
+import { kernelControlOfToday } from './support/kernel-list.js';
 import { hashOf } from './support/honest-tx.js';
 import { K2_NOT_AFTER, KERNEL_ACCOUNT, NOW_S, k2Tx, kernelItems, kernelTx, word, writeOf, type RawTx } from './support/kernel-entry.js';
 
@@ -195,7 +196,8 @@ describe('an operation of a change of control that no kernel knows', () => {
     expect([r.out.status, r.out.lastError, r.acc.submissions.length]).toEqual(['rejected', 'kernel_intent_undecodable', 0]);
   });
   it.each([[[1]], [[2]], [[3]], [[1, 2, 3]], [[]]])('near miss: %j is approved', async (kinds) => {
-    expect((await decide(control(kinds))).out.status).toBe('signed');
+    // what the account has is known, and one that works stays when the other goes (T-546)
+    expect((await decide(control(kinds), { kernelControl: kernelControlOfToday(['0x' + 'c2'.repeat(20), '0x' + '41'.repeat(20)]) })).out.status).toBe('signed');
   });
   it('256 is still not a uint8', () => { expect(readKernelIntent(control([256]))).toMatchObject({ ok: false, rule: 'payload' }); });
 });
