@@ -232,7 +232,7 @@ export function verifierRefusal(list: KernelReleaseList, change: VerifierChange)
   // T-546: as in the signer, which would refuse it after the approval, for good.
   if (strange.verdict === 'unknown') {
     return { code: 'verifiers_unknown', detail: strange.who.length === 0
-      ? `this takes a verifier away from ${account} on chain ${chainId}, and the signer did not say which verifiers the account has now (kernelNow), so it is not known whether one that works stays. The signer needs a node for this network (relay.evm); the item opens again when it asks next`
+      ? `this takes a verifier away from ${account} on chain ${chainId}, and the signer did not say which verifiers the account has now (kernelNow), so it is not known whether one that works stays. The signer needs a node for this network (relay.evm); the item opens again when it asks next. Do not deny it for this: a denied item is final`
       : `this takes ${strange.who.join(' and ')} away from ${account} on chain ${chainId}, and nothing that stays reads the same partition of Accumulate. The list of released verifiers has no routing table that says on which partition the account is, so ${them === 'it' ? 'this can be its own one' : 'one of these can be its own'}` };
   }
   if (strange.verdict === 'goes') {

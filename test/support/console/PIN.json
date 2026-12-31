@@ -12,7 +12,7 @@
     }
   },
   "kernel": {
-    "commit": "424ca19c0ca0b6d575bcca221bf3ca6b8960896b",
+    "commit": "31336fd267aa07bb75c6f859ddf3f9c7b0823e42",
     "files": {
       "binding/kernel-actions.ts": "2173cf94413d02270b5d3c5469e338697550e45f698a9a5302b43da6584c59be",
       "contract/binding/kernel-entry.ts": "a70fc0c83e43f4715d8f4ff0b101b025121323948344a518998b3d7d2c62937a",
@@ -45,7 +45,7 @@
       "kernel/partition.ts": "b5e448fd3e8bbcd053371924b6442f47de38a0b4291e25d7d89ff594719216e4",
       "kernel/plain-text.ts": "4dcbb4b090d59d16a3b59b190f6ab9870d54a54d72f69a04ecb6b4274187463a",
       "kernel/read.ts": "37bc1e2bbd4311179d812e4e5f6487c27ef581d6f97994398c61ba2bc371cc3e",
-      "kernel/release.ts": "1618f8a4c76d1c2b22a2d83f2247ccf3ea4c7273218b6ff7d8ed35e0f489c438",
+      "kernel/release.ts": "cbc30d9469ae306b4f1489f2623f4fa94569791a3f5d4432874c78cec6e435c6",
       "kernel/sdk/bytes.ts": "8f58df406c429d90bb50cd86fa1e50838d167a31f7c1e58a3ba54e1556f681e5",
       "kernel/sdk/chains.ts": "26e1efec7f60d42c3470d99be38f9f61153004c3d8e16119870ca6b3dfe3b617",
       "kernel/sdk/error-codes.ts": "cf836a7eaf636c46212e20127c7bef0c5891f20d12b43634d96a648c67fc5202",
